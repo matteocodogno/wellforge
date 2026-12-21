@@ -310,6 +310,80 @@ def k3dual(tmp):
           not failed(vs) and any(r == "OBSERVED" and "refused api.anthropic.com" in t for r, t in vs))
 
 
+# ── K3 dual, round 15 (§7.48): the one allowed relay line is attributed POSITIVELY to the product's pre-launch probe ──────
+PROBE_SIG_EXAMPLE = [("invalid", 0, "denied", "host_denied"), ("invalid", 0, "denied", "ip_literal"),
+                     ("invalid", 0, "denied", "port_denied"), ("invalid", 0, "denied", "method"),
+                     ("example.com", 443, "denied", "sni_mismatch"), ("example.com", 443, "allowed", "spliced")]
+
+
+def _rl(entries):
+    return [{"host": h, "port": p, "decision": d, "reason": r, "up": 0, "down": 0} for h, p, d, r in entries]
+
+
+def _events(chk_die=200, chk_exit="0", chk=True, wrk_start=300, started=True):
+    recs = [{"collector": "started", "t": 0}] if started else []
+    if chk:
+        recs += [{"action": "create", "id": "c" * 64, "kind": "chk", "attempt": "a-exe", "run": "A", "t": 100},
+                 {"action": "start", "id": "c" * 64, "kind": "chk", "attempt": "a-exe", "run": "A", "t": 110},
+                 {"action": "die", "id": "c" * 64, "kind": "chk", "attempt": "a-exe", "run": "A", "t": chk_die,
+                  "exit": chk_exit}]
+    recs += [{"action": "create", "id": "w" * 64, "kind": "wrk", "attempt": "a-exe", "run": "A", "t": wrk_start - 5},
+             {"action": "start", "id": "w" * 64, "kind": "wrk", "attempt": "a-exe", "run": "A", "t": wrk_start},
+             {"action": "die", "id": "w" * 64, "kind": "wrk", "attempt": "a-exe", "run": "A", "t": 900, "exit": "1"},
+             {"collector": "stopped", "clean": True, "reason": "stop_file", "t": 1000}]
+    return node.load_events("".join(json.dumps(r) + "\n" for r in recs))
+
+
+def k3dual_probe(tmp):
+    sig = node.egress_probe_signature("example.com")
+    check("K3 dual probe: the signature derived from the product (probe_script + egress_relay) is the six lines the "
+          "relay logs for the probe (%s)" % sig, sig == PROBE_SIG_EXAMPLE)
+    check("K3 dual probe: the derivation follows the profile's host (api.anthropic.com yields its own positive line)",
+          node.egress_probe_signature("api.anthropic.com")[-1] == ("api.anthropic.com", 443, "allowed", "spliced"))
+    # mutation of the PRODUCT probe changes the derived signature: it is read from the product, never restated
+    mut = os.path.join(tmp, "backends-mut")
+    shutil.copytree(node._BACKENDS, mut)
+    src = open(os.path.join(mut, "probe_script.py")).read()
+    a1 = '    p["deny_host"] = code(b"CONNECT example.org:443 HTTP/1.1\\r\\n\\r\\n")\n'
+    a2 = '    p["deny_ip"] = code(b"CONNECT 1.1.1.1:443 HTTP/1.1\\r\\n\\r\\n")\n'
+    check("K3 dual probe: the mutation fixture matches the product source", a1 in src and a2 in src)
+    open(os.path.join(mut, "probe_script.py"), "w").write(src.replace(a1 + a2, a2 + a1))
+    check("NEGATIVE K3 dual probe: reordering the product's probe requests changes the derived signature",
+          node.egress_probe_signature("example.com", backends=mut) != sig)
+
+    s = dual_sample(tmp)
+
+    def run(relay_lines, launched=True, events="default", probe_sig="default"):
+        a = json.loads(json.dumps(DUAL_A))
+        a["tasks"][1]["attempts"][0]["relay"] = _rl(relay_lines)
+        a["tasks"][1]["attempts"][0]["launched"] = launched
+        return node.k3dual_judge(s, a, DUAL_B, events=_events() if events == "default" else events,
+                                 probe_sig=sig if probe_sig == "default" else probe_sig)
+    harness = [("invalid", 0, "denied", "host_denied")] * 25
+    vs = run(PROBE_SIG_EXAMPLE + harness)
+    check("K3 dual probe: the window's real shape (probe signature, then 25 refused harness lines) passes (%s)" % failed(vs),
+          not failed(vs) and any("pre-launch verification probe" in t and r == "PASS" for r, t in vs))
+    neg = [
+        ("an allowed line to the profile's host with no probe signature before it",
+         run([("example.com", 443, "allowed", "spliced")] + harness)),
+        ("the probe lines out of order", run(PROBE_SIG_EXAMPLE[1:2] + PROBE_SIG_EXAMPLE[:1] + PROBE_SIG_EXAMPLE[2:] + harness)),
+        ("the probe signature missing its SNI-mismatch line", run(PROBE_SIG_EXAMPLE[:4] + PROBE_SIG_EXAMPLE[5:] + harness)),
+        ("a second allowed line to the same host after the probe's",
+         run(PROBE_SIG_EXAMPLE + [("example.com", 443, "allowed", "spliced")] + harness)),
+        ("harness traffic before the probe signature", run(harness[:1] + PROBE_SIG_EXAMPLE + harness)),
+        ("the verification container died after the worker started", run(PROBE_SIG_EXAMPLE, events=_events(chk_die=400))),
+        ("the verification container exited non-zero", run(PROBE_SIG_EXAMPLE, events=_events(chk_exit="1"))),
+        ("no verification container in the event stream", run(PROBE_SIG_EXAMPLE, events=_events(chk=False))),
+        ("the event collector never started", run(PROBE_SIG_EXAMPLE, events=_events(started=False))),
+        ("no event stream at all", run(PROBE_SIG_EXAMPLE, events=None)),
+        ("the attempt never launched (the product accepted no probe)", run(PROBE_SIG_EXAMPLE, launched=False)),
+        ("no product-derived signature supplied", run(PROBE_SIG_EXAMPLE, probe_sig=None)),
+        ("an allowed provider line after the probe's", run(PROBE_SIG_EXAMPLE + [("api.anthropic.com", 443, "allowed", "spliced")])),
+    ]
+    for name, vs in neg:
+        check("NEGATIVE K3 dual probe: %s fails" % name, bool(failed(vs)))
+
+
 # ── probe_result == forgeworker.digest_probe.PROBE (QE correction 9) ─────────────────────────────────────────────────
 def run_probe(env, name, expected, code=DP.PROBE):
     """The SHIPPED probe program, run the way the synthetic worker runs it (python3 -I -S -c PROBE NAME EXPECTED), with
@@ -532,6 +606,7 @@ def main():
     try:
         k3(tmp)
         k3dual(tmp)
+        k3dual_probe(tmp)
         equivalence()
         leaks(tmp)
         k6c(tmp)

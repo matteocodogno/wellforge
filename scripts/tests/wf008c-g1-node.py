@@ -659,7 +659,101 @@ def k3_judge(summary, granted, ungranted, refused=None):
     return out
 
 
-def k3dual_judge(summary, granted, ungranted, provider=PROVIDER_HOST):
+_BACKENDS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "wellforge-plugin", "scripts", "forgeworker",
+                         "backends")
+
+
+def egress_probe_signature(allowed, backends=_BACKENDS):
+    """The relay log lines the PRODUCT's mandatory pre-launch egress verification writes, in order (round 15, §7.48). Derived
+    from the product, never restated: the requests are read from `probe_script.egress_obs` (the `code(...)` requests and the
+    `tls_through(port, host, SNI)` handshakes, in source order, `host` = the profile's first destination, as
+    `container._egress_verify` passes it), each request head is judged by `egress_relay.parse_head`, each handshake by
+    `egress_relay.sni_matches`, and the log fields follow `EgressRelay.handle` (a refused head is logged with host "invalid"
+    and port 0). -> [(host, port, decision, reason)]. Raises ValueError on any shape it does not recognise."""
+    import ast
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("wf008c_egress_relay", os.path.join(backends, "egress_relay.py"))
+    relay = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(relay)
+    tree = ast.parse(open(os.path.join(backends, "probe_script.py")).read())
+    fn = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "egress_obs"]
+    if len(fn) != 1:
+        raise ValueError("probe_script.egress_obs not found")
+    sig = []
+    for st in fn[0].body:
+        if not (isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Subscript)
+                and isinstance(st.value, ast.Call) and isinstance(st.value.func, ast.Name)):
+            continue
+        call = st.value
+        if call.func.id == "code":
+            if len(call.args) != 1:
+                raise ValueError("unexpected code() call")
+            req = eval(compile(ast.Expression(call.args[0]), "probe_script", "eval"), {"__builtins__": {}},  # noqa: S307
+                       {"host": allowed})
+            if not (isinstance(req, bytes) and req.endswith(b"\r\n\r\n")):
+                raise ValueError("unexpected probe request %r" % (req,))
+            try:
+                relay.parse_head(req[:-4], {allowed})
+            except relay.Reject as r:
+                if r.status not in (403, 405):
+                    raise ValueError("probe request not refused by policy: %r" % (r.reason,))
+                sig.append(("invalid", 0, "denied", r.reason))
+                continue
+            raise ValueError("a probe request the relay would accept: %r" % (req,))
+        elif call.func.id == "tls_through":
+            if len(call.args) != 3:
+                raise ValueError("unexpected tls_through() call")
+            sni = eval(compile(ast.Expression(call.args[2]), "probe_script", "eval"), {"__builtins__": {}},  # noqa: S307
+                       {"host": allowed})
+            host = relay.parse_head(b"CONNECT %s:443 HTTP/1.1" % allowed.encode(), {allowed})
+            sig.append((host, 443, "allowed", "spliced") if relay.sni_matches(sni, host)
+                       else (host, 443, "denied", "sni_mismatch"))
+    if not sig or [d for d in sig if d[2] == "allowed"] != [sig[-1]]:
+        raise ValueError("unexpected probe signature %r" % (sig,))
+    return sig
+
+
+def egress_probe_attribution(relay, attempt, events, sig):
+    """(ok, detail): the granted attempt's relay log is attributed to the product's pre-launch verification probe POSITIVELY,
+    on four independent grounds, all required: (1) the log BEGINS with exactly the product-derived probe signature `sig`;
+    (2) the daemon event stream shows the attempt's verification containers (`chk`, the probe the product runs as the
+    worker uid in the pod) started, exited 0 and died BEFORE the attempt's harness worker started; (3) the attempt launched
+    (the product launches only after `container.judge_egress` accepted the probe, positive control included); (4) no other
+    line of the log is allowed. A destination, a count or a time alone never attributes a line."""
+    att = attempt.get("attempt_id")
+    got = [(d.get("host"), d.get("port"), d.get("decision"), d.get("reason")) for d in relay or []]
+    if got[:len(sig)] != list(sig):
+        return False, "the relay log does not begin with the product's probe signature (%s; got %s)" % (sig, got[:len(sig)])
+    rest = [g for g in got[len(sig):] if g[2] == "allowed"]
+    if rest:
+        return False, "allowed line(s) after the probe's: %s" % rest
+    if not attempt.get("launched"):
+        return False, "the attempt did not launch, so the product did not accept a probe"
+    if events is None:
+        return False, "no daemon event stream"
+    recs, started, _ = events
+    if not started:
+        return False, "the event collector did not start"
+    iv = [c for c in intervals(recs).values() if c.get("attempt") == att]
+    exits = {}
+    for r in recs:
+        if r.get("action") == "die" and r.get("attempt") == att:
+            exits[r.get("id")] = r.get("exit")
+    chk = [c for c in iv if c.get("kind") == "chk"]
+    wrk = [c for c in iv if c.get("kind") == "wrk"]
+    if not chk or not wrk:
+        return False, "the stream lacks the attempt's verification (%d) or worker (%d) container" % (len(chk), len(wrk))
+    first_wrk = min((c["start"] for c in wrk if c.get("start") is not None), default=None)
+    bad = [c["id"][:12] for c in chk if c.get("start") is None or c.get("die") is None or first_wrk is None
+           or c["die"] > first_wrk or str(exits.get(c["id"])) != "0"]
+    if bad:
+        return False, "verification container(s) not started, exited 0 and gone before the worker started: %s" % bad
+    return True, ("the log begins with the product's probe signature (%d lines, one allowed: %s); %d verification "
+                  "container(s) of the attempt exited 0 before its worker started; the attempt launched; no other line "
+                  "allowed" % (len(sig), sig[-1][0], len(chk)))
+
+
+def k3dual_judge(summary, granted, ungranted, provider=PROVIDER_HOST, events=None, probe_sig=None):
     """[(result, text)] for `k3dual`. Pure. `granted`: the claude-code run (run A) with its A1 record, the synthetic value
     delivered as its grant (the sampler's `--name` is that grant's variable); `ungranted`: the synthetic run (run B,
     `network: none`, no record, adapter entry without a digest probe, held). The value must be in A's harness worker
@@ -710,8 +804,21 @@ def k3dual_judge(summary, granted, ungranted, provider=PROVIDER_HOST):
     relay = [d for t in granted.get("tasks") or [] if t.get("ref") == "execute" for at in t.get("attempts") or []
              for d in at.get("relay") or []]
     allowed = [d for d in relay if d.get("decision") == "allowed"]
-    check(not allowed, "K3 dual: the granted run's relay allowed no connection (the profile lists no provider host): %d "
-          "allowed of %d logged" % (len(allowed), len(relay)))
+    # Round 15 (§7.48): the profile lists no provider host, so the HARNESS reaches nothing. The product's own pre-launch
+    # verification probe must complete one TLS handshake to the profile's host (its positive control, container.judge_egress);
+    # that line is accepted only when positively attributed to the probe (egress_probe_attribution), never by destination,
+    # count or time alone. Any other allowed line fails.
+    exe = [at for t in granted.get("tasks") or [] if t.get("ref") == "execute" for at in t.get("attempts") or []]
+    if not allowed:
+        check(True, "K3 dual: the granted run's relay allowed no connection (0 of %d logged)" % len(relay))
+    elif probe_sig is None or len(exe) != 1:
+        check(False, "K3 dual: %d allowed relay line(s) and no probe attribution possible (signature %s, %d execute attempt(s))"
+              % (len(allowed), "missing" if probe_sig is None else "present", len(exe)))
+    else:
+        ok, detail = egress_probe_attribution(exe[0].get("relay"), exe[0], events, probe_sig)
+        check(ok, "K3 dual: the granted run's relay allowed only the product's pre-launch verification probe: %s" % detail)
+    check(not [d for d in relay if d.get("host") == provider and d.get("decision") == "allowed"],
+          "K3 dual: the relay allowed no connection to %s" % provider)
     denied = [d for d in relay if d.get("host") == provider and d.get("decision") != "allowed"]
     check(bool(denied), "K3 dual: the relay refused %s (%s)" % (provider, sorted({str(d.get("reason")) for d in denied})),
           observed=not denied)
@@ -1151,6 +1258,8 @@ def main(argv):
     s.add_argument("--summary", required=True)
     s.add_argument("--granted", required=True)
     s.add_argument("--ungranted", required=True)
+    s.add_argument("--events")
+    s.add_argument("--allowed")
     s = sub.add_parser("k3events")
     s.add_argument("--sock", required=True)
     s.add_argument("--out", required=True)
@@ -1201,7 +1310,10 @@ def main(argv):
             ev("K3", r, t)
         return 1 if FAILS else 0
     if a.cmd == "k3dualjudge":
-        for r, t in k3dual_judge(json.load(open(a.summary)), json.load(open(a.granted)), json.load(open(a.ungranted))):
+        evs = load_events(open(a.events).read()) if a.events else None
+        sig = egress_probe_signature(a.allowed) if a.allowed else None
+        for r, t in k3dual_judge(json.load(open(a.summary)), json.load(open(a.granted)), json.load(open(a.ungranted)),
+                                 events=evs, probe_sig=sig):
             ev("K3", r, t)
         return 1 if FAILS else 0
     if a.cmd == "colive":

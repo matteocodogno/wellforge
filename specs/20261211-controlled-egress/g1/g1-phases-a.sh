@@ -424,7 +424,7 @@ phase_k3dual() {
   facts "$ra" "$G1/work/facts-k3dual-a.json" || die K3d "facts (granted)"
   facts "$rb" "$G1/work/facts-k3dual-b.json" || die K3d "facts (ungranted)"
   /usr/bin/python3 -I "$HELPER" k3dualjudge --summary "$G1/work/k3dual-summary.json" --granted "$G1/work/facts-k3dual-a.json" \
-    --ungranted "$G1/work/facts-k3dual-b.json" | tee -a "$EVF"
+    --ungranted "$G1/work/facts-k3dual-b.json" --events "$G1/work/k3dual-events.jsonl" --allowed "$SHOST" | tee -a "$EVF"
   [ "${PIPESTATUS[0]}" = 0 ] || die K3d "delivery only to the authorized harness worker, beside an ungranted one (lines above)"
   cp "$G1/work/k3dual-summary.json" "$G1/evidence/k3dual-summary.json"
   pa_decrypt | /usr/bin/python3 -I "$HELPER" leaks --label k3dual --journal --proc /var/lib/wellforge /etc/wellforge /run/wellforge \

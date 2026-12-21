@@ -2833,3 +2833,42 @@ integrity gap in scope), evaluation and the done gate, then the protected PR on 
   - **Tests:** `wf008c-g1-concurrency.test.py` 87 checks (new negative controls: a short worker with stdin open, a short
     container with the bootstrap, granted workers without it, a foreign-run and an unlabelled container, a timeout stop,
     a container still running at the stop, a relay standing in for a worker, a torn last line). Every G1 suite passes.
+
+### 7.48 Round 15: the K3dual relay line is attributed to the product's pre-launch probe (2026-12-21)
+
+**Window.** G1 acceptance window on candidate `00d02b0` (guest `wfg1-591ce867`). `register`, `harness`, `loopback`,
+`suites` (108/0, 23/0, 31/0), `a1`, `run` and **`k3` passed in full**: concurrency proven from the daemon event stream before
+the exposure checks, the short-lived containers judged from the stream (§7.47). `k3dual` then FAILED one check, so the
+post phases stopped (preserved in the evidence file and `watch/g1r14-post.out`):
+`K3 dual: the granted run's relay allowed no connection (the profile lists no provider host): 1 allowed of 31 logged`.
+
+**Cause (driver).** The judge assumed the relay of a profile without a provider host logs no allowed line. The product's
+mandatory pre-launch egress verification (`container._egress_verify`, judged by `container.judge_egress`) runs a probe as
+the worker uid in the pod: four refused requests (`probe_script.egress_obs`), an SNI-mismatch handshake and a positive
+control that must complete a TLS handshake to the profile's first host (`example.com` for the synthetic profile). The
+relay log's first six lines are exactly that probe; lines 7-31 are 25 refused harness lines (host `invalid`). No line to
+`api.anthropic.com` exists, and the run was not accepted. Every other K3dual check passed, including the mandatory live
+sampling of the held ungranted harness worker. Not a product defect.
+
+**Operator decision (2026-12-21).** "Approved, round 15, driver-only. Require positive attribution of the allowed
+connection to the mandatory pre-launch verification probe. Reuse existing egress verification logic where possible,
+rather than duplicating its semantics in the judge. Do not accept an arbitrary allowed connection based solely on
+destination, count or timing. Preserve previous evidence, reconcile outstanding runs, and resume from K3dual in the same
+guest. No product changes, additional CI runs, paid calls or window extension."
+
+**Fix (driver only).**
+- `egress_probe_signature(allowed)` derives the probe's relay lines FROM THE PRODUCT: the requests are read from
+  `probe_script.egress_obs` in source order, each request head is judged by `egress_relay.parse_head`, each handshake by
+  `egress_relay.sni_matches`, and the log fields follow `EgressRelay.handle`. Nothing is restated.
+- `egress_probe_attribution` accepts the allowed line only when ALL hold: the attempt's relay log BEGINS with exactly that
+  signature; the daemon event stream shows the attempt's verification (`chk`) containers started, exited 0 and died
+  before the attempt's harness worker started; the attempt launched (the product launches only after `judge_egress`
+  accepted the probe, positive control included); and no other line is allowed. An allowed provider line always fails.
+- The driver passes the K3dual event stream and the synthetic profile's host to `k3dualjudge`.
+
+**Verification.** On the window's real records the new judge passes every K3dual check. `wf008c-g1-probes.test.py`
+gains the signature pin, a product-mutation test (reordering the product's probe requests changes the derived
+signature), the real shape as the positive control and 13 negative controls (an allowed line without the signature,
+reordered or incomplete signature, a second allowed line, harness traffic first, the verification container dying after
+the worker started, exiting non-zero or missing, no collector start, no stream, no launch, no signature, an allowed
+provider line). Six mutants of the attribution judge were each caught. All G1 driver suites pass; shellcheck is clean.

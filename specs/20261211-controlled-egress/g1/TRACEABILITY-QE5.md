@@ -152,3 +152,33 @@ needs to change. If a late phase hits the 20-minute refusal, it is NOT-RUN and t
 5. After the edits, re-run `wf008c-g1-concurrency.test.py`, `-probes` and check-all, and the security reviewer for the amendment.
 
 I have not given the security confirmation the operator asked for. This is a QE validation; security confirmation is a separate pass.
+
+## Re-verification on 00d02b0
+
+Read the diff 7859fdc..00d02b0 (`wf008c-g1-node.py`, `g1-phases-a.sh`, the concurrency and probes tests, integration.md
+§7.47 tail). Ran the deterministic G1 tests only: `wf008c-g1-concurrency` 87 passed 0 failed, `-net` 196/0, and a20, judges,
+k7ctl, probes and waitworker each "0 failure(s)". check-all was not run by me.
+
+**Verdict: READY.** No remaining MAJOR. No finding needs a product change, a test hook or an image republication.
+
+| Finding | Status | Evidence |
+|---|---|---|
+| MAJOR-1 launch path | Closed | `k3_events_judge` `launch-path`: FAIL for any short container with the bootstrap, or any short `wrk` with stdin open. `launch-positive`: the granted execute and review workers must show bootstrap and stdin open, BLOCKED if their config was not read or no such worker exists. The `--egress-proxy` flag sits after `Cmd[:4]`, so the bootstrap test still matches. Negative controls in the test (stdin open, bootstrap on a gate, granted workers without bootstrap). |
+| MAJOR-2 correlation | Closed | `labels`: any wf-* container outside the three runs or without an attempt label is BLOCKED; the `wf-canary-` name is excepted. Tests: foreign run, no attempt label, canary. |
+| MINOR-3 torn last line | Closed | `load_events(live=True)` drops an unterminated last line, used only by `colive`; a terminated malformed line is still an error. Tested both ways. |
+| MINOR-4 verifier | Closed | The granted run's sampled history-verifier is an OBSERVED count; a sampled hit still fails through the all-containers absence check; its evidence is `k3evjudge` coverage, config and launch checks. |
+| MINOR-5 | Closed | `colive` and `conc-*` count only `wrk`. Tested with a relay standing in. |
+| MINOR-6 | Closed by record plus a stronger stop | The K3dual limit is recorded. The collector now writes a stop reason; only the driver's stop file is clean, and the new `complete` check BLOCKS a container still running at the stop. |
+| MINOR-7 | Unchanged, accepted | The inspect-at-create race can only BLOCK. Not mitigated; a retry or inline inspect remains optional. Concurrent B/C gates under `a20_quiesced` remain untested before the window. |
+| MINOR-8 | Claimed closed | integration.md says `native-gate.py prepare` on each narrowed footprint gives the same assessment as `docs/**`. I did not re-run it. It matches my reading of the code. |
+| MINOR-9 | Unchanged | Time budget as before. |
+
+Extra changes checked: env names kept only if well-formed, container name, image and unescaped encoding scanned, container
+id validated before inspect, `pa_quiescent` fails on a run list of unknown shape (`"state"` missing is fatal). All consistent
+and covered by tests.
+
+Residual risks, none blocking:
+- The `labels` and `complete` checks make K3 stricter. A legitimate unlabelled wf-* helper, or a container started but not
+  ended at the stop, would BLOCK the phase. That is the intended fail-safe direction.
+- The security confirmation remains a separate pass (security reported CONSISTENT WITH CONDITIONS on 7859fdc; its three
+  conditions are the ones closed above). check-all on 00d02b0 is still to be run by the coordinator.
