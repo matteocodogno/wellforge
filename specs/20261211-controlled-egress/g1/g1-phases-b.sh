@@ -42,8 +42,13 @@ njudge() {
 inctr() { wfdocker exec -u "$1" "$2" /usr/local/bin/python3 -I -S -c "$(netpy probe-src)" "$3" < /dev/null; }
 # full ids of the RUNNING containers of KIND of ATTEMPT (labels the backend sets on every container it creates)
 kind_of() { wfdocker ps -q --no-trunc --filter "label=wf.kind=$1" --filter "label=wf.attempt=$2" < /dev/null; }
-one_of() { local ids n; ids="$(kind_of "$1" "$2")"; n="$(printf '%s\n' "$ids" | grep -c . || true)"
-  [ "$n" = 1 ] || die "$3" "expected exactly one running wf.kind=$1 container of attempt $2, found $n"; printf '%s' "$ids"; }
+# round 20 (§7.53), the shared identity-bound selection for fault injection: exactly one RUNNING container of KIND of
+# ATTEMPT now (and, when EXPECT is given, that very id); anything else is BLOCKED, never a guess and never a retry
+bound_one() { local ids n; ids="$(kind_of "$1" "$2")"; n="$(printf '%s\n' "$ids" | grep -c . || true)"
+  if [ "$n" != 1 ] || { [ -n "${4:-}" ] && [ "$ids" != "$4" ]; }; then
+    ev "$3" BLOCKED "identity: expected exactly one running wf.kind=$1 container of attempt $2${4:+ (${4:0:12})}, found $n${ids:+ (${ids:0:12})}"
+    diag_phase || true; echo "G1 PHASE ${PHASE:-?}: BLOCKED at $3" >&2; exit 1
+  fi; printf '%s' "$ids"; }
 full_id() { wfdocker inspect --format '{{.Id}}' "$1" < /dev/null; }
 att_of() { wfdocker inspect --format '{{index .Config.Labels "wf.attempt"}}' "$1" < /dev/null; }
 # the daemon's container events of ATTEMPT between two unix times (JSON lines)
@@ -87,7 +92,7 @@ phase_net() {
   X="$(authorized_run net 1)"; RUN="${X%% *}"
   W="$(wait_worker 900)" || die net "no worker started within 900 s"
   W="$(full_id "$W")"; ATT="$(att_of "$W")"
-  E="$(one_of egr "$ATT" net)"; F="$(one_of fwd "$ATT" net)"; S="$(one_of sbx "$ATT" net)"
+  E="$(bound_one egr "$ATT" net)"; F="$(bound_one fwd "$ATT" net)"; S="$(bound_one sbx "$ATT" net)"
   ev net OBSERVED "held attempt $ATT: worker ${W:0:12}, relay ${E:0:12}, forwarder ${F:0:12}, sandbox ${S:0:12}"
   wfdocker inspect "$W" "$E" "$F" "$S" < /dev/null > "$G1/work/net-inspect.json"
   NETID="$(wfdocker inspect --format '{{range .NetworkSettings.Networks}}{{.NetworkID}}{{end}}' "$E" < /dev/null)"
@@ -155,7 +160,7 @@ phase_nonglobal() {
     || die 5.2c "authorize-attempt: $(head -c 400 "$G1/work/a1-nonglobal.json")"
   RUN="$(submit nonglobal "$F")"
   W="$(wait_worker 900)" || die 5.2c "no worker started within 900 s"
-  W="$(full_id "$W")"; ATT="$(att_of "$W")"; E="$(one_of egr "$ATT" 5.2c)"
+  W="$(full_id "$W")"; ATT="$(att_of "$W")"; E="$(bound_one egr "$ATT" 5.2c)"
   NETID="$(wfdocker inspect --format '{{range .NetworkSettings.Networks}}{{.NetworkID}}{{end}}' "$E" < /dev/null)"
   wfdocker network inspect "$NETID" < /dev/null > "$G1/work/ng-network.json"
   inctr 10002:10002 "$E" "$(/usr/bin/python3 -I -c 'import json,sys; p=json.load(open(sys.argv[1])); print(json.dumps({"resolve": sorted(p["names"]), "v6": True}))' "$G1/work/ng-plan.json")" \
@@ -182,13 +187,13 @@ phase_fwdkill() {
   local X RUN W ATT FW T0
   X="$(authorized_run fwdkill 1)"; RUN="${X%% *}"
   W="$(wait_worker 900)" || die 5.6b "no worker started within 900 s"
-  ATT="$(att_of "$W")"; FW="$(one_of fwd "$ATT" 5.6b)"; T0="$(date +%s)"
+  ATT="$(att_of "$W")"; FW="$(bound_one fwd "$ATT" 5.6b)"; T0="$(date +%s)"
   wfdocker kill "$FW" > /dev/null < /dev/null || die 5.6b "kill the forwarder $FW"
   ev 5.6b OBSERVED "forwarder ${FW:0:12} of attempt $ATT killed while worker $W runs"
   wait_closed 5.6b "$RUN" 900
   att_events "$ATT" "$((T0 - 900))" "$(date +%s)" > "$G1/work/fwdkill-events.json"
   xatt "$RUN" "$G1/work/fwdkill-xatt.json" 5.6b
-  njudge 5.6b judge-loss --mode midrun --role forwarder --xatt "$G1/work/fwdkill-xatt.json" --events "$G1/work/fwdkill-events.json" \
+  njudge 5.6b judge-loss --mode midrun --role forwarder --xatt "$G1/work/fwdkill-xatt.json" --events "$G1/work/fwdkill-events.json" --killed-id "$FW" \
     || die 5.6b "forwarder loss (lines above)"
   nothing_left 5.6b
   restore_adapters fwdkill
@@ -219,14 +224,20 @@ phase_exitslice() {
     X="$(authorized_run "exitslice$try" 1)"; RUN="${X%% *}"
     ST="$(netpy await-start --events "$EVT" --seconds 900)" || { kill "$EVP" 2>/dev/null || true; die 5.6c "no execute worker start seen"; }
     read -r WK EG TN ATT <<< "$ST"
+    # the worker's own plane: the latest relay start before it (await-start) AND the one relay of the attempt running now
+    bound_one egr "$ATT" 5.6c "$EG" > /dev/null
     LAT="$(netpy sleep-until --ns "$TN" --plus "$delay")"
-    wfdocker kill "$EG" > /dev/null < /dev/null || ev 5.6c OBSERVED "relay kill: the relay was already gone (the worker ended first)"
+    if ! wfdocker kill "$EG" > /dev/null < /dev/null; then
+      # gone at the kill: the worker finished first (the judge then asks for the second delay) - but only if it is the
+      # worker's relay that is gone, never a stale one (bound above)
+      ev 5.6c OBSERVED "relay kill: the bound relay ${EG:0:12} was already gone (the worker ended first)"
+    fi
     kill "$EVP" 2>/dev/null || true; wait "$EVP" 2>/dev/null || true; trap 'on_exit $?' EXIT
     ev 5.6c OBSERVED "try $try: relay ${EG:0:12} of attempt $ATT killed ${LAT} s after the worker ${WK:0:12} started (target $delay s)"
     wait_closed 5.6c "$RUN" 1800
     att_events "$ATT" "$((T0 - 60))" "$(date +%s)" > "$G1/work/exitslice-$try-events.json"
     xatt "$RUN" "$G1/work/exitslice-$try-xatt.json" 5.6c
-    rc=0; njudge 5.6c judge-loss --mode exitslice --role relay --xatt "$G1/work/exitslice-$try-xatt.json" \
+    rc=0; njudge 5.6c judge-loss --mode exitslice --role relay --killed-id "$EG" --xatt "$G1/work/exitslice-$try-xatt.json" \
       --events "$G1/work/exitslice-$try-events.json" || rc=$?
     nothing_left 5.6c
     [ "$rc" = 3 ] || break
@@ -248,14 +259,14 @@ phase_cancelloss() {
   for try in 1 2; do
     X="$(authorized_run "cancelloss$try" 1)"; RUN="${X%% *}"
     W="$(wait_worker 900)" || die 5.6d "no worker started within 900 s"
-    ATT="$(att_of "$W")"; E="$(one_of egr "$ATT" 5.6d)"; T0="$(date +%s)"
+    ATT="$(att_of "$W")"; E="$(bound_one egr "$ATT" 5.6d)"; T0="$(date +%s)"
     client cancel "$RUN" > "$G1/work/cancelloss-$try.json" 2>&1 || die 5.6d "cancel: $(head -c 300 "$G1/work/cancelloss-$try.json")"
     wfdocker kill "$E" > /dev/null < /dev/null || ev 5.6d OBSERVED "the relay was already gone when killed"
     ev 5.6d OBSERVED "try $try: operator cancel accepted ($(head -c 200 "$G1/work/cancelloss-$try.json" | tr '\n' ' ')), relay ${E:0:12} killed right after"
     wait_closed 5.6d "$RUN" 900
     att_events "$ATT" "$((T0 - 600))" "$(date +%s)" > "$G1/work/cancelloss-$try-events.json"
     xatt "$RUN" "$G1/work/cancelloss-$try-xatt.json" 5.6d
-    rc=0; njudge 5.6d judge-cancelloss --xatt "$G1/work/cancelloss-$try-xatt.json" --events "$G1/work/cancelloss-$try-events.json" || rc=$?
+    rc=0; njudge 5.6d judge-cancelloss --killed-id "$E" --xatt "$G1/work/cancelloss-$try-xatt.json" --events "$G1/work/cancelloss-$try-events.json" || rc=$?
     nothing_left 5.6d
     [ "$rc" = 3 ] || break
   done
@@ -312,8 +323,12 @@ do_crash() {     # do_crash SCEN egress|runlocal
     [ -n "$W" ] || die 5.7d "no run-local worker within 900 s"; sleep 10
   fi
   W="$(full_id "$W")"; ATT="$(att_of "$W")"
-  read -r SVC SVCST <<< "$(netpy mainpid --unit "$UNIT")" || die "$scen" "the service's main process"
-  read -r CTL CTLST <<< "$(netpy ctlpid --unit "$UNIT" --attempt "$ATT")" || die "$scen" "the attempt's controller process was not identified exactly"
+  # round 20 (§7.53): assign, then check (a `read <<<` of an empty answer succeeds, so `|| die` never fired)
+  local MP CP
+  MP="$(netpy mainpid --unit "$UNIT")" || die "$scen" "the service's main process"
+  read -r SVC SVCST <<< "$MP"; [[ "$SVC" =~ ^[0-9]+$ && "$SVCST" =~ ^[0-9]+$ ]] || die "$scen" "the service's main process ($MP)"
+  CP="$(netpy ctlpid --unit "$UNIT" --attempt "$ATT")" || die "$scen" "the attempt's controller process was not identified exactly"
+  read -r CTL CTLST <<< "$CP"; [[ "$CTL" =~ ^[0-9]+$ && "$CTLST" =~ ^[0-9]+$ ]] || die "$scen" "the attempt's controller process was not identified exactly ($CP)"
   ev "$scen" OBSERVED "attempt $ATT: worker ${W:0:12}; service main pid $SVC; controller pid $CTL (start $CTLST, a child of the service)"
   xatt "$RUN" "$G1/work/$scen-xatt0.json" "$scen"
   [ "$mode" != egress ] || cat_save "$scen"
@@ -351,7 +366,7 @@ do_crash() {     # do_crash SCEN egress|runlocal
   if [ "$mode" = egress ]; then
     # 5.7b: catalogue growth while orphaned
     local E RESTORED=no
-    E="$(one_of egr "$ATT" 5.7b)"
+    E="$(bound_one egr "$ATT" 5.7b)"
     netpy catalogue-add --in "$G1/work/$scen-catalogue-orig.json" --profile "$SPROFILE" --host example.net \
       | fn catalogue set > "$G1/work/$scen-catalogue-grow.json" || die 5.7b "catalogue set (grown): $(head -c 300 "$G1/work/$scen-catalogue-grow.json")"
     fn catalogue show > "$G1/work/$scen-catalogue-grown.json"
@@ -485,6 +500,7 @@ phase_n1c() {
   xatt "$RUN" "$G1/work/n1c-xatt.json" N1c
   njudge N1c judge-n1 --mode cli --facts "$G1/work/n1c-facts.json" --xatt "$G1/work/n1c-xatt.json" --host "$SHOST" \
     || die N1c "literal N1 (lines above)"
+  nothing_left N1c   # round 20 (§7.53): every container of the run gone before the scan covers the daemon's data root
   local CF="/etc/wellforge/credentials/$SLOT.cred"
   systemd-creds decrypt --name="wellforge_$SLOT.cred" "$CF" - 2>/dev/null | /usr/bin/python3 -I "$HELPER" leaks --label synthetic --journal --proc \
     /var/lib/wellforge /etc/wellforge /run/wellforge "/run/user/$WF_UID" /var/log /tmp /var/tmp /root /home /opt/wellforge "$G1" /opt/wf-g1 \

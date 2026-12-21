@@ -619,6 +619,27 @@ def _jfile(path, limit=1 << 20):
         return None
 
 
+def plane_of_worker(lines):
+    """Round 20 (§7.53): the execute worker's start and the relay of ITS egress plane, from a `docker events` start stream
+    (`<ns> <id> <wf.kind> <wf.attempt>`). An attempt starts more than one plane in turn (sbx, egr, fwd, chk, then again), so the
+    worker's relay is the LATEST egr start of the same attempt before the worker's start, never the first. None until an
+    attempt has a worker start preceded by a relay start. The phase then binds it to the one RUNNING relay (bound_one)."""
+    starts = {}
+    for ln in lines:
+        p = ln.split()
+        if len(p) == 4 and p[0].isdigit():
+            starts.setdefault(p[3], []).append((int(p[0]), p[1], p[2]))
+    for att, evs in starts.items():
+        evs.sort()
+        w = next((e for e in evs if e[2] == "wrk"), None)
+        if w is None:
+            continue
+        rel = [e for e in evs if e[2] == "egr" and e[0] <= w[0]]
+        if rel:
+            return (w[1], rel[-1][1], w[0], att)
+    return None
+
+
 def xatt(db, state, run_id):
     c = sqlite3.connect("file:%s?mode=ro" % db, uri=True, timeout=30)
     try:
@@ -868,23 +889,26 @@ def _att(x, ref="execute"):
     return [a for a in (x.get("attempts") or []) if a.get("ref") == ref]
 
 
-def _ev_list(events, kind=None):
+def _ev_list(events, kind=None, ident=None):
+    """Container events of KIND, time-ordered; with IDENT (round 20, §7.53) only that exact container's: an attempt runs
+    more than one plane (the self-test planes first), so a kind alone names several containers."""
     out = []
     for e in events:
         at = (e.get("Actor") or {}).get("Attributes") or {}
-        if kind is None or at.get("wf.kind") == kind:
+        cid = (e.get("Actor") or {}).get("ID") or e.get("id")
+        if (kind is None or at.get("wf.kind") == kind) and (ident is None or cid == ident):
             out.append((int(e.get("timeNano") or 0), e.get("Action") or e.get("status"), at))
     return sorted(out, key=lambda t: t[0])
 
 
-def _first(events, kind, actions):
-    for t, act, at in _ev_list(events, kind):
+def _first(events, kind, actions, ident=None):
+    for t, act, at in _ev_list(events, kind, ident):
         if str(act).split(":")[0] in actions:
             return t, act, at
     return None
 
 
-def judge_loss(mode, x, events, role):
+def judge_loss(mode, x, events, role, killed=None):
     """5.6b (midrun, role forwarder) and 5.6c (exitslice, role relay: the worker exited inside the first wait)."""
     v = Verdict()
     if not v.check(bool(x.get("ok")), "the run's durable state is readable"):
@@ -917,8 +941,10 @@ def judge_loss(mode, x, events, role):
     v.check(run.get("result") != "accepted" and run.get("state") == "closed",
             "the run closed and never reached success (%s/%s)" % (run.get("state"), run.get("result")))
     v.check(all(z.get("state") not in ("running", "claimed") for z in x.get("attempts") or []), "no attempt is left running")
-    killed = "egr" if role == "relay" else "fwd"
-    k = _first(events, killed, ("die",))
+    if not killed:
+        v.append(("BLOCKED", "the killed container's id was not given: its die cannot be told from a self-test plane's"))
+        return v
+    k = _first(events, "egr" if role == "relay" else "fwd", ("die",), killed)
     w = _first(events, "wrk", ("kill", "die"))
     v.check(k is not None and w is not None and k[0] < w[0],
             "daemon events: the %s's die precedes the worker's first kill/die (%s before %s)" % (
@@ -930,7 +956,7 @@ def judge_loss(mode, x, events, role):
     return v
 
 
-def judge_cancelloss(x, events):
+def judge_cancelloss(x, events, killed=None):
     """5.6d (I11a): the operator's cancel is the ledger's first request AND the loss of the relay, killed before the controller
     terminated anything, is recorded next to it; never ok; not accepted."""
     v = Verdict()
@@ -938,7 +964,10 @@ def judge_cancelloss(x, events):
         return v
     ex = _att(x)
     a = ex[0] if ex else {}
-    k = _first(events, "egr", ("kill", "die"))
+    if not killed:
+        v.append(("BLOCKED", "the killed relay's id was not given: its kill cannot be told from a self-test relay's die"))
+        return v
+    k = _first(events, "egr", ("kill", "die"), killed)
     w = _first(events, "wrk", ("kill", "die"))
     if k is None or w is None or k[0] > w[0]:
         v.append(("RETRY", "the relay's kill did not precede the controller's own termination of the worker (relay %s, worker %s): "
@@ -1077,12 +1106,23 @@ def judge_crash(stage, a):
         v.check(None not in nonces and len(set(nonces)) == len(nonces), "I12a: one nonce per container (%d distinct)" % len(set(nonces)))
         atts = [z for z in x.get("attempts") or [] if z.get("attempt_id") == a["attempt"]]
         rows = (atts[0].get("obligations") if atts else None) or []
-        keys = {(r["kind"], r["role"]): r["state"] for r in rows}
+        # round 20 (§7.53): the attempt's self-test planes leave their own (kind, role) rows, released; the live plane's
+        # row of each key must be the ONE non-terminal row and held, and every held container row must name a container
+        # of the running plane (identity, not a key collapsed to whichever row came last)
+        keys = {}
+        for r in rows:
+            keys.setdefault((r["kind"], r["role"]), []).append(r["state"])
         live = sorted({r["state"] for r in rows if r["state"] not in TERMINAL_OB})
         want = PLANE_KEYS[a["keys"]]
-        v.check(bool(rows) and all(keys.get(k) == "held" for k in want) and live == ["held"],
-                "5.7a: every live obligation of the attempt is HELD by identity, nothing assumed dead (%s)" % sorted(
-                    "%s/%s=%s" % (k[0], k[1], s) for k, s in keys.items()))
+        open_by_key = {k: [st for st in keys.get(k, []) if st not in TERMINAL_OB] for k in want}
+        plane_ids = {c.get("Id") for k in kinds for c in pl.get(k, [])}
+        held_ctr = [r.get("object_id") for r in rows if r["kind"] == "container" and r["state"] == "held"]
+        v.check(bool(rows) and all(o == ["held"] for o in open_by_key.values()) and live == ["held"]
+                and bool(held_ctr) and all(i in plane_ids for i in held_ctr),
+                "5.7a: every live obligation of the attempt is HELD by identity (one per key, each held container in the "
+                "running plane), nothing assumed dead (%s; %d held container row(s), %d in the plane)" % (
+                    sorted("%s/%s=%s" % (k[0], k[1], ",".join(st)) for k, st in keys.items()), len(held_ctr),
+                    len([i for i in held_ctr if i in plane_ids])))
         v.check(bool(atts) and atts[0].get("state") in ("running", "claimed"),
                 "the attempt is still open in the store (%s)" % (atts[0].get("state") if atts else None))
     elif stage == "claim":
@@ -1294,9 +1334,11 @@ def main(argv):
     s.add_argument("--role", choices=("relay", "forwarder"), required=True)
     s.add_argument("--xatt", required=True)
     s.add_argument("--events", required=True)
+    s.add_argument("--killed-id", dest="killed", required=True)
     s = sub.add_parser("judge-cancelloss")
     s.add_argument("--xatt", required=True)
     s.add_argument("--events", required=True)
+    s.add_argument("--killed-id", dest="killed", required=True)
     s = sub.add_parser("judge-n1")
     s.add_argument("--mode", choices=("synthetic", "cli"), required=True)
     s.add_argument("--facts", required=True)
@@ -1403,15 +1445,10 @@ def main(argv):
     if a.cmd == "await-start":
         end = time.monotonic() + a.seconds
         while time.monotonic() < end:
-            starts = {}
-            for ln in _lines(a.events):
-                p = ln.split()
-                if len(p) == 4 and p[0].isdigit():
-                    starts.setdefault(p[3], {}).setdefault(p[2], (int(p[0]), p[1]))
-            for att, k in starts.items():
-                if "wrk" in k and "egr" in k:
-                    print("%s %s %d %s" % (k["wrk"][1], k["egr"][1], k["wrk"][0], att))
-                    return 0
+            got = plane_of_worker(_lines(a.events))
+            if got:
+                print("%s %s %d %s" % got)
+                return 0
             time.sleep(0.05)
         return 1
     if a.cmd == "sleep-until":
@@ -1439,9 +1476,9 @@ def main(argv):
     if a.cmd == "judge-nonglobal":
         return _emit(judge_nonglobal(_load(a.plan), _last_json(a.pre) or {}, _last_json(a.connect) or {}, _load(a.xatt), _load(a.network)))
     if a.cmd == "judge-loss":
-        return _emit(judge_loss(a.mode, _load(a.xatt), _jsonl(a.events), a.role))
+        return _emit(judge_loss(a.mode, _load(a.xatt), _jsonl(a.events), a.role, a.killed))
     if a.cmd == "judge-cancelloss":
-        return _emit(judge_cancelloss(_load(a.xatt), _jsonl(a.events)))
+        return _emit(judge_cancelloss(_load(a.xatt), _jsonl(a.events), a.killed))
     if a.cmd == "judge-n1":
         return _emit(judge_n1(a.mode, _load(a.facts), _load(a.xatt), a.host, a.denied))
     if a.cmd == "judge-crash":

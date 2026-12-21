@@ -30,6 +30,7 @@ import copy
 import importlib.util
 import io
 import json
+import re
 import os
 import shutil
 import socket
@@ -408,43 +409,56 @@ def xa(exit_code=None, cls=N.EGRESS_LOST, ledger=("egress-health", N.EGRESS_LOST
 def evs(*seq):
     out = []
     for i, (kind, action, extra) in enumerate(seq):
-        out.append({"Action": action, "timeNano": 1000 + i, "Actor": {"Attributes": dict({"wf.kind": kind}, **extra)}})
+        ex = dict(extra)
+        cid = ex.pop("id", kind + "-live")
+        out.append({"Action": action, "timeNano": 1000 + i, "Actor": {"ID": cid, "Attributes": dict({"wf.kind": kind}, **ex)}})
     return out
 
 
 print("# judge-loss")
 E_FWD = evs(("fwd", "kill", {}), ("fwd", "die", {"exitCode": "137"}), ("wrk", "kill", {"signal": "15"}), ("wrk", "die", {"exitCode": "143"}))
-clean("fwdkill", N.judge_loss("midrun", xa(lost=("forwarder",)), E_FWD, "forwarder"))
-fails_with("a mid-run kill with a worker exit", N.judge_loss("midrun", xa(exit_code=0, lost=("forwarder",)), E_FWD, "forwarder"), "mid-run")
-fails_with("the wrong lost role", N.judge_loss("midrun", xa(lost=("relay",)), E_FWD, "forwarder"), "lost roles")
-fails_with("a ledger whose first request is the operator's", N.judge_loss("midrun", xa(lost=("forwarder",), ledger=("operator:1000", "operator_cancel")), E_FWD, "forwarder"), "first request")
-fails_with("a retried attempt", N.judge_loss("midrun", xa(lost=("forwarder",), nexec=2), E_FWD, "forwarder"), "exactly one execute attempt")
-fails_with("an accepted run", N.judge_loss("midrun", xa(lost=("forwarder",), result="accepted"), E_FWD, "forwarder"), "never reached success")
-fails_with("an ok result", N.judge_loss("midrun", xa(lost=("forwarder",), ok=True), E_FWD, "forwarder"), "never ok")
-fails_with("the forwarder died after the worker", N.judge_loss("midrun", xa(lost=("forwarder",)), evs(("wrk", "die", {}), ("fwd", "die", {})), "forwarder"), "precedes")
+clean("fwdkill", N.judge_loss("midrun", xa(lost=("forwarder",)), E_FWD, "forwarder", "fwd-live"))
+fails_with("a mid-run kill with a worker exit", N.judge_loss("midrun", xa(exit_code=0, lost=("forwarder",)), E_FWD, "forwarder", "fwd-live"), "mid-run")
+fails_with("the wrong lost role", N.judge_loss("midrun", xa(lost=("relay",)), E_FWD, "forwarder", "fwd-live"), "lost roles")
+fails_with("a ledger whose first request is the operator's", N.judge_loss("midrun", xa(lost=("forwarder",), ledger=("operator:1000", "operator_cancel")), E_FWD, "forwarder", "fwd-live"), "first request")
+fails_with("a retried attempt", N.judge_loss("midrun", xa(lost=("forwarder",), nexec=2), E_FWD, "forwarder", "fwd-live"), "exactly one execute attempt")
+fails_with("an accepted run", N.judge_loss("midrun", xa(lost=("forwarder",), result="accepted"), E_FWD, "forwarder", "fwd-live"), "never reached success")
+fails_with("an ok result", N.judge_loss("midrun", xa(lost=("forwarder",), ok=True), E_FWD, "forwarder", "fwd-live"), "never ok")
+fails_with("the forwarder died after the worker", N.judge_loss("midrun", xa(lost=("forwarder",)), evs(("wrk", "die", {}), ("fwd", "die", {})), "forwarder", "fwd-live"), "precedes")
 E_SLICE = evs(("egr", "kill", {}), ("egr", "die", {"exitCode": "137"}), ("wrk", "die", {"exitCode": "0"}))
-clean("exitslice", N.judge_loss("exitslice", xa(exit_code=0), E_SLICE, "relay"))
-check("exitslice with exit_code null is not exercised (RETRY, never PASS)", verdict(N.judge_loss("exitslice", xa(exit_code=None), E_SLICE, "relay")), "RETRY")
-check("exitslice without any loss is not exercised (RETRY)", verdict(N.judge_loss("exitslice", xa(exit_code=0, cls=None), E_SLICE, "relay")), "RETRY")
+clean("exitslice", N.judge_loss("exitslice", xa(exit_code=0), E_SLICE, "relay", "egr-live"))
+check("exitslice with exit_code null is not exercised (RETRY, never PASS)", verdict(N.judge_loss("exitslice", xa(exit_code=None), E_SLICE, "relay", "egr-live")), "RETRY")
+check("exitslice without any loss is not exercised (RETRY)", verdict(N.judge_loss("exitslice", xa(exit_code=0, cls=None), E_SLICE, "relay", "egr-live")), "RETRY")
 with contextlib.redirect_stdout(io.StringIO()):
     rcs = (N._emit([("PASS", "x"), ("RETRY", "x")]), N._emit([("RETRY", "x"), ("FAIL", "x")]), N._emit([("PASS", "x"), ("BLOCKED", "x")]))
 check("exit codes: RETRY 3 (the phase runs once more), FAIL wins, BLOCKED alone is not a failure", rcs, (3, 1, 0))
-fails_with("exitslice: the worker was killed", N.judge_loss("exitslice", xa(exit_code=0), evs(("egr", "die", {}), ("wrk", "kill", {}), ("wrk", "die", {"exitCode": "0"})), "relay"), "exited by itself")
-fails_with("exitslice: the worker's exit was not 0", N.judge_loss("exitslice", xa(exit_code=0), evs(("egr", "die", {}), ("wrk", "die", {"exitCode": "1"})), "relay"), "exited by itself")
-fails_with("exitslice: an exit code other than 0", N.judge_loss("exitslice", xa(exit_code=1), E_SLICE, "relay"), "exit slice")
+fails_with("exitslice: the worker was killed", N.judge_loss("exitslice", xa(exit_code=0), evs(("egr", "die", {}), ("wrk", "kill", {}), ("wrk", "die", {"exitCode": "0"})), "relay", "egr-live"), "exited by itself")
+fails_with("exitslice: the worker's exit was not 0", N.judge_loss("exitslice", xa(exit_code=0), evs(("egr", "die", {}), ("wrk", "die", {"exitCode": "1"})), "relay", "egr-live"), "exited by itself")
+fails_with("exitslice: an exit code other than 0", N.judge_loss("exitslice", xa(exit_code=1), E_SLICE, "relay", "egr-live"), "exit slice")
 
 print("# judge-cancelloss")
 OPF = {"by": "operator:1000", "reason": "operator_cancel"}
 XC = xa(ledger=("operator:1000", "operator_cancel"), first=OPF)
 E_C = evs(("egr", "kill", {}), ("egr", "die", {"exitCode": "137"}), ("wrk", "kill", {"signal": "15"}), ("wrk", "die", {}))
-clean("cancelloss", N.judge_cancelloss(XC, E_C))
-fails_with("the loss is the ledger's first request", N.judge_cancelloss(xa(first=OPF), E_C), "operator's")
-fails_with("no lost role in the progress", N.judge_cancelloss(xa(ledger=("operator:1000", "operator_cancel"), first=OPF, progress_lost=[]), E_C), "progress")
-fails_with("an ok result", N.judge_cancelloss(xa(ledger=("operator:1000", "operator_cancel"), first=OPF, ok=True), E_C), "never ok")
-fails_with("no operator first request in the detail", N.judge_cancelloss(xa(ledger=("operator:1000", "operator_cancel")), E_C), "never ok")
-fails_with("an accepted run", N.judge_cancelloss(xa(ledger=("operator:1000", "operator_cancel"), first=OPF, result="accepted"), E_C), "not accepted")
+clean("cancelloss", N.judge_cancelloss(XC, E_C, "egr-live"))
+fails_with("the loss is the ledger's first request", N.judge_cancelloss(xa(first=OPF), E_C, "egr-live"), "operator's")
+fails_with("no lost role in the progress", N.judge_cancelloss(xa(ledger=("operator:1000", "operator_cancel"), first=OPF, progress_lost=[]), E_C, "egr-live"), "progress")
+fails_with("an ok result", N.judge_cancelloss(xa(ledger=("operator:1000", "operator_cancel"), first=OPF, ok=True), E_C, "egr-live"), "never ok")
+fails_with("no operator first request in the detail", N.judge_cancelloss(xa(ledger=("operator:1000", "operator_cancel")), E_C, "egr-live"), "never ok")
+fails_with("an accepted run", N.judge_cancelloss(xa(ledger=("operator:1000", "operator_cancel"), first=OPF, result="accepted"), E_C, "egr-live"), "not accepted")
 check("the controller terminated the worker before the relay died: RETRY (a vacuous loss)",
-      verdict(N.judge_cancelloss(XC, evs(("wrk", "kill", {}), ("egr", "kill", {})))), "RETRY")
+      verdict(N.judge_cancelloss(XC, evs(("wrk", "kill", {}), ("egr", "kill", {})), "egr-live")), "RETRY")
+# round 20 (§7.53): an attempt's self-test planes die before the worker even starts; only the KILLED container counts
+SELFTEST = (("egr", "die", {"id": "egr-selftest"}), ("fwd", "die", {"id": "fwd-selftest"}))
+check("cancelloss: a self-test relay's early die never stands in for the killed relay (worker terminated first -> RETRY)",
+      verdict(N.judge_cancelloss(XC, evs(*SELFTEST, ("wrk", "kill", {}), ("egr", "kill", {})), "egr-live")), "RETRY")
+check("negative control: without the id filter the old rule would have taken the self-test relay",
+      N._first(evs(*SELFTEST, ("wrk", "kill", {}), ("egr", "kill", {})), "egr", ("kill", "die"))[0] < 1002, True)
+check("cancelloss without the killed id -> BLOCKED, never PASS", [r for r, _t in N.judge_cancelloss(XC, E_C)], ["PASS", "BLOCKED"])
+fails_with("fwdkill: the killed forwarder died after the worker, a self-test forwarder before it",
+           N.judge_loss("midrun", xa(lost=("forwarder",)), evs(*SELFTEST, ("wrk", "die", {}), ("fwd", "die", {})), "forwarder", "fwd-live"), "precedes")
+check("judge-loss without the killed id -> BLOCKED (no PASS of the order check)",
+      [r for r, _t in N.judge_loss("midrun", xa(lost=("forwarder",)), E_FWD, "forwarder")][-1], "BLOCKED")
 
 
 # ═══ judge-nonglobal ═══
@@ -518,8 +532,12 @@ fails_with("the probe was answered 200", N.judge_n1("synthetic", F2, x1(SELF + [
 
 # ═══ judge-crash ═══
 print("# judge-crash")
+OBJ = {"egr": E_ID, "fwd": F_ID, "sandbox": S_ID, "worker": W_ID}
 XH = {"ok": True, "attempts": [{"attempt_id": "att-1", "state": "running", "obligations": [
-    {"kind": k, "role": r, "state": "held"} for k, r in N.PLANE_KEYS["egress"]] + [{"kind": "volume", "role": "ws", "state": "released"}]}]}
+    {"kind": k, "role": r, "state": "held", "object_id": OBJ.get(r) if k == "container" else r} for k, r in N.PLANE_KEYS["egress"]]
+    + [{"kind": "volume", "role": "ws", "state": "released"}]
+    # round 20 (§7.53): the self-test planes' rows of the same keys, released, sorted AFTER the live ones
+    + [{"kind": k, "role": r, "state": "released", "object_id": "e" * 64} for k, r in N.PLANE_KEYS["egress"]]}]}
 HA = {"plane": INSPECT, "xatt": XH, "attempt": "att-1", "kinds": ["egr", "fwd", "sbx", "wrk"], "keys": "egress", "elapsed": 3.2}
 clean("held", N.judge_crash("held", HA))
 fails_with("a plane container not running", N.judge_crash("held", dict(HA, plane=[mut(INSPECT[1], ["State", "Status"], "exited")] + INSPECT[:1] + INSPECT[2:])), "still running")
@@ -527,7 +545,17 @@ fails_with("a shared nonce", N.judge_crash("held", dict(HA, plane=[mut(INSPECT[1
 fails_with("an obligation assumed dead", N.judge_crash("held", dict(HA, xatt=mut(XH, ["attempts", 0, "obligations", 0, "state"], "unknown"))), "HELD")
 fails_with("a missing plane obligation", N.judge_crash("held", dict(HA, xatt=mut(XH, ["attempts", 0, "obligations"], XH["attempts"][0]["obligations"][1:]))), "HELD")
 fails_with("the attempt already closed", N.judge_crash("held", dict(HA, xatt=mut(XH, ["attempts", 0, "state"], "lost"))), "still open")
-clean("held run-local", N.judge_crash("held", dict(HA, plane=[INSPECT[0], INSPECT[3]], kinds=["sbx", "wrk"], keys="runlocal")))
+XH2 = mut(XH, ["attempts", 0, "obligations"], XH["attempts"][0]["obligations"] + [{"kind": "container", "role": "egr", "state": "held", "object_id": "e" * 64}])
+fails_with("round 20: a second non-terminal row for a key (a self-test relay still held)", N.judge_crash("held", dict(HA, xatt=XH2)), "HELD")
+XH4 = mut(XH, ["attempts", 0, "obligations"], XH["attempts"][0]["obligations"] + [{"kind": "container", "role": "egr", "state": "held", "object_id": E_ID}])
+fails_with("round 20: two held rows for one key, both naming a running container", N.judge_crash("held", dict(HA, xatt=XH4)), "HELD")
+XH3 = mut(XH, ["attempts", 0, "obligations", 0, "object_id"], "d" * 64)
+fails_with("round 20: a held container row naming no container of the running plane", N.judge_crash("held", dict(HA, xatt=XH3)), "HELD")
+clean("round 20: released self-test duplicates of every key do not hide the live plane's held rows", N.judge_crash("held", HA))
+XHR = {"ok": True, "attempts": [{"attempt_id": "att-1", "state": "running", "obligations": [
+    {"kind": "container", "role": "sandbox", "state": "held", "object_id": S_ID}, {"kind": "container", "role": "worker", "state": "held", "object_id": W_ID},
+    {"kind": "container", "role": "sandbox", "state": "released", "object_id": "e" * 64}]}]}   # the pod self-test's sandbox, released
+clean("held run-local", N.judge_crash("held", dict(HA, xatt=XHR, plane=[INSPECT[0], INSPECT[3]], kinds=["sbx", "wrk"], keys="runlocal")))
 
 
 @contextlib.contextmanager
@@ -732,7 +760,7 @@ check("xatt: relay records WITH byte counts; ops creates and adoptions", (a["rel
 check("xatt: obligations", a["obligations"], [{"kind": "container", "role": "egr", "state": "released", "name": "wf-egr-x", "nonce": "n", "object_id": "id"}])
 check("xatt: never the error's other detail", "also" in json.dumps(a), False)
 check("negative control: an unknown run", N.xatt(db, st, "run-9"), {"ok": False, "error": "run_not_found"})
-clean("loss judge on xatt output", N.judge_loss("exitslice", dict(x, attempts=[dict(a, ref="execute")]), E_SLICE, "relay"))
+clean("loss judge on xatt output", N.judge_loss("exitslice", dict(x, attempts=[dict(a, ref="execute")]), E_SLICE, "relay", "egr-live"))
 check("round 19: xatt reads the controller's outcome from the journal, never the scratch result file", (a["result"]["source"], a["result"]["ok"]),
       ("journal:task.completed", False))
 # (node-run's diag copies the file when present, observation only; g1-node's K7 binding checks the LIVE controller's argv)
@@ -831,6 +859,47 @@ for hn in ("wf008c-g1-net.py", "wf008c-node-run.py", "wf008c-g1-node.py"):
     n_fb = src.count("location.DB_NAME")
     check("A20 store audit: %s resolves the store through git %d time(s), each with the DB_NAME fallback" % (hn, n_res),
           n_fb >= n_res, True)
+
+# ── round 20 (§7.53): the worker's own egress plane, and the shared identity-bound selection ──────────────────────────
+print("# plane_of_worker / bound_one")
+A, B = "attempt-a", "attempt-b"
+two = ["100 sbx1 sbx %s" % A, "110 egr1 egr %s" % A, "120 fwd1 fwd %s" % A, "130 chk1 chk %s" % A,
+       "200 sbx2 sbx %s" % A, "210 egr2 egr %s" % A, "220 fwd2 fwd %s" % A, "230 chk2 chk %s" % A, "300 wrk1 wrk %s" % A]
+check("two planes: the worker's relay is the LATEST relay start before it, not the first", N.plane_of_worker(two), ("wrk1", "egr2", 300, A))
+check("negative control: the old first-start rule would pick the stale relay", N.plane_of_worker(two)[1] != "egr1", True)
+check("one plane", N.plane_of_worker(["10 e egr %s" % A, "20 w wrk %s" % A]), ("w", "e", 20, A))
+check("negative control: no relay start before the worker -> None", N.plane_of_worker(["20 w wrk %s" % A, "30 e egr %s" % A]), None)
+check("negative control: another attempt's relay never pairs", N.plane_of_worker(["10 e egr %s" % B, "20 w wrk %s" % A]), None)
+check("negative control: no worker yet -> None", N.plane_of_worker(["10 e egr %s" % A]), None)
+check("unordered lines are ordered by time", N.plane_of_worker(list(reversed(two))), ("wrk1", "egr2", 300, A))
+PB = os.path.join(HERE, "..", "..", "specs", "20261211-controlled-egress", "g1", "g1-phases-b.sh")
+pb = open(PB).read()
+bo = pb[pb.index("bound_one() {"):]
+bo = bo[:bo.index("\nfull_id()")]
+check("audit: the phases select injection targets only through bound_one (no one_of left)", "one_of" in pb, False)
+# (a presence test such as `[ -n "$(kind_of sbx ...)" ]` selects nothing; only an assignment picks an injection target)
+check("audit: every egr/fwd/sbx id ASSIGNED for injection comes from bound_one", re.findall(r"=\"\$\((one_of|kind_of) (egr|fwd|sbx) ", pb), [])
+mutpb = pb.replace('E="$(bound_one egr', 'E="$(kind_of egr', 1)
+check("negative control: an assignment from kind_of is caught by the audit", bool(re.findall(r"=\"\$\((one_of|kind_of) (egr|fwd|sbx) ", mutpb)), True)
+
+
+def bound(running, expect=""):
+    sh = ('ev() { echo "EV $*"; }; diag_phase() { :; }; kind_of() { printf "%%s" "$RUNNING"; }\n%s\n'
+          'bound_one egr att-1 X "$EXPECT"; echo "RC $?"') % bo
+    import subprocess
+    r = subprocess.run(["bash", "-c", sh], env={"PATH": "/usr/bin:/bin", "RUNNING": running, "EXPECT": expect},
+                       capture_output=True, text=True)
+    return r.returncode, r.stdout
+rc, out = bound("egr2", "egr2")
+check("bound_one: the one running relay equal to the expected id is returned", (rc, "egr2RC 0" in out.replace("\n", "")), (0, True))
+rc, out = bound("egr2\negr3", "egr2")
+check("negative control: two running relays -> BLOCKED, exit 1", (rc, "BLOCKED" in out), (1, True))
+rc, out = bound("", "egr2")
+check("negative control: no running relay -> BLOCKED", (rc, "BLOCKED" in out), (1, True))
+rc, out = bound("egr1", "egr2")
+check("negative control: the running relay is not the expected one (stale id) -> BLOCKED", (rc, "BLOCKED" in out), (1, True))
+rc, out = bound("egr1")
+check("without an expected id: the one running relay", (rc, out.startswith("egr1")), (0, True))
 
 shutil.rmtree(td, ignore_errors=True)
 print("\nwf008c-g1-net: %d passed, %d failed%s" % (PASSED[0], FAILED[0], " (5.7a block skipped)" if SKIPPED else ""))
