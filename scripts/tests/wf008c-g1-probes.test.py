@@ -198,12 +198,15 @@ def k3(tmp):
     cut = dict(s, containers=[c for c in s["containers"] if c["attempt"] != "g-hv"])
     check("NEGATIVE: no granted history-verifier sampled fails", any("history-verifier" in t for t in failed(verdicts(cut))))
     cut = dict(s, containers=[c for c in s["containers"] if not c["attempt"].startswith(("u-", "c-"))])
-    check("NEGATIVE: no ungranted container sampled at all fails the concurrency check",
-          any("ungranted containers were live" in t for t in failed(verdicts(cut))))
+    # operator decision 2026-12-21 (§7.47): the ungranted runs' short-lived containers are evidenced by the event judge
+    # (wf008c-g1-concurrency.test.py holds its negative controls); the sampler's count is recorded, a sampled hit still fails
+    check("amended: no ungranted container sampled is recorded (OBSERVED), not a sampler FAIL; K3ev decides",
+          not any("ungranted containers" in t for t in failed(verdicts(cut)))
+          and any(r == "OBSERVED" and "ungranted containers sampled live" in t for r, t in verdicts(cut)))
     shutil.rmtree(os.path.join(tmp, "proc"))
     late = sample(tmp, late_ungranted=True)
-    check("NEGATIVE: ungranted containers sampled only after the granted worker ended do not count as concurrent",
-          any("ungranted containers were live" in t for t in failed(verdicts(late))))
+    check("amended: ungranted containers sampled only after the granted worker ended count 0 beside it (recorded)",
+          any(r == "OBSERVED" and "beside the granted execute worker (bonus" in t and ": 0 of" in t for r, t in verdicts(late)))
     shutil.rmtree(os.path.join(tmp, "proc"))
 
     s = sample(tmp, extra=[("wrk", "u-exe", "c")])

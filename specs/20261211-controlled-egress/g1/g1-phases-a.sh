@@ -119,6 +119,25 @@ pa_cat_restore() {
   cmp -s "$1" /etc/wellforge/egress.json && ev K5 INFO "catalogue bytes equal the saved copy" || ev K5 FAIL "catalogue differs from the saved copy"
   return 0
 }
+# pa_quiescent SCEN: round 14 audit: no open run may remain from an earlier (aborted) pass: it would hold a node slot or an
+# overlapping footprint and silently serialize this phase's runs (forgesched.policy.ready_set). Stops the phase; wrapup
+# reconciles. A failed listing is fatal, never read as empty.
+pa_quiescent() {
+  local open
+  client list > "$G1/work/list-$1.json" 2>&1 || die "$1" "list: $(head -c 300 "$G1/work/list-$1.json")"
+  open="$(/usr/bin/python3 -I -c 'import json,sys
+def walk(o):
+    if isinstance(o, dict):
+        if "run_id" in o and o.get("state") not in (None, "closed"):
+            yield "%s:%s" % (o["run_id"], o.get("state"))
+        for v in o.values(): yield from walk(v)
+    elif isinstance(o, list):
+        for v in o: yield from walk(v)
+print(" ".join(sorted(set(walk(json.load(open(sys.argv[1])))))))' "$G1/work/list-$1.json")" || die "$1" "the run list is unreadable"
+  [ -z "$open" ] || die "$1" "open runs left before this phase: $open (reconcile with wrapup; nothing is cancelled silently)"
+  [ -z "$(left_wf)" ] || die "$1" "containers left before this phase: $(left_wf)"
+  ev "$1" PASS "quiescent before the phase: no open run, nothing on the node daemon"
+}
 pa_nothing_left() { [ -z "$(left_wf)" ] || die "$1" "containers left on the node daemon: $(left_wf)"; ev "$1" PASS "nothing of the phase's runs is left on the node daemon"; }
 pa_run_ids() { client list 2>/dev/null | /usr/bin/python3 -I -c 'import json,sys
 def walk(o):
@@ -140,6 +159,7 @@ print(" ".join(sorted({(a.get("delivery") or {}).get("output_sha") for t in f["t
         --git-dir=/var/lib/wellforge/state/repo.git ls-tree -r --name-only "$o" -- "$3")" || die "$1" "ls-tree of delivered $o"
     if grep -qxF -- "$3" <<< "$t"; then hit=1; fi
   done
+  [ "$n" -gt 0 ] || die "$1" "no delivered revision to check (round 14 audit: an empty set is not evidence)"
   [ "$hit" = 0 ] || die "$1" "a delivered revision holds the worker's $3"
   ev "$1" PASS "the worker's $3 is in none of the run's $n delivered revision(s) (the runner owns .forge)"
 }
@@ -159,6 +179,50 @@ print(a[-1]["attempt_id"] if a else "")' "$G1/work/facts-wait.json" "$2")"
     sleep 3
   done
   return 1
+}
+# round 14, operator decisions 2026-12-21 (§7.47). The node's gate, verifier and helper containers live ~40-90 ms: no poll
+# sees them, so K3/K3dual's short-lived evidence comes from the daemon's own event stream.
+# pa_events_start SCEN FILE STOPFILE: start the collector (root, the exact node socket; it inspects every wf-* container's
+# launch configuration at its create event and keeps only flags, environment NAMES, a command sha256 and the value's hit
+# count; the value comes on stdin, never written) BEFORE any run of the phase is submitted; waits for its first line.
+pa_events_start() {
+  local scen="$1" f="$2" stop="$3" i
+  rm -f "$f"
+  pa_decrypt | /usr/bin/python3 -I "$HELPER" k3events --sock "$SOCK" --out "$f" --seconds 3600 --stop-file "$stop" --parent $$ \
+    > "$G1/work/events-$scen.log" 2>&1 &
+  PA_EVENTS_PID=$!
+  for ((i = 0; i < 100; i++)); do
+    grep -q '"collector": "started"' "$f" 2>/dev/null && { ev "$scen" OBSERVED "event collector $PA_EVENTS_PID started before any submit"; return 0; }
+    kill -0 "$PA_EVENTS_PID" 2>/dev/null || die "$scen" "the event collector exited: $(tail -c 300 "$G1/work/events-$scen.log" | tr '\n' ' ')"
+    sleep 0.2
+  done
+  die "$scen" "the event collector never started"
+}
+# pa_events_stop SCEN FILE: stop file already touched by the caller; the collector must end cleanly; its stream (no value)
+# is kept as evidence
+pa_events_stop() {
+  wait "$PA_EVENTS_PID" || die "$1" "the event collector failed: $(tail -c 300 "$G1/work/events-$1.log" | tr '\n' ' ')"
+  cp "$2" "$G1/evidence/events-$1.jsonl"
+}
+# pa_colive SCEN WORKER SECONDS MODE FILE RUN... (MODE any | harness): before any exposure check, every RUN must have a
+# container START in the stream while the granted WORKER is running (wf008c-g1-node.py colive --events; harness: only
+# the run's harness worker, a wrk whose attempt has an egr relay). The worker ending first, a broken stream, or nothing
+# within SECONDS fails the phase here: no exposure verdict is drawn from serialized runs.
+pa_colive() {
+  local scen="$1" w="$2" t="$3" mode="$4" f="$5" out rc end r args=(--events); shift 5
+  case "$mode" in any) ;; harness) args+=(--harness) ;; *) die "$scen" "pa_colive: mode $mode" ;; esac
+  for r in "$@"; do args+=(--run "$r"); done
+  out="$G1/work/colive-$scen.out"; end=$((SECONDS + t))
+  while :; do
+    rc=0; /usr/bin/python3 -I "$HELPER" colive --ticks "$f" --worker "$w" "${args[@]}" > "$out" 2>&1 || rc=$?
+    case "$rc" in
+      0) ev "$scen" PASS "concurrency before the exposure checks (daemon events): $(head -c 900 "$out")"; return 0 ;;
+      3) ;;
+      *) die "$scen" "concurrency: $(head -c 600 "$out")" ;;
+    esac
+    [ "$SECONDS" -lt "$end" ] || die "$scen" "not concurrent within ${t}s: $(head -c 600 "$out")"
+    sleep 0.5
+  done
 }
 # pa_patch_req SRC DST PROFILE: a copy of a request with a fresh request id and the given egress profile (0644)
 pa_patch_req() {
@@ -255,26 +319,31 @@ phase_k3() {
   # its execute and review workers. Once A's execute worker is held: run B (`network: none`, no record) and run C
   # (controlled egress, no record): both refused before any harness worker (K6a); their gate workers and history
   # verifiers run while A's worker holds the value: the ungranted concurrent containers, sampled absent
-  set_adapters 420 yes allowed; restart_ready K3
+  pa_quiescent K3
+  set_adapters 600 yes allowed; restart_ready K3
   local stop="$G1/work/k3.stop" pidk x ra rda rb rc base f w
   rm -f "$stop" "$G1/work/k3-summary.json"
   pa_decrypt | /usr/bin/python3 -I "$HELPER" k3 --expected "$(cat "$G1/evidence/k-expected.sha256")" --name "$SLOT" \
     --out "$G1/work/k3-summary.json" --seconds 3600 --interval 0.2 --stop-file "$stop" --parent $$ -- \
     env -i HOME="$DHOME" DOCKER_CONFIG="$DHOME" PATH=/usr/bin:/bin DOCKER_HOST="unix://$SOCK" docker > "$G1/work/k3-sampler.log" 2>&1 &
   pidk=$!
-  x="$(authorized_run k3-granted 1)"; ra="${x%% *}"; rda="${x##* }"
+  pa_events_start K3 "$G1/work/k3-events.jsonl" "$stop"
+  x="$(authorized_run k3-granted 1 "$K3_FP_GRANTED")"; ra="${x%% *}"; rda="${x##* }"
   w="$(wait_worker 900 "$ra")" || { touch "$stop"; die K3 "the granted run's worker never ran"; }
   [ "$(wfdocker inspect --format '{{index .Config.Labels "wf.run"}}' "$w" < /dev/null)" = "$ra" ] \
     || { touch "$stop"; die K3 "the held worker $w is not the granted run $ra's"; }
   ev K3 OBSERVED "granted run $ra: execute worker $w live and held; submitting the runs without a record"
-  base="$(mkrepo k3-none)"; f="$(mkreq k3-none "$G1/req/repo-k3-none" "$base" "$NONE_ENV")"
+  base="$(mkrepo k3-none "$K3_FP_NONE")"; f="$(mkreq k3-none "$G1/req/repo-k3-none" "$base" "$NONE_ENV" "$K3_FP_NONE")"
   rb="$(submit K3 "$f")"
-  base="$(mkrepo k3-refused)"; f="$(mkreq k3-refused "$G1/req/repo-k3-refused" "$base" "$EGRESS_ENV")"
+  base="$(mkrepo k3-refused "$K3_FP_REFUSED")"; f="$(mkreq k3-refused "$G1/req/repo-k3-refused" "$base" "$EGRESS_ENV" "$K3_FP_REFUSED")"
   rc="$(submit K3 "$f")"
+  # round 14: the ungranted runs must be live beside the held worker before any exposure check (hold 600 s)
+  pa_colive K3 "$w" 300 any "$G1/work/k3-events.jsonl" "$rb" "$rc"
   pa_k7live K3 "$w" "$ra"
   wait_closed K3 "$rb" 2400; wait_closed K3 "$ra" 2400; wait_closed K3 "$rc" 2400
   pa_k7after K3
   touch "$stop"; wait "$pidk" || die K3 "the sampler failed: $(tail -c 400 "$G1/work/k3-sampler.log" | tr '\n' ' ')"
+  pa_events_stop K3 "$G1/work/k3-events.jsonl"
   cat "$G1/work/k3-sampler.log" >> "$EVF"
   pa_judged K3 "$ra" accepted --digest "$rda" --hv-image "$HID" --slot "$SLOT" --host "$SHOST"
   facts "$rb" "$G1/work/facts-k3b.json" || die K3 "facts (ungranted)"
@@ -282,6 +351,13 @@ phase_k3() {
   /usr/bin/python3 -I "$HELPER" k3judge --summary "$G1/work/k3-summary.json" --granted "$G1/work/facts-K3-$ra.json" \
     --ungranted "$G1/work/facts-k3b.json" --refused "$G1/work/facts-k3c.json" | tee -a "$EVF"
   [ "${PIPESTATUS[0]}" = 0 ] || die K3 "delivery only to the authorized worker (lines above)"
+  # the short-lived containers (operator decision 2026-12-21): event stream + launch configuration + durable records;
+  # exit 1 = FAIL, 4 = evidence missing (BLOCKED, never PASS): either stops the phase
+  local evrc=0
+  /usr/bin/python3 -I "$HELPER" k3evjudge --events "$G1/work/k3-events.jsonl" --granted "$G1/work/facts-K3-$ra.json" \
+    --ungranted "$G1/work/facts-k3b.json" --refused "$G1/work/facts-k3c.json" --worker "$w" > "$G1/work/k3ev.out" 2>&1 || evrc=$?
+  cat "$G1/work/k3ev.out" >> "$EVF"; cat "$G1/work/k3ev.out"
+  case "$evrc" in 0) ;; 4) die K3 "short-lived container evidence BLOCKED (lines above)" ;; *) die K3 "short-lived container evidence (lines above)" ;; esac
   cp "$G1/work/k3-summary.json" "$G1/evidence/k3-summary.json"
   pa_nothing_left K3
   set_adapters 0 yes allowed; restart_ready K3
@@ -292,6 +368,7 @@ phase_k3() {
 phase_k3dual() {
   need register harness a1 run; load_node
   skip_if_done k3dual
+  pa_quiescent K3d
   # K3 with a real ungranted concurrent HARNESS worker (QE2 O1, operator 2026-12-20). One entry per kind
   # (wiring.parse_adapters), two kinds, both configured at once:
   #  - claude-code, credential_slot = the synthetic slot (as n1c): run A, controlled egress under the synthetic profile
@@ -311,7 +388,8 @@ phase_k3dual() {
     --out "$G1/work/k3dual-summary.json" --seconds 3000 --interval 0.2 --stop-file "$stop" --parent $$ -- \
     env -i HOME="$DHOME" DOCKER_CONFIG="$DHOME" PATH=/usr/bin:/bin DOCKER_HOST="unix://$SOCK" docker > "$G1/work/k3dual-sampler.log" 2>&1 &
   pidk=$!
-  base="$(mkrepo k3d-ungranted)"; f="$(mkreq k3d-ungranted "$G1/req/repo-k3d-ungranted" "$base" "$NONE_ENV")"
+  pa_events_start K3d "$G1/work/k3dual-events.jsonl" "$stop"
+  base="$(mkrepo k3d-ungranted "$K3D_FP_UNGRANTED")"; f="$(mkreq k3d-ungranted "$G1/req/repo-k3d-ungranted" "$base" "$NONE_ENV" "$K3D_FP_UNGRANTED")"
   rb="$(submit K3d "$f")"
   wb="$(pa_attempt_worker "$rb" execute 900)" || { touch "$stop"; die K3d "the ungranted synthetic harness worker never ran"; }
   ev K3d OBSERVED "ungranted run $rb: its synthetic harness worker $wb is live and held; submitting the granted claude-code run"
@@ -322,6 +400,8 @@ phase_k3dual() {
     --enforcement-image "$EID" --grant "ANTHROPIC_API_KEY=$SLOT" --ttl-s 3600 > "$G1/work/a1-k3dual.json" \
     || die K3d "authorize-attempt: $(head -c 400 "$G1/work/a1-k3dual.json")"
   ra="$(submit K3d "$fa")"
+  # round 14: the granted run's own HARNESS worker must run beside the held ungranted worker before any exposure check
+  pa_colive K3d "$wb" 840 harness "$G1/work/k3dual-events.jsonl" "$ra"
   wait_closed K3d "$ra" 1500
   if wfdocker inspect "$wb" > /dev/null 2>&1 < /dev/null; then
     ev K3d PASS "the ungranted harness worker $wb was still held when the granted run closed"
@@ -329,6 +409,7 @@ phase_k3dual() {
     ev K3d OBSERVED "the ungranted harness worker $wb ended before the granted run closed (overlap judged from the samples)"
   fi
   touch "$stop"; wait "$pidk" || die K3d "the sampler failed: $(tail -c 400 "$G1/work/k3dual-sampler.log" | tr '\n' ' ')"
+  pa_events_stop K3d "$G1/work/k3dual-events.jsonl"
   cat "$G1/work/k3dual-sampler.log" >> "$EVF"
   # QE3 R1: the ungranted run may already have closed at the end of its hold; only an open run is cancelled
   if [ "$(run_state "$rb" || true)" != closed ]; then

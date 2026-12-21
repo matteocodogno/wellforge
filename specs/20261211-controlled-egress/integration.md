@@ -237,6 +237,7 @@ Wall time: at most 3 hours.
    - **K3, delivery only to the authorized isolated worker:**
      - the value is present only in the granted worker's process;
      - it is absent from the relay, the forwarder, the sandbox's other containers, the history verifier, gate attempts and an ungranted concurrent worker, each checked with the same digest probe and expecting `absent`.
+     - *Evidence-method amendment (operator, 2026-12-21, §7.47):* containers that live too briefly for any live probe (the gates, verifiers and helpers, about 40–90 ms) are evidenced instead by the daemon's event stream, each container's launch configuration read at its create event, and reconciliation with the durable attempt, A1 and credential-exposure records; missing evidence is BLOCKED. The ungranted concurrent harness worker (K3dual) and every long-lived container are still checked live with the digest probe.
    - **K4, in-worker digest verification against trusted expected evidence:** the expected digest comes from the root-owned evidence file, never from the worker. A deliberately wrong expected digest yields `mismatch`, and the attempt does not count as passed.
    - **K5, refusals:**
      - a missing, expired, mismatched (another run, attempt, policy, image or slot) or already-consumed grant or record is refused before any vault copy is made;
@@ -2709,3 +2710,93 @@ integrity gap in scope), evaluation and the done gate, then the protected PR on 
   obligations, nothing left on the daemon, no root-owned file. Evidence was collected (245 lines, 4 run diagnostics),
   the guest destroyed, host invariants are unchanged, and the watchdog exited. About 25 minutes of the window were
   used. No CI run, paid call or product change.
+
+### 7.47 Round 14 (driver only): K3/K3dual concurrency (operator authorization 2026-12-21)
+- **Authorized:** one more driver-only remediation round and one new 8-hour G1 window. Conditions: disjoint fixture
+  footprints for K3 and K3dual; every scheduler concurrency constraint checked, not just footprint overlap; a regression
+  test proving simultaneous execution with an overlapping-footprint negative control; an audit of every remaining G1
+  phase against the product's scheduling, authorization, isolation and lifecycle rules; full check-all and an
+  independent QE validation before provisioning; during G1, actual concurrency verified before the credential exposure
+  checks. No product change, extra CI run, paid call or weakened criterion. CI run 19 stays reserved for the final PR.
+  The §7.46 failure evidence is kept as recorded.
+- **Scheduler constraints checked** (product code, unchanged):
+  - node bound `concurrency` 2 and run bound `run_concurrency` 2 by default (`forgesched/config.py`); the installed node
+    writes no `node` section, so the defaults apply;
+  - footprint overlap node-wide across runs, including live and in-flight attempts; an empty or unknown footprint is
+    exclusive; shared resource names conflict (`forgesched/policy.py` `ready_set`, `footprints_overlap`);
+  - a task's footprint is the request's `scope.paths` (`forgesched/dispatch.py` `footprint_of`); a history-verifier task
+    inherits its gate's footprint and is started by its gate attempt, never offered by `ready_set`;
+  - eligibility: run open, task runnable, start prerequisites, close only after its completion prerequisites, approvals
+    granted, budget remaining; order: run `created_at`, then plan order.
+- **Fix:**
+  - `mkrepo` and `mkreq` take an optional footprint (default `docs/**`, so every other phase is unchanged); the spec
+    frontmatter and `scope.paths` always carry the same value.
+  - K3: the granted run uses `docs/accept.md` (its synthetic deliverable), the two runs without a record
+    `docs/k3-none/**` and `docs/k3-refused/**`. K3dual: the held ungranted run uses `docs/accept.md`; the claude-code run
+    keeps `d7_request`'s `docs/hello.txt`. All pairwise disjoint under the product's `footprints_overlap`.
+  - With the granted worker held in one of the two node slots, the ungranted runs' tasks take the other slot one at a
+    time. The K3 hold is raised from 420 s to 600 s for margin.
+  - New `pa_colive` before any exposure check (its first, poll-based form was replaced the same day, see the audit
+    below): every ungranted run must have a container START in the daemon's event stream while the granted worker is
+    running. In K3dual the granted run counts only through its harness worker (a `wrk` container whose attempt also has
+    an `egr` relay). A broken stream, the worker ending first, or no overlap within the bound (K3 300 s, K3dual 840 s)
+    fails the phase before any exposure verdict.
+- **Correction to §7.46.** Its diagnosis explained only one of the two failed lines. "Gate attempts sampled live and
+  absent (0)" counted the granted run's own gates too, which concurrency does not affect. The node's gate, verifier and
+  helper containers live about 40–90 ms (the window's own daemon events), while the K3 sampler's tick is about 260 ms,
+  so it sampled none of them. Live sampling cannot evidence these containers, with or without the footprint fix.
+- **Independent audit of every remaining phase** (read-only agent, against the product's scheduling, authorization,
+  isolation and lifecycle rules, cited to code). Findings and disposition:
+  - DEFECT: the poll-based concurrency check could not see 40–90 ms containers. Replaced by the event stream.
+  - DEFECT: the sampler's two short-lived checks in `k3judge` cannot pass. Operator decision below.
+  - RISK: an open run left by an earlier aborted pass would hold a slot or a `docs/**` footprint. New `pa_quiescent`
+    at the start of `k3` and `k3dual` stops the phase (nothing is cancelled silently; wrapup reconciles).
+  - RISK: `pa_not_delivered` (H6) passed with zero delivered revisions. It now requires at least one.
+  - Recorded, not changed: K3dual's relay "nothing allowed" holds even on an empty relay log, and a provider refusal
+    stays OBSERVED (QE3 decision: the CLI may not reach the relay); the K3dual concurrency check now proves the
+    harness worker ran. `k5d`'s "no worker created" rests on the facts (`launched` false) as well as the events.
+    Eleven phases call `wait_worker` unbound; it refuses two relays, and the new quiescence guard covers K3/K3dual.
+    `tamper` has no leftover check of its own; `final` checks the whole node.
+  - No finding needs a product change, a test hook or an image republication.
+- **Operator decision (2026-12-21): event-based evidence for short-lived containers.** Conditions, verbatim in
+  substance: the event collector starts before any run is submitted; every container is correlated with its run,
+  attempt and role; actual concurrency is proven; events are reconciled against the product's durable records; the
+  credential-delivery and launch-configuration paths are verified independently, with negative controls; missing
+  evidence is BLOCKED, never PASS; live sampling of the concurrent ungranted worker in K3dual stays mandatory; no
+  credential value is persisted in the evidence; independent QE and security confirmation. No product change, extra
+  CI run or paid call.
+- **Evidence-method amendment (K3, short-lived containers):**
+  - `wf008c-g1-node.py k3events` (root, the exact node socket, the daemon API): streams every `wf-*` container's
+    create/start/die/destroy with run, attempt, kind and role labels, and reads each one's launch configuration at its
+    create event. It keeps only flags (stdin open, bootstrap launch, network mode), environment NAMES, the command's
+    sha256 and the value's hit count over the whole configuration in every encoding. Exec actions are cut to their verb.
+  - `k3evjudge`, after the runs close: the stream started before the first submit and stopped cleanly; every container
+    of the three runs belongs to a durable attempt, and every launched gate and verifier attempt has its container
+    (reconciliation both ways); every short-lived container's configuration was read and holds no value; the granted
+    harness attempts carry their exposure rows and consumed A1 records (positive control), and no short-lived
+    container's attempt has either; gate containers are evidenced; each ungranted run had containers start while the
+    granted execute worker ran. Missing evidence is BLOCKED (exit 4), which stops the phase like a FAIL.
+  - The delivery path, independently: the product delivers a value only on the bootstrap's stdin, and
+    `forgeworker.credentials.deliver` refuses without an exposure record (product test G4); native gates and the
+    verifier launch with no grants (`supervisor._argv`, `_verifier_attempt`).
+  - `k3judge`'s two sampled short-lived checks become OBSERVED counts; a sampled container that holds the value still
+    FAILS. Every long-lived check is unchanged, and K3dual keeps its mandatory live sampling.
+- **Tests:** `wf008c-g1-concurrency.test.py` now holds 76 checks: the footprints and the real scheduler (above); the
+  event-based concurrency check, with the §7.46 order as a negative control; the event judge, with negative controls
+  for a value in a launch configuration, a missed configuration (BLOCKED), a durable attempt without a container
+  (BLOCKED), serialized runs, an unclean stream (BLOCKED), an exposure row on an ungranted attempt, granted attempts
+  without exposure rows, and an orphan container (BLOCKED); the collector against a fake daemon (inspects at create,
+  counts a base64 hit, writes no value in any encoding, cuts an exec command line); and the product's delivery guard
+  called directly. Eight more mutants are each caught. `wf008c-g1-probes.test.py`'s two sampler negatives now expect
+  the recorded counts.
+- **Regression test:** `scripts/tests/wf008c-g1-concurrency.test.py`, in CI and check-all (first 46 checks; final count below).
+  - The driver's real `mkreq` (run under bash) writes each footprint into `scope.paths`.
+  - On a real store with the product's `R.submit` and `Scheduler` and the default bounds: with the granted execute
+    attempt live, both ungranted runs' prepare tasks are dispatched beside it, never above the node bound; the K3dual
+    claude-code run's prepare is dispatched beside the held ungranted worker; node bound and start prerequisites hold.
+  - **Negative controls:** with the old `docs/**` footprints nothing is dispatched beside the live attempt (the §7.46
+    failure, reproduced); one ungranted run widened to `docs/**` waits while the other runs; an ungranted K3dual footprint
+    of `docs/**` blocks the claude-code run; the §7.46 serialized order fails the co-liveness judge as "not concurrent";
+    a gate container does not count in harness mode.
+  - Eight mutants (each footprint widened, `mkreq` ignoring its footprint, the K3 call removed, K3dual in `any` mode, the
+    judge ignoring the worker's end, a failed listing ignored, the harness filter removed) are each caught.

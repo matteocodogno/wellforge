@@ -265,3 +265,17 @@ The live K7 search on afafd33 found the value in the granted attempt's own contr
 security (CONSISTENT) and QE (ACCEPT) confirmation, K7 permits only that exact trusted controller to hold its own granted
 slot, enforced by `controller_binding` and `pa_k7after`, tested in `scripts/tests/wf008c-g1-k7ctl.test.py`. The original
 FAIL is kept as evidence.
+
+## K3 round 14: concurrency and the short-lived evidence method (operator, 2026-12-21, integration.md §7.47)
+
+- **Concurrency:** the K3 and K3dual fixture footprints are pairwise disjoint (`docs/accept.md`, `docs/k3-none/**`,
+  `docs/k3-refused/**`; K3dual `docs/accept.md` beside `docs/hello.txt`), so the product scheduler may run the ungranted
+  runs beside the granted worker. In the window, before any exposure check, the daemon's event stream must show each
+  ungranted run starting a container while the granted worker runs (K3dual: the granted run's harness worker while the
+  held ungranted worker runs). Tested in `scripts/tests/wf008c-g1-concurrency.test.py` against the product's real
+  scheduler, with overlapping-footprint negative controls.
+- **Short-lived containers (gates, verifiers, helpers; ~40–90 ms):** evidenced by the daemon's event stream, each
+  container's launch configuration read at create, and reconciliation with the durable attempt, A1 and exposure
+  records (`k3evjudge`). Missing evidence is BLOCKED. Sampled counts are recorded; a sampled hit still fails.
+- **Unchanged:** live sampling of the granted workers, relay, forwarder, sandbox and verifier of the granted run, and
+  of the concurrent ungranted harness worker in K3dual, stays mandatory.

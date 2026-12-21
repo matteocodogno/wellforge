@@ -272,6 +272,9 @@ guest_only() { [ "$CI_MODE" = 0 ] || { ev "$1" NOT-RUN "G1 guest only (CI runs t
 # the operator's client, the installed one, over the gateway socket
 client() { (cd / && sudo -u "$OP" env -i PATH=/usr/bin:/bin "$PY" -I -S -B "$CL" "$@" --socket /run/wellforge/sched.sock); }
 # a target repository owned by the service identity (the gateway reads it as that identity): a docs-only native feature
+# mkrepo NAME [FOOTPRINT]: the fixture repository; FOOTPRINT (one glob, default docs/**) is the spec's declared footprint and
+# must equal the request's scope.paths (mkreq): the scheduler's task footprint (forgesched.dispatch.footprint_of), and so
+# what may run beside what (round 14: K3 needs disjoint footprints, policy.ready_set serializes overlapping ones node-wide)
 mkrepo() {
   local d="$G1/req/repo-$1"
   rm -rf "$d"; install -d -m 0755 "$G1/req"; install -d -m 0755 -o wellforge -g wellforge "$d"
@@ -281,19 +284,31 @@ mkrepo() {
   fxdir "$d" "$d/docs" "$d/specs/0001-accept"
   printf '' | fxput "$d" docs/.keep
   wgit add -A; wgit commit -q -m "chore: baseline"
-  printf -- '---\nid: 1\nrisk: low\nrigor: production\nprofile: native\nfootprint:\n  - docs/**\n---\n\n# Accept\n\n## Goal\n\nDocument the installed node.\n\n- AC-1: docs/accept.md exists\n' \
-    | fxput "$d" specs/0001-accept/spec.md
+  printf -- '---\nid: 1\nrisk: low\nrigor: production\nprofile: native\nfootprint:\n  - %s\n---\n\n# Accept\n\n## Goal\n\nDocument the installed node.\n\n- AC-1: docs/accept.md exists\n' \
+    "${2:-docs/**}" | fxput "$d" specs/0001-accept/spec.md
   wgit add -A; wgit commit -q -m "docs: spec 0001-accept"
   wgit rev-parse HEAD
 }
-# mkreq NAME REPO BASE ENVELOPE-JSON: the run request (0644, read by the operator's client)
+# mkreq NAME REPO BASE ENVELOPE-JSON [FOOTPRINT]: the run request (0644, read by the operator's client)
 mkreq() {
-  printf '{"schema":"wellforge-run-request/1","request_id":"g1-%s-%s","repo":"%s","base":"%s","feature":"specs/0001-accept","objective":"Write docs/accept.md.","acceptance":["AC-1"],"profile":"native","rigor":"production","declared_risk":"low","harness":{"adapter":"%s"},"scope":{"paths":["docs/**"]},"envelope":%s,"preauthorized":["spec-approval"]}\n' \
-    "$1" "$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$2" "$3" "$SYN" "$4" > "$G1/req/$1.json"
+  printf '{"schema":"wellforge-run-request/1","request_id":"g1-%s-%s","repo":"%s","base":"%s","feature":"specs/0001-accept","objective":"Write docs/accept.md.","acceptance":["AC-1"],"profile":"native","rigor":"production","declared_risk":"low","harness":{"adapter":"%s"},"scope":{"paths":["%s"]},"envelope":%s,"preauthorized":["spec-approval"]}\n' \
+    "$1" "$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n')" "$2" "$3" "$SYN" "${5:-docs/**}" "$4" > "$G1/req/$1.json"
   chmod 0644 "$G1/req/$1.json"; printf '%s' "$G1/req/$1.json"
 }
 EGRESS_ENV="{\"backend\":\"container\",\"network_policy\":\"controlled-egress\",\"egress_profile\":\"$SPROFILE\"}"
 NONE_ENV='{"backend":"container","network_policy":"none"}'
+# round 14: K3/K3dual fixture footprints, pairwise disjoint (forgesched.policy.globs_overlap: literal prefixes differ at a
+# shared segment) so the scheduler may run the ungranted runs beside the granted worker; each is the run's own deliverable
+# path or an empty tree it never writes (the ungranted K3 runs are refused before any harness worker). The claude-code run
+# of k3dual uses d7_request's docs/hello.txt. wf008c-g1-concurrency.test.py checks these against the product's ready_set.
+# shellcheck disable=SC2034  # used by g1-phases-a.sh
+K3_FP_GRANTED='docs/accept.md'
+# shellcheck disable=SC2034  # used by g1-phases-a.sh
+K3_FP_NONE='docs/k3-none/**'
+# shellcheck disable=SC2034  # used by g1-phases-a.sh
+K3_FP_REFUSED='docs/k3-refused/**'
+# shellcheck disable=SC2034  # used by g1-phases-a.sh
+K3D_FP_UNGRANTED='docs/accept.md'
 # the request digest the installed gateway stores (wf008c-node-run.py, importing only the installed release)
 rdigest() { "$PY" -I -S -B "$NR" digest --release "$REL" "$1"; }
 # authorize SCEN DIGEST PROCEDURE SEQ: the administrator's one-shot A1 record for one attempt
@@ -382,10 +397,10 @@ adapters_json() {
   fi
 }
 set_adapters() { adapters_json "$@" | fn adapters set > "$G1/work/adapters-set.json" || die adapters "adapters set: $(head -c 400 "$G1/work/adapters-set.json")"; }
-# a fresh synthetic run, authorized for execute and review attempts 1..N: prints "RUN DIGEST"
+# a fresh synthetic run, authorized for execute and review attempts 1..N: prints "RUN DIGEST" (FOOTPRINT as mkrepo)
 authorized_run() {
-  local scen="$1" n="${2:-1}" base f d s r
-  base="$(mkrepo "$scen")"; f="$(mkreq "$scen" "$G1/req/repo-$scen" "$base" "$EGRESS_ENV")"; d="$(rdigest "$f")"
+  local scen="$1" n="${2:-1}" fp="${3:-docs/**}" base f d s r
+  base="$(mkrepo "$scen" "$fp")"; f="$(mkreq "$scen" "$G1/req/repo-$scen" "$base" "$EGRESS_ENV" "$fp")"; d="$(rdigest "$f")"
   [[ "$d" =~ ^[0-9a-f]{64}$ ]] || die "$scen" "request digest: $d"
   for ((s = 1; s <= n; s++)); do authorize "$scen" "$d" native-execute "$s"; authorize "$scen" "$d" native-review "$s"; done
   r="$(submit "$scen" "$f")"
