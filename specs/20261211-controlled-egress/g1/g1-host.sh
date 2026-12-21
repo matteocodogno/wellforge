@@ -61,6 +61,29 @@ die() { printf 'g1-host: REFUSED: %s\n' "$*" >&2; exit 1; }
 sha() { shasum -a 256 "$1" | cut -c1-64; }
 inst() { [ -s "$STATE/instance" ] || die "no guest created (g1-host.sh create)"; cat "$STATE/instance"; }
 lsh() { limactl shell --workdir / "$(inst)" "$@"; }
+# ── diagnostic continuation (round 21, §7.54; operator decision 2026-12-21, option B) ── begin post_diagnostic
+# NEVER a path to a PASS: a phase that fails is recorded and the window goes on, so every remaining check gets its live
+# evidence in the same window; the open runs are reconciled after each failure (the guest's non-destructive wrapup) before
+# the next phase starts; phases named in G1_SKIP_PHASES (an already-failed phase whose rerun would repeat a host-directed
+# probe) are recorded NOT-RUN with the reason and never run. The command exits non-zero when anything failed or was skipped.
+guest_phase() { "$0" guest "$1"; }
+guest_note() { printf '%s\n' "$1" | lsh sudo /usr/bin/tee -a /var/lib/wf-g1/evidence/evidence.txt > /dev/null; }
+post_diagnostic() { local run="$1" p failed=() skipped=(); shift
+  for p in "$@"; do
+    if [[ " ${G1_SKIP_PHASES:-} " == *" $p "* ]]; then
+      guest_note "G1-EVIDENCE $p NOT-RUN diagnostic continuation: not rerun (${G1_SKIP_REASON:-already failed; its rerun would repeat a host-directed probe})"
+      skipped+=("$p"); continue
+    fi
+    if ! "$run" "$p"; then
+      failed+=("$p")
+      guest_note "G1-EVIDENCE $p FAIL diagnostic continuation: phase $p failed; the window goes on (G1 stays non-green)"
+      "$0" guest wrapup > "$STATE/wrapup-after-$p.txt" 2>&1 || true
+    fi
+  done
+  say "diagnostic continuation: failed [${failed[*]:-}] not run [${skipped[*]:-}]"
+  [ "${#failed[@]}" = 0 ] && [ "${#skipped[@]}" = 0 ] || die "diagnostic continuation: G1 is not green (failed: ${failed[*]:-none}; not run: ${skipped[*]:-none})"
+}
+# ── end post_diagnostic
 elapsed() { [ -s "$STATE/window.start" ] || { echo 0; return; }; echo $(( $(date +%s) - $(cat "$STATE/window.start") )); }
 clock() { local e; e="$(elapsed)"; say "$WINDOW window clock: $((e / 60)) min elapsed of $((WALL_S / 60))"; [ "$e" -lt $((WALL_S - RESERVE_S)) ] \
   || die "the $((WALL_S / 3600))-hour bound leaves no time for another phase: run wrapup (guest), collect, then destroy"; }
@@ -186,7 +209,11 @@ d7revoke)
   exit "$rc"
   ;;
 post)
-  for p in "${POST_PHASES[@]}"; do "$0" guest "$p" || die "phase $p failed: stop here (collect, then destroy)"; done
+  if [ "${G1_DIAGNOSTIC_CONTINUE:-}" = 1 ]; then
+    post_diagnostic guest_phase "${POST_PHASES[@]}"
+  else
+    for p in "${POST_PHASES[@]}"; do "$0" guest "$p" || die "phase $p failed: stop here (collect, then destroy)"; done
+  fi
   ;;
 collect)
   N="$(inst)"

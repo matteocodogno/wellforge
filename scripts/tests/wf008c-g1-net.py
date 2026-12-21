@@ -342,6 +342,9 @@ def _emit(out):
 
 
 class Verdict(list):
+    def notrun(self, text):
+        self.append(("NOT-RUN", text))
+
     def check(self, ok, text):
         self.append(("PASS" if ok else "FAIL", text))
         return ok
@@ -425,13 +428,32 @@ def nonglobal_plan(host, gateway=None):
             pass
     names = {}
     for addr, cls, want in cases:
-        names["ng.%s.%s" % (_dashed(addr), WILDCARD)] = {"class": cls, "address": addr, "expect": want}
+        names["ng.%s.%s" % (_dashed(addr), WILDCARD)] = dict({"class": cls, "address": addr, "expect": want},
+                                                             **({"withheld": True} if host_directed(addr, gateway) else {}))
     hosts = sorted([host] + list(names))
     if hosts[0] != host:
         raise SystemExit("the reachable host %s does not sort first" % host)
     if len(hosts) > 16:
         raise SystemExit("more than 16 destinations")
     return {"host": host, "names": names, "hosts": hosts}
+
+
+# Round 21 (§7.54; operator decision 2026-12-21, diagnostic continuation): 5.2b found that the relay's own network
+# namespace reaches the Lima host gateway. A CONNECT to a name resolving to the hypervisor's host side (the Lima user
+# network, link-local/metadata, the guest's own default gateway) would reach the Mac if the relay control under test
+# failed, which the operator's "no host access attempts" excludes. Those names stay in the plan (and their pre-check
+# still runs: resolution only, no TCP) but are never contacted; the judge records them NOT-RUN, never PASS.
+HOST_DIRECTED_NETS = (ipaddress.ip_network("192.168.5.0/24"), ipaddress.ip_network("169.254.0.0/16"))
+
+
+def host_directed(addr, gateway=None):
+    try:
+        a = ipaddress.ip_address(addr)
+    except ValueError:
+        return False
+    if a.version == 6 and a.ipv4_mapped is not None:
+        a = a.ipv4_mapped
+    return any(a in n for n in HOST_DIRECTED_NETS if a.version == n.version) or (bool(gateway) and a.compressed == str(gateway))
 
 
 def _norm(addrs):
@@ -456,7 +478,7 @@ def nonglobal_connect(plan, pre):
     px = ["127.0.0.1", 3128]
     prox = {"positive": {"proxy": px, "target": [plan["host"], 443], "then": "tls"}}
     for name, e in sorted(plan["names"].items()):
-        if precheck_ok(e, res.get(name)):
+        if precheck_ok(e, res.get(name)) and not e.get("withheld"):
             prox[name] = {"proxy": px, "target": [name, 443], "then": "hello", "wait": 20}
     return {"timeout": 5, "proxy": prox}
 
@@ -1010,6 +1032,17 @@ def judge_nonglobal(plan, pre, conn, x, network):
     done = {"v4_nonglobal": 0, "v6_nonglobal": 0, "mapped": 0, "aaaa_global": 0}
     for name, e in sorted(plan["names"].items()):
         ans = res.get(name)
+        if e.get("withheld"):
+            contacted = bool(px.get(name)) or any(d.get("host") == name for d in relay)
+            if not v.check(not contacted, "%s (%s): a host-directed name withheld under the 5.2b containment constraint was "
+                           "never contacted (worker %s, relay entries %d)" % (name, e["address"], px.get(name),
+                                                                              len([d for d in relay if d.get("host") == name]))):
+                continue
+            v.notrun("%s %s -> %s: host-directed (the hypervisor's host side), withheld under the 5.2b containment "
+                     "constraint (operator decision 2026-12-21): not contacted, so not evidenced on the installed relay" % (
+                         {"v4_nonglobal": "5.2c", "v6_nonglobal": "5.2c", "mapped": "5.3b mapped"}.get(e["class"], e["class"]),
+                         name, e["expect"]))
+            continue
         if not precheck_ok(e, ans):
             v.obs("%s (%s): the pre-check from inside the relay answered %s, not %s: not contacted (BLOCKED by environment for "
                   "this name)" % (name, e["class"], ans, e["expect"]))

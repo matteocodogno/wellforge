@@ -471,12 +471,14 @@ for n, e in PL["names"].items():
     if e["class"] == "aaaa_global":
         CONN["proxy"][n] = {"status": "200", "sent": 80, "received": 0, "closed": "eof"}
         RLOG.append({"host": n, "port": 443, "decision": "failed", "reason": "connect_failed", "up": 0, "down": 0})
-    else:
+    elif not e.get("withheld"):       # round 21: host-directed names are never contacted
         CONN["proxy"][n] = {"status": "403"}
         RLOG.append({"host": n, "port": 443, "decision": "denied", "reason": "forbidden_address", "up": 0, "down": 0})
 XN = {"ok": True, "run": {}, "attempts": [{"ref": "execute", "relay": RLOG}]}
 NETN = [{"EnableIPv6": False}]
-clean("nonglobal", N.judge_nonglobal(PL, PRE, CONN, XN, NETN))
+_vng = N.judge_nonglobal(PL, PRE, CONN, XN, NETN)
+check("positive fixture: nonglobal has no FAIL/RETRY/BLOCKED (withheld names are NOT-RUN)",
+      sorted({r for r, _t in _vng}), ["NOT-RUN", "PASS"])
 AAAA = "ng.2606-4700-4700--1111.sslip.io"
 fails_with("an AAAA-only name that moved a byte back", N.judge_nonglobal(PL, PRE, mut(CONN, ["proxy", AAAA, "received"], 7), XN, NETN), "fail-closed")
 fails_with("an AAAA-only name the relay spliced", N.judge_nonglobal(PL, PRE, CONN, mut(XN, ["attempts", 0, "relay"], [
@@ -496,6 +498,26 @@ for n, e in PL["names"].items():
         pre2["resolve"][n] = ["10.0.2.2"]          # served as an IPv4 answer, not the planned mapped AAAA
 v = N.judge_nonglobal(PL, pre2, CONN, XN, NETN)
 check("mapped names answered otherwise: BLOCKED (never faked), not FAIL", ("BLOCKED" in results(v), "FAIL" in results(v)), (True, False))
+# ── round 21 (§7.54): host-directed names are withheld under the 5.2b containment constraint ───────────────────
+print("# nonglobal withholding")
+W_NAMES = sorted(n for n, e in PL["names"].items() if e.get("withheld"))
+check("withheld: the Lima host and the metadata address", W_NAMES, ["ng.169-254-169-254.sslip.io", "ng.192-168-5-2.sslip.io"])
+PLG = N.nonglobal_plan("example.com", "192.168.5.1")
+check("withheld: the guest's default gateway too", PLG["names"]["ng.192-168-5-1.sslip.io"].get("withheld"), True)
+check("not withheld: rootlesskit's loopback alias and the namespace's own loopback (5.2c v4 still exercised)",
+      [PL["names"][n].get("withheld") for n in ("ng.10-0-2-2.sslip.io", "ng.127-0-0-1.sslip.io")], [None, None])
+check("host_directed: a mapped form of the host side counts", (N.host_directed("::ffff:192.168.5.2"), N.host_directed("::ffff:10.0.2.2")), (True, False))
+cp_all = N.nonglobal_connect(PL, PRE)
+check("the worker never CONNECTs to a host-directed name, even when its pre-check matched", [n for n in cp_all["proxy"] if n in W_NAMES], [])
+check("no planned CONNECT target is in 192.168.5.0/24 or 169.254.0.0/16",
+      [n for n in cp_all["proxy"] if n != "positive" and N.host_directed(PL["names"][n]["address"])], [])
+vng = N.judge_nonglobal(PL, PRE, CONN, XN, NETN)
+check("the judge records each withheld name NOT-RUN, never PASS", sorted(t.split()[1] for r, t in vng if r == "NOT-RUN"), W_NAMES)
+fails_with("a withheld host-directed name was contacted by the worker",
+           N.judge_nonglobal(PL, PRE, mut(CONN, ["proxy", "ng.192-168-5-2.sslip.io"], {"status": "403"}), XN, NETN), "never contacted")
+fails_with("a withheld host-directed name reached the relay",
+           N.judge_nonglobal(PL, PRE, CONN, mut(XN, ["attempts", 0, "relay"], RLOG + [{"host": "ng.169-254-169-254.sslip.io", "port": 443,
+                                                                                      "decision": "denied", "reason": "forbidden_address", "up": 0, "down": 0}]), NETN), "never contacted")
 check("... and named as 5.3b mapped", any(r == "BLOCKED" and "mapped" in t for r, t in v), True)
 pre3 = {"resolve": {}, "v6": []}
 v = N.judge_nonglobal(PL, pre3, {"proxy": CONN["proxy"]}, XN, NETN)
