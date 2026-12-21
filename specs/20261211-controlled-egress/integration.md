@@ -2680,3 +2680,32 @@ integrity gap in scope), evaluation and the done gate, then the protected PR on 
 - **Security re-review of `87fdb02`: CONSISTENT.** Both of its low residuals are fixed:
   - the resumer is killed only if its pid's cmdline is still this pause's resumer;
   - the tamper probes' stderr goes to a file, so the JSON check sees only their output.
+
+### 7.46 G1 window on `6742b8a`: K3 FAIL on concurrency (driver assumption), window stopped (2026-12-21)
+- **Window:** guest `wfg1-895b1873`, acceptance, 8 h from 08:24:56 UTC; the operator step was done within 2 minutes.
+  The driver and staged source are `6742b8a`, confirmed in the guest.
+- **Passed:**
+  - `images`: three pulls, each at its pin. They ran through `pull_one` inside the A20 bracket; the service was
+    inactive, so the bracket recorded "no dispatcher" and did not pause.
+  - `register`, `harness` and `loopback`.
+  - `suites`: X 108/0, G 23/0, H1–H7 31/0.
+  - `a1` and `run`.
+  - No A20 quiesce failure, no pause record left, and no root-owned file in the state tree. The new root helpers
+    worked live.
+- **K3 FAIL (mandatory):** two checks failed, "gate attempts sampled live and absent (0)" and "ungranted containers
+  were live while the granted execute worker held the value ... (0 of 0)".
+  - Every other K3 check passed: the positive controls, the absence from 18 other live containers, K2 and K6a.
+  - The two runs without a record were submitted at 08:29:14–15, while the granted worker was held. Their first
+    attempts were created only at 08:43:14, after the granted run had closed, so none of their containers was ever
+    live beside the granted worker.
+  - **Cause:** the product scheduler's `policy.ready_set` takes a task only when "its footprint overlaps no live,
+    in-flight or already-taken task's footprint". That rule applies node-wide, across runs. Every K3 fixture
+    repository uses the footprint `docs/**`, so the node correctly ran the runs one after another.
+  - The driver and judge assumed concurrency that the fixtures themselves rule out. This is a driver defect, not a
+    product defect.
+  - The same assumption probably affects `k3dual`, whose ungranted run B "is held; A runs inside B's hold". It was
+    not reached.
+- **Stopped as instructed (stop on any mandatory failure).** `wrapup`: all 4 runs closed, zero unreconciled
+  obligations, nothing left on the daemon, no root-owned file. Evidence was collected (245 lines, 4 run diagnostics),
+  the guest destroyed, host invariants are unchanged, and the watchdog exited. About 25 minutes of the window were
+  used. No CI run, paid call or product change.
