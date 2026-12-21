@@ -69,6 +69,8 @@ lsh() { limactl shell --workdir / "$(inst)" "$@"; }
 guest_phase() { "$0" guest "$1"; }
 guest_note() { printf '%s\n' "$1" | lsh sudo /usr/bin/tee -a /var/lib/wf-g1/evidence/evidence.txt > /dev/null; }
 post_diagnostic() { local run="$1" p failed=() skipped=(); shift
+  # QE condition A: a skip name that is not a phase (a typo) would silently let that phase run: refuse before anything runs
+  for p in ${G1_SKIP_PHASES:-}; do [[ " $* " == *" $p "* ]] || die "G1_SKIP_PHASES names '$p', which is not a phase of this run"; done
   for p in "$@"; do
     if [[ " ${G1_SKIP_PHASES:-} " == *" $p "* ]]; then
       guest_note "G1-EVIDENCE $p NOT-RUN diagnostic continuation: not rerun (${G1_SKIP_REASON:-already failed; its rerun would repeat a host-directed probe})"

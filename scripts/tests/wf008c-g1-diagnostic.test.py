@@ -74,8 +74,10 @@ check("a skipped phase is recorded NOT-RUN with the default reason", notes,
 check("negative control: a skipped phase alone still exits non-zero", (rc, "not run: net" in out), (1, True))
 rc, out, calls, notes = run(["net", "x"], skip="net", reason="5.2b security finding")
 check("the operator's reason is recorded", notes[0].endswith("(5.2b security finding)"), True)
-rc, out, calls, notes = run(["nett", "x"], skip="net")
-check("negative control: the skip list matches whole phase names only", ("run nett" in calls, notes), (True, []))
+rc, out, calls, notes = run(["nett", "net", "x"], skip="net")
+check("negative control: the skip list matches whole phase names only", ("run nett" in calls, "run net" in calls, len(notes)), (True, False, 1))
+rc, out, calls, notes = run(["net", "x"], skip="nte")
+check("negative control: a skip name that is no phase (a typo) is refused before anything runs", (rc, calls, "not a phase" in out), (1, [], True))
 rc, out, calls, notes = run(["a", "b"], fail=["a", "b"])
 check("two failures: both recorded, both reconciled, non-zero", (rc, len(notes), calls.count("self guest wrapup")), (1, 2, 2))
 

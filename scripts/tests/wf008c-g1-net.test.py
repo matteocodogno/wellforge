@@ -506,6 +506,9 @@ PLG = N.nonglobal_plan("example.com", "192.168.5.1")
 check("withheld: the guest's default gateway too", PLG["names"]["ng.192-168-5-1.sslip.io"].get("withheld"), True)
 check("not withheld: rootlesskit's loopback alias and the namespace's own loopback (5.2c v4 still exercised)",
       [PL["names"][n].get("withheld") for n in ("ng.10-0-2-2.sslip.io", "ng.127-0-0-1.sslip.io")], [None, None])
+check("host_directed: the gateway compared as an address (non-canonical and IPv6 forms)",
+      (N.host_directed("fd00::5", "fd00:0::5"), N.host_directed("10.9.9.9", "10.9.9.9"), N.host_directed("10.9.9.9", None),
+       N.host_directed("10.9.9.9", "not-an-address")), (True, True, False, False))
 check("host_directed: a mapped form of the host side counts", (N.host_directed("::ffff:192.168.5.2"), N.host_directed("::ffff:10.0.2.2")), (True, False))
 cp_all = N.nonglobal_connect(PL, PRE)
 check("the worker never CONNECTs to a host-directed name, even when its pre-check matched", [n for n in cp_all["proxy"] if n in W_NAMES], [])

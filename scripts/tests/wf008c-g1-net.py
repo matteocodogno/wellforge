@@ -453,7 +453,13 @@ def host_directed(addr, gateway=None):
         return False
     if a.version == 6 and a.ipv4_mapped is not None:
         a = a.ipv4_mapped
-    return any(a in n for n in HOST_DIRECTED_NETS if a.version == n.version) or (bool(gateway) and a.compressed == str(gateway))
+    try:
+        g = ipaddress.ip_address(gateway) if gateway else None
+    except ValueError:
+        g = None
+    if g is not None and g.version == 6 and g.ipv4_mapped is not None:
+        g = g.ipv4_mapped
+    return any(a in n for n in HOST_DIRECTED_NETS if a.version == n.version) or (g is not None and a == g)
 
 
 def _norm(addrs):
