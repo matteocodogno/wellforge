@@ -269,12 +269,14 @@ def evs(*rows, started=True, stopped=True):
         r = {"t": t, "action": action, "id": cid, "name": "wf-%s-%s" % (kind, cid[:6]), "run": run, "kind": kind,
              "attempt": att, "role": None, "exit": None}
         if action == "create":
-            r["config"] = cfg[0] if cfg else {"value_hits": 0, "open_stdin": True}
+            r["config"] = cfg[0] if cfg else ({"value_hits": 0, "open_stdin": True, "attach_stdin": True, "bootstrap": True}
+                                              if att in ("a-exe", "a-rev") and kind == "wrk" else
+                                              {"value_hits": 0, "open_stdin": False, "attach_stdin": False, "bootstrap": False})
             if r["config"] == "MISS":
                 r["config"], r["config_miss"] = None, "HTTP 404"
         lines.append(json.dumps(r))
     if stopped:
-        lines.append(json.dumps({"collector": "stopped", "t": 9e18, "clean": True}))
+        lines.append(json.dumps({"collector": "stopped", "t": 9e18, "reason": "stop_file", "clean": True}))
     return "\n".join(lines) + "\n"
 
 
@@ -389,6 +391,42 @@ orph = full().rstrip("\n").rsplit("\n", 1)
 orph = orph[0] + "\n" + "\n".join(evs(*cont(700, 760, "9" * 64, "rb", "wrk", "zz-unknown")).splitlines()[1:-1]) + "\n" + orph[1] + "\n"
 C.check("NEGATIVE CONTROL: a container of the runs with no durable attempt -> BLOCKED (reconciliation)",
         any(r == "BLOCKED" and "orphans" in t for r, t in judge(orph)), True)
+
+for name, text, want in (
+        ("a short-lived worker launched with stdin open (independent launch-path check)",
+         full(**{"b-prep": {"value_hits": 0, "open_stdin": True, "attach_stdin": True, "bootstrap": False}}), "FAIL"),
+        ("a short-lived container launched with the bootstrap", full(**{"c-hv1": {"value_hits": 0, "open_stdin": False,
+                                                                                 "attach_stdin": False, "bootstrap": True}}), "FAIL")):
+    vs = judge(text)
+    C.check("NEGATIVE CONTROL: %s -> %s" % (name, want), any(r == want and "launch" in t for r, t in vs), True)
+bad = full().replace('"bootstrap": true', '"bootstrap": false')
+C.check("NEGATIVE CONTROL: granted workers NOT showing the bootstrap launch -> the launch positive control does not PASS",
+        any(r in ("FAIL", "BLOCKED") and "launch positive" not in t and "positive control: the granted execute and review" in t
+            for r, t in judge(bad)), True)
+extra = full().rstrip("\n").rsplit("\n", 1)
+for cid, run, kind, aid, nm in (("7" * 64, "r-other", "wrk", "x-1", "foreign run"), ("6" * 64, "rb", "wrk", None, "no attempt label")):
+    rows = "\n".join(evs(*cont(700, 760, cid, run, kind, aid)).splitlines()[1:-1])
+    t2 = extra[0] + "\n" + rows + "\n" + extra[1] + "\n"
+    C.check("NEGATIVE CONTROL: a wf-* container of %s -> BLOCKED (every container correlated)" % nm,
+            any(r == "BLOCKED" and "uncorrelated" in t for r, t in judge(t2)), True)
+canary = extra[0] + "\n" + json.dumps({"t": 700, "action": "die", "id": "5" * 64, "name": "wf-canary-rt-1", "run": None,
+                                       "kind": None, "attempt": None}) + "\n" + extra[1] + "\n"
+C.check("... the runtime's canary is not counted as uncorrelated", any("uncorrelated" in t and r != "PASS"
+                                                                         for r, t in judge(canary)), False)
+timeout = full().replace('"reason": "stop_file", "clean": true', '"reason": "timeout", "clean": false')
+C.check("NEGATIVE CONTROL: a collector that stopped on its timeout is not a clean stop -> BLOCKED",
+        any(r == "BLOCKED" and "collector" in t for r, t in judge(timeout)), True)
+running = full(drop=())
+running = "\n".join(l for l in running.splitlines() if not ('"action": "die"' in l and '"b-hv1"' in l)) + "\n"
+C.check("NEGATIVE CONTROL: a container still running when the collector stopped -> BLOCKED",
+        any(r == "BLOCKED" and "still running at the stop" in t for r, t in judge(running)), True)
+half = ok + '{"t": 5, "action": "sta'
+C.check("the live concurrency check leaves out an unterminated last line (being written), not an error",
+        NODE.colive_events(half, W[:12], ["rb", "rc"])[0], 0)
+C.check("... but a malformed TERMINATED line is still an error", NODE.colive_events(half + "\n", W[:12], ["rb", "rc"])[0], 1)
+relay_only = evs(*(GW + cont(300, 340, "b" * 64, "rb", "egr", "b-x") + cont(400, 440, "c" * 64, "rc", "wrk", "c-prep")))
+C.check("a relay of an ungranted run does not stand in for its worker in the concurrency check",
+        NODE.colive_events(relay_only, W[:12], ["rb", "rc"])[0] != 0, True)
 
 # ══ 5. the collector against a fake daemon: inspects at create, keeps no value ══════════════════════
 print("# 5. collector")

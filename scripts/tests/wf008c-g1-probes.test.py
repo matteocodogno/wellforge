@@ -196,7 +196,10 @@ def k3(tmp):
         check("NEGATIVE: no granted-run %s sampled fails (absence of a sample is not absence of the value)" % label,
               any(label in t for t in failed(verdicts(cut))))
     cut = dict(s, containers=[c for c in s["containers"] if c["attempt"] != "g-hv"])
-    check("NEGATIVE: no granted history-verifier sampled fails", any("history-verifier" in t for t in failed(verdicts(cut))))
+    # §7.47 (QE5 MINOR-4): the verifier is short-lived too; its sample is a recorded count, K3ev carries its evidence
+    check("amended: no granted history-verifier sampled is recorded (OBSERVED), not a sampler FAIL",
+          not any("history-verifier" in t for t in failed(verdicts(cut)))
+          and any(r == "OBSERVED" and "history-verifier sampled live" in t and ": 0," in t for r, t in verdicts(cut)))
     cut = dict(s, containers=[c for c in s["containers"] if not c["attempt"].startswith(("u-", "c-"))])
     # operator decision 2026-12-21 (§7.47): the ungranted runs' short-lived containers are evidenced by the event judge
     # (wf008c-g1-concurrency.test.py holds its negative controls); the sampler's count is recorded, a sampled hit still fails

@@ -608,7 +608,12 @@ def k3_judge(summary, granted, ungranted, refused=None):
     leaked = [(side, r, c.get("id")) for c, side, r in others if present(c)]
     check(not leaked, "K3: the value is absent from every other live container: %d sampled (%s); present in %s" % (
         len(others), ", ".join(sorted({"%s %s" % (side, r) for c, side, r in others})), leaked or "none"))
-    for need in ("relay", "forwarder", "sandbox", "history-verifier"):
+    # operator decision 2026-12-21 (§7.47): the history verifier is short-lived too (event-evidenced by K3ev); its sampled
+    # count is recorded and a sampled hit still fails
+    hvs = [c for c, side, r in others if r == "history-verifier" and side == "granted"]
+    out.append(("OBSERVED", "K3: the granted run's history-verifier sampled live (bonus; mandatory evidence is K3ev): %d, "
+                "present in %d" % (len(hvs), sum(1 for c in hvs if present(c)))))
+    for need in ("relay", "forwarder", "sandbox"):
         # the GRANTED run's own: an ungranted run's sandbox says nothing about the run that holds the value
         n = [c for c, side, r in others if r == need and side == "granted"]
         check(bool(n) and not any(present(c) for c in n), "K3: the granted run's %s sampled live and absent (%d)"
@@ -820,12 +825,13 @@ def launch_config_summary(inspect_doc, needles):
     """What of a container's launch configuration is kept: flags, environment NAMES, sha256 of the command and the
     value's hit count over the whole configuration (Config, HostConfig, Mounts, Args, Path) in every encoding. Pure."""
     cfg = inspect_doc.get("Config") or {}
-    blob = json.dumps({k: inspect_doc.get(k) for k in ("Config", "HostConfig", "Mounts", "Args", "Path")},
-                      sort_keys=True).encode()
-    hits = {k: blob.count(v) for k, v in needles.items()}
+    part = {k: inspect_doc.get(k) for k in ("Config", "HostConfig", "Mounts", "Args", "Path", "Name", "Image")}
+    blobs = (json.dumps(part, sort_keys=True).encode(), json.dumps(part, sort_keys=True, ensure_ascii=False).encode("utf-8"))
+    hits = {k: max(b.count(v) for b in blobs) for k, v in needles.items()}
+    _ok = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
     cmd = cfg.get("Cmd") or []
     return {"open_stdin": bool(cfg.get("OpenStdin")), "attach_stdin": bool(cfg.get("AttachStdin")),
-            "env_names": sorted({str(e).split("=", 1)[0] for e in cfg.get("Env") or []}),
+            "env_names": sorted({(n if _ok.match(n) else "<malformed>") for n in (str(e).split("=", 1)[0] for e in cfg.get("Env") or [])}),
             "cmd_sha256": hashlib.sha256(json.dumps(cmd).encode()).hexdigest(),
             "bootstrap": list(cmd[:4]) == ["/usr/local/bin/python3", "-I", "-S", "/opt/wellforge/bootstrap.py"],
             "network_mode": (inspect_doc.get("HostConfig") or {}).get("NetworkMode"),
@@ -848,6 +854,11 @@ def k3_events(value, sock, out, seconds, stop_file=None, parent=None, now=time.t
     f.write(json.dumps({"collector": "started", "t": time.time_ns()}) + "\n")
 
     def inspect(cid, rec):
+        if not re.fullmatch(r"[0-9a-f]{12,64}", str(cid or "")):
+            rec["config"], rec["config_miss"] = None, "bad id"
+            with lock:
+                f.write(json.dumps(rec, sort_keys=True) + "\n")
+            return
         try:
             c = _UnixHTTP(sock, timeout=5)
             c.request("GET", "/containers/%s/json" % cid)
@@ -867,16 +878,19 @@ def k3_events(value, sock, out, seconds, stop_file=None, parent=None, now=time.t
 
     def stopped():
         if stop_file and os.path.exists(stop_file):
-            return True
+            return "stop_file"
         if parent and not _alive(parent):
-            return True
-        return now() > end
+            return "parent_gone"
+        return "timeout" if now() > end else None
     stop = []
 
     def watchdog():
-        while not stopped():
+        while True:
+            why = stopped()
+            if why:
+                break
             time.sleep(0.5)
-        stop.append(1)
+        stop.append(why)
         try:
             conn.sock.shutdown(socket.SHUT_RDWR)
         except OSError:
@@ -920,22 +934,34 @@ def k3_events(value, sock, out, seconds, stop_file=None, parent=None, now=time.t
     for th in threads:
         th.join(10)
     with lock:
-        f.write(json.dumps({"collector": "stopped", "t": time.time_ns(), "clean": bool(stop)}) + "\n")
+        # clean only when the driver asked for the stop (its stop file); a timeout, the driver's death or a closed stream is not
+        why = stop[0] if stop else "stream_closed"
+        f.write(json.dumps({"collector": "stopped", "t": time.time_ns(), "reason": why, "clean": why == "stop_file"}) + "\n")
     f.close()
     return 0
 
 
-def load_events(text):
-    """-> (records, started, stopped_clean). Malformed lines are an error, never skipped."""
+STOP_T = [None]
+
+
+def load_events(text, live=False):
+    """-> (records, started, stopped_clean). Malformed lines are an error, never skipped. `live` (the in-window concurrency
+    check reading the file the collector is still appending to): an UNTERMINATED last line is not yet written, so it is
+    left out; a malformed terminated line is still an error."""
+    STOP_T[0] = None
+    text = text or ""
+    if live and text and not text.endswith("\n"):
+        text = text[:text.rfind("\n") + 1]
     recs, started, clean = [], False, False
-    for line in (text or "").splitlines():
+    for line in text.splitlines():
         if not line.strip():
             continue
         d = json.loads(line)
         if d.get("collector") == "started":
             started = True
         elif d.get("collector") == "stopped":
-            clean = bool(d.get("clean"))
+            clean = bool(d.get("clean")) and d.get("reason", "stop_file") == "stop_file"
+            STOP_T[0] = d.get("t")
         else:
             recs.append(d)
     return recs, started, clean
@@ -969,7 +995,7 @@ def colive_events(text, worker, runs, harness=False):
     if len(worker) < 12 or not runs or len(set(runs)) != len(runs):
         return 1, "bad arguments: a 12+ character worker id and distinct run ids are required"
     try:
-        recs, started, _ = load_events(text)
+        recs, started, _ = load_events(text, live=True)
     except ValueError as e:
         return 1, "malformed event stream: %s" % e
     if not started:
@@ -984,7 +1010,8 @@ def colive_events(text, worker, runs, harness=False):
     for c in iv.values():
         if c["run"] not in runs or c["id"].startswith(worker) or c["start"] is None:
             continue
-        if harness and not (c["kind"] == "wrk" and c["attempt"] in relays):
+        # a worker container proves the run executed beside the granted worker (a relay or helper does not)
+        if c["kind"] != "wrk" or (harness and c["attempt"] not in relays):
             continue
         if c["start"] >= w0 and (w1 is None or c["start"] < w1):
             seen.setdefault(c["run"], c)
@@ -1024,6 +1051,16 @@ def k3_events_judge(text, granted, ungranted, refused, worker):
     consumed = {a.get("attempt_id") for fx in sides.values() for a in fx.get("a1") or []}
     runs = {side: (fx.get("run") or {}).get("run_id") for side, fx in sides.items()}
     ours = [c for c in iv.values() if c["run"] in set(runs.values())]
+    # every wf-* container in the stream is correlated: one of the three runs with an attempt label, or the runtime's canary
+    foreign = sorted(c["name"] or c["id"][:12] for c in iv.values()
+                     if not (str(c["name"] or "").startswith("wf-canary-"))
+                     and (c["run"] not in set(runs.values()) or not c["attempt"]))
+    res("labels", not foreign, "K3ev: every wf-* container in the stream carries a run of this phase and an attempt "
+        "(uncorrelated: %s)" % (foreign or "none"), blocked=bool(foreign))
+    alive = sorted(c["name"] for c in ours if c["start"] is not None and c["die"] is None)
+    late = STOP_T[0] is not None and any(int(r["t"]) > int(STOP_T[0]) for r in recs if r.get("t") is not None)
+    res("complete", not alive and not late, "K3ev: the stream holds every container's end before the collector stopped "
+        "(still running at the stop: %s)" % (alive or "none"), blocked=bool(alive or late))
     # reconciliation, both ways
     orphan = [c["name"] for c in ours if c["attempt"] and c["attempt"] not in durable]
     res("reconcile", not orphan, "K3ev: every container of the three runs in the stream belongs to a durable attempt "
@@ -1042,6 +1079,20 @@ def k3_events_judge(text, granted, ungranted, refused, worker):
     miss = [c["name"] for c in short if not c["created"] or c["config"] is None]
     res("config", not miss, "K3ev: the launch configuration of every short-lived container was read at its create event "
         "(%d; missed %s)" % (len(short), miss or "none"), blocked=bool(miss))
+    # the launch path, independently of the product's records: grants are read only by the bootstrap, on stdin, and the
+    # product launches the bootstrap protocol if and only if an attempt carries grants (forgeworker/backends/base.py
+    # check_launch). A short-lived worker without the bootstrap command and with stdin closed cannot receive a value.
+    boot = sorted(c["name"] for c in short if c["config"] and (c["config"].get("bootstrap")
+                                                                 or (c["kind"] == "wrk" and (c["config"].get("open_stdin")
+                                                                                            or c["config"].get("attach_stdin")))))
+    res("launch-path", not boot, "K3ev: no short-lived container is launched with the bootstrap, and no short-lived "
+        "worker with stdin open (%d read; violating: %s)" % (len([c for c in short if c["config"]]), boot or "none"))
+    gwk = [c for c in ours if c["kind"] == "wrk" and durable.get(c["attempt"], ("", "", {}))[0] == "granted"
+           and durable.get(c["attempt"], ("", "", {}))[1] in ("execute", "review")]
+    gok = bool(gwk) and all(c["config"] and c["config"].get("bootstrap") and c["config"].get("open_stdin") for c in gwk)
+    res("launch-positive", gok, "K3ev positive control: the granted execute and review workers are launched with the "
+        "bootstrap and stdin open, as read the same way (%d)" % len(gwk),
+        blocked=not gwk or any(c["config"] is None for c in gwk))
     hit = [c["name"] for c in short if c["config"] and c["config"]["value_hits"]]
     res("absent-config", not hit, "K3ev: the value is absent from every short-lived container's launch configuration, "
         "in every encoding (%d read; present in %s)" % (len([c for c in short if c["config"]]), hit or "none"))
@@ -1066,9 +1117,9 @@ def k3_events_judge(text, granted, ungranted, refused, worker):
     else:
         w0, w1 = w[0]["start"], w[0]["die"]
         for side in ("ungranted", "refused"):
-            cs = [c for c in short if c["run"] == runs[side] and c["start"] is not None]
+            cs = [c for c in short if c["run"] == runs[side] and c["start"] is not None and c["kind"] == "wrk"]
             co = [c for c in cs if w0 <= c["start"] < w1]
-            res("conc-" + side, bool(co), "K3ev: run %s (%s): %d of its %d containers started while the granted execute "
+            res("conc-" + side, bool(co), "K3ev: run %s (%s): %d of its %d worker containers started while the granted execute "
                 "worker was running (%s)" % (runs[side], side, len(co), len(cs),
                                               ", ".join(sorted({c["kind"] or "?" for c in co})) or "none"))
     return out

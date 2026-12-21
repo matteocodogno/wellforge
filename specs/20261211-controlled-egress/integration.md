@@ -2800,3 +2800,36 @@ integrity gap in scope), evaluation and the done gate, then the protected PR on 
     a gate container does not count in harness mode.
   - Eight mutants (each footprint widened, `mkreq` ignoring its footprint, the K3 call removed, K3dual in `any` mode, the
     judge ignoring the worker's end, a failed listing ignored, the harness filter removed) are each caught.
+- **Independent confirmations on `7859fdc`, and the fixes that followed:**
+  - **Security (OWASP reviewer): CONSISTENT WITH CONDITIONS.** No value is persisted in any written field; the
+    collector is root-only, GET-only and creates no service-identity process; "no exposure row and no A1 consumption,
+    so nothing delivered" is sound for the product's code paths. Three MEDIUM conditions, all driver-only, now closed:
+    an independent launch-path check, every container correlated, and a clean stop tied to the last container event.
+  - **QE (TRACEABILITY-QE5.md): READY WITH CONDITIONS.** Every operator condition met; MAJOR-1 and MAJOR-2 are the same
+    two gaps as security's first two; MINOR-3, -4 and -5 fixed as below; no finding needs a product change.
+  - **Launch path, independent of the product's records:** the product launches the bootstrap stdin protocol if and
+    only if an attempt carries grants (`forgeworker/backends/base.py` `check_launch`), and only the bootstrap reads
+    grants. `k3evjudge` now FAILS any short-lived container launched with the bootstrap, and any short-lived worker with
+    stdin open; positive control: the granted execute and review workers, read the same way, show the bootstrap launch
+    and stdin open (BLOCKED if their configuration was not read).
+  - **Correlation:** any `wf-*` container in the stream outside the phase's three runs, or without an attempt label, is
+    BLOCKED (the runtime's canary excepted).
+  - **Clean stop:** the collector records why it stopped; only the driver's stop file is clean (a timeout, the driver's
+    death or a closed stream is BLOCKED), and every container of the three runs must have its end in the stream.
+  - **Concurrency check:** counts only worker containers (a relay or helper does not stand in), and leaves out an
+    unterminated last line still being written (a malformed terminated line is still an error).
+  - **History verifier:** short-lived too, so the granted run's sampled verifier becomes a recorded count like the gates
+    (a sampled hit still fails); its evidence is `k3evjudge`.
+  - **Hardening (LOW):** environment names kept only if well-formed; the scan also covers the container name and image
+    and the unescaped encoding; container ids validated before inspect; `pa_quiescent` refuses a run list of an unknown
+    shape.
+  - **K3dual:** its stream proves concurrency only (harness worker beside the held ungranted worker); its gates and
+    verifiers get no launch-configuration judge. Its mandatory live sampling is unchanged.
+  - **The granted run's relay, forwarder and sandbox** belong to the harness attempts and stay under mandatory live
+    sampling in `k3judge`, not the event judge.
+  - **Narrowed footprints through the product gate:** `native-gate.py prepare` on a fixture repository with each of
+    `docs/accept.md`, `docs/k3-none/**` and `docs/k3-refused/**` gives the same risk, readiness and outcome as the
+    known-good `docs/**`. Locally all four stop only on the secret-scan tool, which the node's gate image provides.
+  - **Tests:** `wf008c-g1-concurrency.test.py` 87 checks (new negative controls: a short worker with stdin open, a short
+    container with the bootstrap, granted workers without it, a foreign-run and an unlabelled container, a timeout stop,
+    a container still running at the stop, a relay standing in for a worker, a torn last line). Every G1 suite passes.

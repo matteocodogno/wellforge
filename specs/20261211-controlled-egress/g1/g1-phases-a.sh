@@ -128,12 +128,15 @@ pa_quiescent() {
   open="$(/usr/bin/python3 -I -c 'import json,sys
 def walk(o):
     if isinstance(o, dict):
-        if "run_id" in o and o.get("state") not in (None, "closed"):
-            yield "%s:%s" % (o["run_id"], o.get("state"))
+        if "run_id" in o:
+            if "state" not in o: sys.exit("a run record without a state: the list schema is not the one this check reads")
+            if o["state"] != "closed": yield "%s:%s" % (o["run_id"], o["state"])
         for v in o.values(): yield from walk(v)
     elif isinstance(o, list):
         for v in o: yield from walk(v)
-print(" ".join(sorted(set(walk(json.load(open(sys.argv[1])))))))' "$G1/work/list-$1.json")" || die "$1" "the run list is unreadable"
+d = json.load(open(sys.argv[1]))
+if not isinstance(d, (dict, list)): sys.exit("the run list is not a JSON object or list")
+print(" ".join(sorted(set(walk(d)))))' "$G1/work/list-$1.json")" || die "$1" "the run list is unreadable or of an unknown shape"
   [ -z "$open" ] || die "$1" "open runs left before this phase: $open (reconcile with wrapup; nothing is cancelled silently)"
   [ -z "$(left_wf)" ] || die "$1" "containers left before this phase: $(left_wf)"
   ev "$1" PASS "quiescent before the phase: no open run, nothing on the node daemon"
