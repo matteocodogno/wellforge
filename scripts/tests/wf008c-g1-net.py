@@ -23,7 +23,7 @@ Commands
   signal | wait-dead | stopped    exact-identity signal delivery (pid AND start time re-checked), never a pattern
   await-start | sleep-until       phase exitslice: the execute worker's start from a `docker events` stream; the kill time
   xatt                            per-attempt durable facts the judges need beyond wf008c-node-run.py facts: the attempt
-                                  summary's exit code, result.json's error, the cancel ledger, egress.log WITH byte counts,
+                                  summary's exit code, the journal's task.completed outcome, the cancel ledger, egress.log WITH byte counts,
                                   the obligation rows and the ops journal's create count (read-only)
   claim2                          5.7a: the production guarded claim of the held task, every table hashed before and after
   judge-*                         PASS|/FAIL|/OBSERVED|/BLOCKED| lines; exit 1 on a FAIL, 3 when the scenario was not
@@ -637,18 +637,27 @@ def xatt(db, state, run_id):
         for r in _rows(c, "SELECT attempt_id, kind, role, state, name, nonce, object_id FROM resource_obligations "
                           "WHERE run_id = ? ORDER BY kind, role, name", (run_id,)):
             obs.setdefault(r.pop("attempt_id"), []).append(r)
+        # Round 19 (§7.52): the controller's outcome as the supervisor recorded it DURABLY from the controller's result. The
+        # result file itself is a scratch handoff the runner reads and deletes (forgeworker/run.py), so it never exists after
+        # an attempt; the judges read the run journal's task.completed record instead. No record means no result (FAIL).
+        done = {}
+        for r in _rows(c, "SELECT data FROM journal WHERE run_id = ? AND type = 'task.completed' ORDER BY id", (run_id,)):
+            d = _jtext(r["data"]) or {}
+            if d.get("attempt_id"):
+                done[d["attempt_id"]] = d
         atts = []
         for a in _rows(c, "SELECT a.attempt_id, a.seq, a.state, a.state_reason, t.ref, t.state AS task_state FROM attempts a "
                           "JOIN tasks t ON t.task_id = a.task_id WHERE t.run_id = ? ORDER BY a.created_at, a.attempt_id",
                        (run_id,)):
             adir = os.path.join(state, "attempts", run_id, a["attempt_id"])
-            res = _jfile(os.path.join(adir, "result.json"))
-            if isinstance(res, dict):
-                err = res.get("error") if isinstance(res.get("error"), dict) else {}
-                det = err.get("detail") if isinstance(err.get("detail"), dict) else {}
-                a["result"] = {"status": res.get("status"), "ok": res.get("ok"), "error_code": err.get("code"),
-                               "detail": {k: det.get(k) for k in ("by", "lost", "first_request") if k in det},
-                               "exit_code": (res.get("exit") or {}).get("exit_code") if isinstance(res.get("exit"), dict) else None}
+            tc = done.get(a["attempt_id"])
+            if isinstance(tc, dict) and isinstance(tc.get("detail"), dict):
+                det = tc["detail"]
+                led = det.get("ledger") if isinstance(det.get("ledger"), list) else []
+                a["result"] = {"source": "journal:task.completed", "outcome": tc.get("to"), "ok": tc.get("to") == "succeeded",
+                               "error_code": det.get("class"),
+                               "detail": dict({"by": led[0] if led else None, "lost": det.get("lost")},
+                                              **({"first_request": det["first_request"]} if det.get("first_request") else {}))}
             else:
                 a["result"] = None
             req = _jfile(os.path.join(adir, "cancel", "request.json"))

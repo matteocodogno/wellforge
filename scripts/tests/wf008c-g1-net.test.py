@@ -703,11 +703,15 @@ INSERT INTO attempts VALUES ('att-1', 't1', 1, 'failed', 'egress_enforcement_los
 INSERT INTO resource_obligations VALUES ('run-1', 'att-1', 'container', 'egr', 'released', 'wf-egr-x', 'n', 'id');""")
 c.execute("INSERT INTO journal (run_id, type, data) VALUES ('run-1', 'fact.recorded', ?)",
           (json.dumps({"kind": "attempt_summary", "data": {"attempt_id": "att-1", "exit_code": 0, "class": N.EGRESS_LOST}}),))
+c.execute("INSERT INTO journal (run_id, type, data) VALUES ('run-1', 'task.completed', ?)",
+          (json.dumps({"attempt_id": "att-1", "to": "failed", "outcome": "failed",
+                       "detail": {"class": N.EGRESS_LOST, "ledger": ["egress-health", N.EGRESS_LOST], "lost": ["relay"],
+                                  "first_request": None, "launched": True, "also": {"x": 1}}}),))
 c.commit()
 c.close()
+# round 19: a stale scratch result file (the runner deletes it; this one even claims ok) is never the evidence
 with open(os.path.join(adir, "result.json"), "w") as f:
-    json.dump({"status": "cancelled", "ok": False, "exit": {"exit_code": 0},
-               "error": {"code": N.EGRESS_LOST, "message": "m", "detail": {"by": "egress-health", "lost": ["relay"], "also": {"x": 1}}}}, f)
+    json.dump({"status": "completed", "ok": True, "error": {"code": "none", "detail": {"by": "x", "lost": []}}}, f)
 with open(os.path.join(adir, "cancel", "request.json"), "w") as f:
     json.dump({"by": "egress-health", "reason": N.EGRESS_LOST, "at": "t"}, f)
 with open(os.path.join(adir, "cancel", "progress.json"), "w") as f:
@@ -729,6 +733,32 @@ check("xatt: obligations", a["obligations"], [{"kind": "container", "role": "egr
 check("xatt: never the error's other detail", "also" in json.dumps(a), False)
 check("negative control: an unknown run", N.xatt(db, st, "run-9"), {"ok": False, "error": "run_not_found"})
 clean("loss judge on xatt output", N.judge_loss("exitslice", dict(x, attempts=[dict(a, ref="execute")]), E_SLICE, "relay"))
+check("round 19: xatt reads the controller's outcome from the journal, never the scratch result file", (a["result"]["source"], a["result"]["ok"]),
+      ("journal:task.completed", False))
+# (node-run's diag copies the file when present, observation only; g1-node's K7 binding checks the LIVE controller's argv)
+check("round 19 audit: no loss judge's reader opens a result.json the runner deletes",
+      [hn for hn in ("wf008c-g1-net.py",)
+       if '"result.json"' in open(os.path.join(HERE, hn)).read() or "'result.json'" in open(os.path.join(HERE, hn)).read()], [])
+c = sqlite3.connect(db)
+c.execute("DELETE FROM journal WHERE type = 'task.completed'")
+c.commit()
+c.close()
+x0 = N.xatt(db, st, "run-1")
+check("round 19 negative control: no task.completed record -> no result", x0["attempts"][0]["result"], None)
+fails_with("round 19: a missing durable outcome", N.judge_loss("exitslice", dict(x0, attempts=[dict(x0["attempts"][0], ref="execute")]),
+                                                                 E_SLICE, "relay"), "controller's result")
+for desc, rec in (("an ok outcome", {"to": "succeeded"}), ("another lost role", {"lost": ["forwarder"]}),
+                  ("another class", {"class": "cancelled"})):
+    det = {"class": rec.get("class", N.EGRESS_LOST), "ledger": ["egress-health", N.EGRESS_LOST], "lost": rec.get("lost", ["relay"])}
+    c = sqlite3.connect(db)
+    c.execute("DELETE FROM journal WHERE type = 'task.completed'")
+    c.execute("INSERT INTO journal (run_id, type, data) VALUES ('run-1', 'task.completed', ?)",
+              (json.dumps({"attempt_id": "att-1", "to": rec.get("to", "failed"), "detail": det}),))
+    c.commit()
+    c.close()
+    xn = N.xatt(db, st, "run-1")
+    fails_with("round 19 negative control: " + desc, N.judge_loss("exitslice", dict(xn, attempts=[dict(xn["attempts"][0], ref="execute")]),
+                                                                  E_SLICE, "relay"), "controller's result")
 
 # ═══ evidence (P21) ═══
 print("# evidence")
