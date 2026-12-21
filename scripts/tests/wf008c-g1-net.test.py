@@ -749,6 +749,59 @@ check("evidence: reconcile lines retained", [t for t in lines if t.startswith("E
       ["E6 suite g-crash reconcile: #   recovery: reconciled 2", "E6 suite x-egress reconcile: #   egress: reconcile complete True, controller dead"])
 fails_with("a suite log missing", N.evidence(runs, ["x-egress", "g-crash", "h1-h7"]), "missing")
 
+# ── round 18 (§7.51): the store reader works as root over a service-owned run repository ───────────────────────────────
+import types  # noqa: E402
+_real_forgerun = sys.modules.get("forgerun"), sys.modules.get("forgerun.location")
+_loc = types.ModuleType("forgerun.location")
+_loc.DB_NAME = "runstate.sqlite3"
+
+
+def _refuse(_p):
+    raise RuntimeError("store_inaccessible: git could not resolve the repository: fatal: detected dubious ownership")
+
+
+_loc.resolve = _refuse
+_pkg = types.ModuleType("forgerun")
+_pkg.location = _loc
+sys.modules["forgerun"], sys.modules["forgerun.location"] = _pkg, _loc
+try:
+    rr = os.path.join(td, "r18", "repo.git")
+    os.makedirs(os.path.join(rr, "wellforge"))
+    open(os.path.join(rr, "wellforge", "runstate.sqlite3"), "w").close()
+    check("store reader: git refusing the run repository falls back to the store's one database file",
+          N._db_path(rr), os.path.join(rr, "wellforge", "runstate.sqlite3"))
+    os.makedirs(os.path.join(rr, "other"))
+    open(os.path.join(rr, "other", "runstate.sqlite3"), "w").close()
+    try:
+        N._db_path(rr)
+        got = "returned"
+    except RuntimeError:
+        got = "refused"
+    check("negative control: two database files under the run repository -> the reader refuses (never guesses)", got, "refused")
+    rr2 = os.path.join(td, "r18b", "repo.git")
+    os.makedirs(rr2)
+    try:
+        N._db_path(rr2)
+        got = "returned"
+    except RuntimeError:
+        got = "refused"
+    check("negative control: no database file -> the reader refuses with git's error", got, "refused")
+    _loc.resolve = lambda p: types.SimpleNamespace(path="/resolved/by/git")
+    check("store reader: when git resolves, its answer is used", N._db_path(rr), "/resolved/by/git")
+finally:
+    for k, v in zip(("forgerun", "forgerun.location"), _real_forgerun):
+        if v is None:
+            sys.modules.pop(k, None)
+        else:
+            sys.modules[k] = v
+# every driver helper that resolves the store through git has the same fallback (the A20 audit of root-side readers)
+for hn in ("wf008c-g1-net.py", "wf008c-node-run.py", "wf008c-g1-node.py"):
+    src = open(os.path.join(HERE, hn)).read()
+    n_res = src.count("location.resolve(")
+    n_fb = src.count("location.DB_NAME")
+    check("A20 store audit: %s resolves the store through git %d time(s), each with the DB_NAME fallback" % (hn, n_res),
+          n_fb >= n_res, True)
+
 shutil.rmtree(td, ignore_errors=True)
 print("\nwf008c-g1-net: %d passed, %d failed%s" % (PASSED[0], FAILED[0], " (5.7a block skipped)" if SKIPPED else ""))
 sys.exit(1 if FAILED[0] else 0)

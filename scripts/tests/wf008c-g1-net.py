@@ -585,8 +585,17 @@ def _release(rel):
 
 
 def _db_path(run_repo):
+    """The store's database file. Round 18 (§7.51): the driver reads as root (A20), and git refuses to resolve the
+    service-owned run repository ("dubious ownership"), so - exactly as wf008c-node-run.py's reader does - fall back to the
+    one file name the store uses (`location.DB_NAME`) under the run repository. No git configuration is touched."""
     from forgerun import location
-    return location.resolve(run_repo).path
+    try:
+        return location.resolve(run_repo).path
+    except Exception:  # noqa: BLE001 - fall back to the one file name the store uses
+        found = [os.path.join(dp, location.DB_NAME) for dp, _dns, fns in os.walk(run_repo) if location.DB_NAME in fns]
+        if len(found) != 1:
+            raise
+        return found[0]
 
 
 def _rows(c, sql, args=()):
