@@ -110,8 +110,12 @@ ADMITTED = {
                          "egress_guard"},
     "forgenode/doctor.py": {"egress", "_egress_check", "egress_pin", "egress_guard_unverified", "egress_guard", "_egress_guard",
                             "egressguard", 
-                            "run as root: systemctl restart wellforge-egress-guard.service, then forge-node doctor"},
-    "forgenode/errors.py": {"egress_guard_unverified"},
+                            "run as root: systemctl restart wellforge-egress-guard.service, then forge-node doctor",
+                            # §7.60: the durable fail-closed finding and its remedy (recover, never a restart)
+                            "egress_guard_failed_closed",
+                            "the guard failed closed and stays so (WF-008C §7.60): find the cause in the guard's journal, "
+                            "then run as root: forge-node egress-guard recover, then forge-node doctor"},
+    "forgenode/errors.py": {"egress_guard_unverified", "egress_guard_failed_closed"},
     "forgenode/install.py": GUARD_UNITS | {"remove_egress_guard", "_do_remove_egress_guard", "egressguard"},
     "forgenode/service.py": {"egress_guard", "egressguard", "_check_egress_guard", "egress_guard_unverified",
                              "%s -> see forge-node doctor (egress_guard)"},

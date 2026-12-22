@@ -454,7 +454,7 @@ class Host:
                  subuid=None, upstream=None, raise_on=None, run_raises=False, count=True, node_active=False, probe=None,
                  probe_count=True, proto=PROTO, resolvectl_rc=0, dropin_error=None, stop_rc=0, enabled="enabled\n",
                  user_requires=None, node_requires=None, show_rc=0, states=None,
-                 remove_raises=False, props=None, stop_raises=0):
+                 remove_raises=False, props=None, stop_raises=0, marker=None, marker_error=None):
         self.cmds, self.writes, self.removed, self.slept, self.probed, self.dropins = [], [], 0, [], [], 0
         self.nft_load, self.nft_list, self.lst = nft_load, nft_list, lst
         self.canary = canary or OK
@@ -483,8 +483,24 @@ class Host:
             self.props[("NeedDaemonReload", u)] = "no\n"
         self.props.update(props or {})
         self.stop_raises = stop_raises
+        self.marker, self.marker_error, self.cleared = marker, marker_error, 0
 
     wall = staticmethod(lambda: NOW)
+
+    # the durable fail-closed marker (§7.60): its effects are recorded in cmds, so their order against the stops is checkable
+    def marker_present(self):
+        return self.marker is not None
+
+    def write_marker(self, rec):
+        self.cmds.append((["<write_marker>"], None))
+        if self.marker_error:
+            raise self.marker_error
+        self.marker = rec
+
+    def clear_marker(self):
+        self.cmds.append((["<clear_marker>"], None))
+        self.cleared += 1
+        self.marker = None
 
     def run(self, argv, data=None):
         self.cmds.append((argv, data))
@@ -575,8 +591,9 @@ class Host:
             raise PermissionError("status")
 
 
-STOPS = [[EG.SYSTEMCTL, "stop", "--no-block", u] for u in ("wellforge-node.service", "user@401.service",
-                                                          "wellforge-egress-guard.service")]
+STOPS = [[EG.SYSTEMCTL, "stop", "--no-block", "--job-mode=replace-irreversibly", "wellforge-egress-guard-check.timer",
+          "wellforge-node.service", "user@401.service", "wellforge-egress-guard.service"]]
+UNIT_STOPS = [[EG.SYSTEMCTL, "stop", "--no-block", "--job-mode=replace-irreversibly", u] for u in STOPS[0][4:]]
 
 
 def stops(h):
@@ -692,8 +709,8 @@ C.true("tick: a pending reload does not excuse a lost ordering (that still fails
 
 h = Host(nft_list=1, stop_raises=1)
 EG.check(h, UID, lambda *a: None)
-C.true("fail_closed: a stop raising for the node still stops the user manager and the guard (QE re-check 1)",
-       [a for a, _d in h.cmds if a[:2] == [EG.SYSTEMCTL, "stop"]] == STOPS)
+C.true("fail_closed: the one stop request raising is retried unit by unit, the guard last (QE re-check 1, §7.60)",
+       [a for a, _d in h.cmds if a[:2] == [EG.SYSTEMCTL, "stop"]] == STOPS + UNIT_STOPS)
 
 
 def _raising_log(*_a):
@@ -842,6 +859,210 @@ C.true("Lima template: networkOpts.hostLoopback is false (defence in depth besid
        "networkOpts:" in tpl and tpl[tpl.index("networkOpts:") + 1] == "  hostLoopback: false")
 C.true("Lima template: requires Lima >= 2.3.0 (hostLoopback's first release), still the vz backend",
        "minimumLimaVersion: 2.3.0" in tpl and "vmType: vz" in tpl)
+
+# ── durable fail-closed (§7.60) ───────────────────────────────────────────────────────────────────────────────────
+def kinds(h):
+    """The order of the effects that matter: marker, ruleset load, stop request, clear, start/restart."""
+    out = []
+    for a, d in h.cmds:
+        if a[0].startswith("<"):
+            out.append(a[0].strip("<>"))
+        elif a[:2] == [EG.NFT, "-f"]:
+            out.append("load")
+        elif a[:2] == [EG.SYSTEMCTL, "stop"]:
+            out.append("stop")
+        elif a[:2] in ([EG.SYSTEMCTL, "restart"], [EG.SYSTEMCTL, "start"]):
+            out.append(a[1])
+    return out
+
+
+C.check("stop_argv: one systemctl call, irreversible jobs (a later check start cannot cancel them), the timer first and "
+        "the guard last (its stop kills this check)", EG.stop_argv(UID), STOPS[0])
+h = Host(nft_list=1)
+lines = []
+EG.check(h, UID, lambda *a: lines.append(a))
+C.check("a loss: the marker is written BEFORE the ruleset re-load and the one stop request (§7.60)",
+        kinds(h)[:3], ["write_marker", "load", "stop"])
+C.true("the marker carries the uid, a reason word and the time, never an address",
+       h.marker == {"schema": EG.MARKER_SCHEMA, "uid": UID, "reason": "verification_failed", "failed_at": NOW})
+h = Host(nft_list=1, marker={"schema": 1, "uid": UID, "reason": "verification_failed", "failed_at": 1.0})
+EG.check(h, UID, lambda *a: None)
+C.true("an existing marker is kept (its first failure time), never rewritten", h.marker["failed_at"] == 1.0
+       and "write_marker" not in kinds(h))
+h = Host(nft_list=1, marker_error=OSError(28, "nospc"))
+lines = []
+EG.check(h, UID, lambda *a: lines.append(a))
+C.true("the marker failing to be written never skips the re-load and the stops (logged)",
+       stops(h) == STOPS and any("marker could not be written" in str(d) for _k, _o, d in lines))
+
+# the §7.59 failure, replayed: the check failed closed, its stops were lost (the guard stayed active), and the next tick
+# finds the table re-loaded and healthy. Before §7.60 that tick re-armed (wrote the status); now it re-issues the stops.
+h = Host()
+C.true("negative control: a healthy host without a marker passes a tick and writes the status",
+       EG.check(h, UID, lambda *a: None) and len(h.writes) == 1)
+h = Host(marker={"schema": 1, "uid": UID, "reason": "verification_failed", "failed_at": NOW - 10})
+lines = []
+ok = EG.check(h, UID, lambda *a: lines.append(a))
+C.true("interrupted shutdown: a tick on a healthy host WITH the marker never re-arms (no status written, the status "
+       "removed), re-issues the irreversible stops, and logs the remedy", not ok and h.writes == [] and h.removed >= 1
+       and stops(h) == STOPS and any("egress-guard recover" in str(d) for _k, _o, d in lines))
+C.true("... and does not even verify (no nft listing, no canary): nothing a check finds can clear the marker",
+       not any(a[:2] == [EG.NFT, "-j"] for a, _d in h.cmds))
+h = Host(marker={"schema": 1})
+C.true("check without stop_on_failure (apply's own) with a marker: the status removed, no stop",
+       EG.check(h, UID, lambda *a: None, stop_on_failure=False) is False and h.writes == [] and stops(h) == [])
+
+
+class Racing(Host):
+    """A marker written by another check between this one's verification and its status write."""
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.asked = 0
+
+    def marker_present(self):
+        self.asked += 1
+        return self.asked > 1
+
+
+h = Racing()
+C.true("a marker appearing after the verification: the status just written is removed again, the tick fails",
+       EG.check(h, UID, lambda *a: None) is False and h.removed >= 1)
+
+
+class Unknown(Host):
+    def marker_present(self):
+        raise PermissionError(13, "marker")
+
+
+h = Unknown()
+C.true("a marker that cannot be checked counts as present (fail-safe): no status written",
+       EG.check(h, UID, lambda *a: None) is False and h.writes == [])
+
+# reboot / guard restart: apply runs again (ExecStart) on a node whose marker survived (/var/lib)
+h = Host(states={EG.NODE_UNIT: "inactive"}, marker={"schema": 1})
+lines = []
+C.true("apply with the marker (a reboot or a guard restart) refuses: no status, the ruleset still loaded, no probe, the "
+       "remedy logged", EG.apply(h, UID, lambda *a: lines.append(a)) is False and h.writes == [] and h.probed == []
+       and kinds(h) == ["load"] and any("egress-guard recover" in str(d) for _k, _o, d in lines))
+C.true("... refused before anything else: no resolver drop-in written, no verification (no nft listing, no retry sleep)",
+       h.dropins == 0 and h.slept == [] and not any(a[:2] == [EG.NFT, "-j"] for a, _d in h.cmds))
+h = Host(states={EG.NODE_UNIT: "inactive"})
+C.true("negative control: apply without the marker arms the guard (status written)",
+       EG.apply(h, UID, lambda *a: None) and len(h.writes) == 1)
+# repeated restarts: each apply and each tick refuses again while the marker stays
+h = Host(states={EG.NODE_UNIT: "inactive"}, marker={"schema": 1})
+C.true("repeated restarts and ticks with the marker: never a status, the marker never cleared",
+       not any(EG.apply(h, UID, lambda *a: None) or EG.check(h, UID, lambda *a: None) for _ in range(3))
+       and h.writes == [] and h.cleared == 0 and h.marker == {"schema": 1})
+
+# read_status: the node and doctor see the marker first
+C.check("read_status: the marker present -> failed_closed, whatever a status says (no workload while it exists)",
+        EG.read_status(NOW, UID, reader=lambda p: raw, marker=lambda: True), "failed_closed")
+C.check("negative control: the same status without the marker -> proceed",
+        EG.read_status(NOW + 3, UID, reader=lambda p: raw, marker=lambda: False), None)
+tmp = T.tmpdir("wf-egmark") if hasattr(T, "tmpdir") else __import__("tempfile").mkdtemp(prefix="wf-egmark-")
+mp = os.path.join(tmp, EG.MARKER_NAME)
+C.true("marker_present: no such file -> absent", EG.marker_present(mp) is False)
+os.symlink("/nonexistent", mp)
+C.true("marker_present: a dangling link at the marker path -> present (fail-safe)", EG.marker_present(mp))
+os.unlink(mp)
+
+
+def _eacces(_p):
+    raise PermissionError(13, "denied")
+
+
+C.true("marker_present: an unreadable directory -> present (fail-safe)", EG.marker_present(mp, lstat=_eacces))
+with open(mp, "w") as f:
+    f.write("{}")
+C.true("marker_present: a file -> present", EG.marker_present(mp))
+shutil.rmtree(tmp)
+if os.geteuid() != 0:
+    saved = EG.MARKER_DIR
+    EG.MARKER_DIR = __import__("tempfile").mkdtemp(prefix="wf-egmark-")
+    try:
+        EG.RealHost.write_marker({"schema": 1})
+        C.true("RealHost.write_marker refuses a marker directory not owned by root", False)
+    except NodeError as e:
+        C.check("RealHost.write_marker refuses a marker directory not owned by root (negative control)", e.code,
+                "install_unsafe")
+    finally:
+        shutil.rmtree(EG.MARKER_DIR)
+        EG.MARKER_DIR = saved
+
+# recover: the only way out
+M = {"schema": 1, "uid": UID, "reason": "verification_failed", "failed_at": NOW - 60}
+h = Host()
+C.true("recover without a marker: nothing done (no load, no start)", EG.recover(h, UID, lambda *a: None)
+       and kinds(h) == [])
+for desc, kw in (("the node active", {"states": {EG.NODE_UNIT: "active"}}),
+                 ("the user manager deactivating (its stop still running)",
+                  {"states": {"user@%d.service" % UID: "deactivating"}}),
+                 ("the ruleset not loading", {"nft_load": 1}),
+                 ("the verification failing (the table cannot be listed)", {"nft_list": 1}),
+                 ("the resolver not verified", {"owners": []}),
+                 ("the wiring pending a daemon-reload (strict)", {"props": {("NeedDaemonReload", EG.NODE_UNIT): "yes\n"}}),
+                 ("the uid probe passing a packet", {"probe": {str(UID): "sent"}})):
+    h = Host(marker=dict(M), **kw)
+    lines = []
+    C.true("recover refuses with %s: the marker kept, nothing started" % desc,
+           EG.recover(h, UID, lambda *a: lines.append(a)) is False and h.marker == M and h.cleared == 0
+           and not any(k in ("restart", "start") for k in kinds(h)) and any(o == "refused" for _k, o, _d in lines))
+
+
+class ClearFails(Host):
+    def clear_marker(self):
+        raise OSError(30, "rofs")
+
+
+h = ClearFails(marker=dict(M))
+C.true("recover: the marker failing to clear -> refused, nothing started",
+       EG.recover(h, UID, lambda *a: None) is False and not any(k in ("restart", "start") for k in kinds(h)))
+h = Host(marker=dict(M))
+lines = []
+ok = EG.recover(h, UID, lambda *a: lines.append(a))
+C.check("recover: load, full verification (uid probe sent), THEN the marker cleared, the guard restarted, the timer and "
+        "the node started", (ok, kinds(h), len(h.probed)), (True, ["load", "clear_marker", "restart", "start"], 3))
+C.true("recover: the starts are exactly the guard restart, then the timer and the node",
+       [a for a, _d in h.cmds if a[:2] in ([EG.SYSTEMCTL, "restart"], [EG.SYSTEMCTL, "start"])]
+       == [[EG.SYSTEMCTL, "restart", EG.GUARD_UNIT], [EG.SYSTEMCTL, "start", EG.CHECK_TIMER, EG.NODE_UNIT]])
+C.true("after recover a tick arms again (negative control of the marker)", EG.check(h, UID, lambda *a: None)
+       and len(h.writes) == 1)
+
+
+class RestartFails(Host):
+    def run(self, argv, data=None):
+        if argv[:2] == [EG.SYSTEMCTL, "restart"]:
+            self.cmds.append((argv, data))
+            return 1, "", ""
+        return super().run(argv, data)
+
+
+h = RestartFails(marker=dict(M))
+C.true("recover: the guard restart failing (its apply refused) -> False, the node not started",
+       EG.recover(h, UID, lambda *a: None) is False and kinds(h)[-1] == "restart")
+C.true("the stop-timeout drop-in is for user@<uid>.service alone, never the user@ template (§7.60)",
+       EG.user_stop_dropin(UID) == "/etc/systemd/system/user@%d.service.d/50-wellforge-stop-timeout.conf" % UID
+       and "TimeoutStopSec=30s" in EG.USER_STOP_DROPIN_TEXT)
+
+
+# the CLI: `forge-node egress-guard recover` dispatches to recover (root, Linux only)
+import io as _io  # noqa: E402
+import types as _types  # noqa: E402
+from forgenode import cli as CLI  # noqa: E402
+_buf, _err, _so, _se = _io.StringIO(), _io.StringIO(), sys.stdout, sys.stderr
+h = Host(marker=dict(M))
+sys.stdout, sys.stderr = _buf, _err
+try:
+    rc = CLI._egress_guard(_types.SimpleNamespace(platform="linux"), {"service": {"uid": UID}}, "recover", host=h, euid=0)
+finally:
+    sys.stdout, sys.stderr = _so, _se
+C.true("cli: egress-guard recover runs recover (marker cleared, exit 0, verdict on stdout)",
+       rc == 0 and h.marker is None and '"egress_guard": "recover"' in _buf.getvalue())
+C.raises("cli: egress-guard recover refuses a non-root caller", "not_root",
+         lambda: CLI._egress_guard(_types.SimpleNamespace(platform="linux"), {"service": {"uid": UID}}, "recover",
+                                   host=Host(marker=dict(M)), euid=1000))
+
 
 # ── real kernel (CI runner: Linux, root, nft) ────────────────────────────────────────────────────────────────────
 print("# 7. real nft")

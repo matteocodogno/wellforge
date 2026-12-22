@@ -240,7 +240,8 @@ domain fronting are not prevented. The node side is integrated:
   address (the hypervisor's gateway, private networks, metadata), except the verified local stub resolver over UDP
   (with LLMNR and mDNS off). It is independent of the relay, proven every 5 s by refusals each counted by its own rule
   (and at apply by probes as the service uid itself), its boot wiring checked too, and fails closed: the node refuses to dispatch
-  (`egress_guard_unverified`) without a fresh status. Containers cannot open `AF_VSOCK` to the hypervisor (Docker's
+  (`egress_guard_unverified`) without a fresh status. A loss stays failed closed, across restarts and reboots, until root
+  runs `forge-node egress-guard recover`, which verifies enforcement again before re-arming. Containers cannot open `AF_VSOCK` to the hypervisor (Docker's
   default seccomp profile);
 - one root-owned, single-use authorization per credential-bearing attempt (`forge-node authorize-attempt`), consumed
   once in the run store;

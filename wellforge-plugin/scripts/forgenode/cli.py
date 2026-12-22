@@ -62,7 +62,7 @@ def _parser():
     sub.add_parser("verify", add_help=False)
     # WF-008C D1 amendment (2026-12-22): the guest-local egress guard, run by its own root units (never by hand in operation)
     s = sub.add_parser("egress-guard", add_help=False)
-    s.add_argument("action", choices=("apply", "check"))
+    s.add_argument("action", choices=("apply", "check", "recover"))   # recover: §7.60, by the root operator
     s = sub.add_parser("uninstall", add_help=False)
     s.add_argument("--purge-state", action="store_true")
     s = sub.add_parser("credential", add_help=False)
@@ -132,8 +132,9 @@ def _registry_auth():
 
 
 def _egress_guard(layout, cfg, action, host=None, euid=None):
-    """`forge-node egress-guard apply|check` (root, Linux): load and/or verify the guard; one JSON line per finding on
-    stderr (journald), the verdict on stdout. Exit 1 on any failure: the unit fails, and `check` has stopped the guard."""
+    """`forge-node egress-guard apply|check|recover` (root, Linux): load and/or verify the guard; one JSON line per finding
+    on stderr (journald), the verdict on stdout. Exit 1 on any failure: the unit fails, and `check` has failed closed
+    (durably: a marker only `recover` clears, after verifying enforcement again; §7.60)."""
     from . import egressguard as EGD
     if layout.platform != "linux":
         raise NodeError("unsupported_platform", "the egress guard is the Linux node's", "run it on the Linux node")
@@ -146,7 +147,7 @@ def _egress_guard(layout, cfg, action, host=None, euid=None):
         lines.append({"kind": kind, "outcome": outcome, "detail": detail})
         sys.stderr.write(json.dumps(lines[-1], sort_keys=True) + "\n")
     uid = cfg["service"]["uid"]
-    ok = (EGD.apply if action == "apply" else EGD.check)(host, uid, log)
+    ok = {"apply": EGD.apply, "check": EGD.check, "recover": EGD.recover}[action](host, uid, log)
     _out({"ok": ok, "egress_guard": action, "policy_digest": EGD.policy_digest(uid)})
     return EXIT_OK if ok else EXIT_REFUSED
 

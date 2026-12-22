@@ -14,6 +14,8 @@ CODES = frozenset({
     "image_store_unsupported", "image_store_migration_required",
     # WF-008C amendment (2026-12-22, decisions.md D1 amendment): the guest-local egress guard is not proven enforced
     "egress_guard_unverified",
+    # WF-008C §7.60: the guard failed closed durably; only `forge-node egress-guard recover` re-arms it
+    "egress_guard_failed_closed",
 })
 
 

@@ -466,6 +466,13 @@ for reason in ("status_missing", "status_stale", "policy_mismatch", "status_unsa
     c = expect("egress guard: %s" % reason, r, "egress_guard", "fail", "egress_guard_unverified")
     C.true("egress guard: %s is named with the units to look at, doctor not ok" % reason,
            bool(c) and reason in c["detail"] and "wellforge-egress-guard.service" in c["detail"] and r["ok"] is False)
+# WF-008C §7.60: a durable fail-closed is its own finding, with the recovery command (never "restart the guard")
+r = fx.run(guard_status=lambda uid, now: "failed_closed")
+c = expect("egress guard: failed closed", r, "egress_guard", "fail", "egress_guard_failed_closed")
+C.true("egress guard: failed closed names the marker and doctor is not ok",
+       bool(c) and "/var/lib/wellforge-egress-guard/failed-closed.json" in c["detail"] and r["ok"] is False)
+C.true("egress guard: the failed-closed remedy is the recover command",
+       "forge-node egress-guard recover" in D.ACTIONS["egress_guard_failed_closed"])
 # WF-008C amendment: the EFFECTIVE image store of the node's dockerd, from its own /info. Negative control: at 926cf07 there is
 # no runtime_image_store row, so a containerd-store runtime leaves doctor green there.
 C.true("image store: the green row names the classic store", "overlay2" in check_of(r, "runtime_image_store")["detail"])

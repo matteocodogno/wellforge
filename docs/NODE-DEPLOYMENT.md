@@ -54,7 +54,7 @@ wiring piece removed and restored, and credential revocation with the service up
 | State (service, 0700) | `/Library/Application Support/WellForge/state` | `/var/lib/wellforge/state` |
 | Gateway IPC (service:ops, 0750) | `/Library/Application Support/WellForge/ipc` | `/run/wellforge` (tmpfiles, setgid 2750) |
 | Container runtime | Lima `vz` VM (4 vCPU, 6 GiB, 20 GiB) with rootless Docker in the guest, run as `_wellforge` | rootless `dockerd` as `wellforge`, a lingering user unit, classic image store from the root-owned `/etc/wellforge/docker-daemon.json` (see "Image store") |
-| Service definitions | LaunchDaemons `dev.wellforge.lima`, `dev.wellforge.node` | `wellforge-node.service` (system), `wellforge-docker.service` (user), the egress guard `wellforge-egress-guard.service`, `wellforge-egress-guard-check.service` and `.timer` (system, root; see "Egress guard") |
+| Service definitions | LaunchDaemons `dev.wellforge.lima`, `dev.wellforge.node` | `wellforge-node.service` (system), `wellforge-docker.service` (user), the egress guard `wellforge-egress-guard.service`, `wellforge-egress-guard-check.service` and `.timer` (system, root; see "Egress guard"); the user manager's stop-timeout drop-in `user@<uid>.service.d/50-wellforge-stop-timeout.conf` |
 | Credentials | System keychain items, service `dev.wellforge.node`, read by a root bootstrap that drops privileges | `systemd-creds` encrypted files in `/etc/wellforge/credentials`, loaded as one directory (`LoadCredentialEncrypted=wellforge:/etc/wellforge/credentials`) |
 
 The service identity runs the control plane **and** the container runtime: the runtime is the same identity, part of
@@ -292,17 +292,36 @@ nothing else on the guest manages. The host firewall (on macOS, the Mac's) is ne
 
   Any unexpected error counts as a failure. One failed check is re-checked once, half a second later, before the guard
   acts: a passing hiccup (a resolver restart) does not stop the node.
-- **Fail closed.**
-  - A failed check first re-loads the ruleset, so enforcement is back at once if the table was deleted or edited. It then
-    removes the status and stops the node service, the user manager and the guard; a refused stop is logged. Each step
-    runs on its own, and a failing log write (a broken journal pipe) never skips one.
+- **Fail closed, durably** (WF-008C, integration.md §7.60).
+  - A failed check first writes a marker, `/var/lib/wellforge-egress-guard/failed-closed.json` (root 0644, a reason word
+    and a time, no addresses), and fsyncs it. It then re-loads the ruleset, so enforcement is back at once if the table
+    was deleted or edited, and removes the status.
+  - It then stops the check timer, the node service, the user manager and the guard in one `systemctl` request, with
+    `--job-mode=replace-irreversibly`. The jobs are irreversible because the timer's next check start (which verifies
+    the guard active through `Requisite=`) once replaced the pending guard stop, so the guard stayed active and the
+    next check re-armed it. A refused request is logged and retried unit by unit. Each step runs on its own, and a
+    failing log write (a broken journal pipe) never skips one.
+  - While the marker exists, nothing re-arms the guard: a check does not verify or write a status and re-issues the
+    stops instead; the guard's apply refuses, so a guard restart or a reboot (the marker is in `/var/lib`) leaves the
+    guard failed and nothing that requires it starts; the node reads the marker first and refuses (`failed_closed`).
   - The node refuses to become ready, and refuses every dispatch, unless the status is present, root-owned, fresh (at
-    most 20 s), for its uid and for the exact policy digest. The refusal is `egress_guard_unverified`, with the fix in
-    `forge-node doctor` (`egress_guard` check).
+    most 20 s), for its uid and for the exact policy digest, and no marker exists. The refusal is
+    `egress_guard_unverified`, with the fix in `forge-node doctor` (`egress_guard` check; a marker is its own finding,
+    `egress_guard_failed_closed`).
   - A status that is missing or stale is read once more, 6 s later (a late timer tick). Then, as for every other
     reason, the dispatch is refused and the node stays in phase `refused` until it is restarted.
-  - To restore: `sudo systemctl restart wellforge-egress-guard.service` (this restarts the user manager and the node),
-    then `forge-node doctor`.
+  - To recover, find the cause in the guard check's journal, then run
+    `sudo forge-node egress-guard recover`. It requires the node and the user manager stopped, re-loads the ruleset and
+    verifies everything apply does (structure, canary, the uid probe, resolver, strict wiring). Only then does it clear
+    the marker, restart the guard (whose apply verifies again and writes the status), and start the timer and the
+    node. Any failure leaves the marker. Then run `forge-node doctor`.
+  - A guard that cannot be established at apply (for example the resolver not ready within its minute at boot)
+    writes no marker: nothing ran unenforced, and a later restart may arm it. The marker is for a loss after
+    enforcement.
+- **Stop timeout.** The installer writes `/etc/systemd/system/user@<uid>.service.d/50-wellforge-stop-timeout.conf`
+  (`TimeoutStopSec=30s`) for the service identity's user manager only; it never changes the `user@` template. With the
+  distribution's 5 s, systemd killed dockerd and containerd mid-shutdown and left rootlesskit and slirp4netns running
+  after the unit stopped. Uninstall removes it.
 - **Residual window.** After a root-level change to the table (including a `flush ruleset` by another tool), up to
   about 12 s pass before the check acts: the 5 s interval, timer accuracy and the check's own run. Only root can
   change the table, and root is trusted (D1). Nothing else on the node may manage nftables.

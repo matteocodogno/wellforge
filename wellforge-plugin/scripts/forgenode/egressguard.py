@@ -84,6 +84,28 @@ GUARD_UNIT = "wellforge-egress-guard.service"
 CHECK_UNIT = "wellforge-egress-guard-check.service"
 CHECK_TIMER = "wellforge-egress-guard-check.timer"
 NODE_UNIT = "wellforge-node.service"
+# Durable fail-closed (WF-008C §7.60). A loss found by a check writes this root-owned marker BEFORE anything is stopped; while
+# it exists no check, apply or boot re-arms the guard, and the node refuses (read_status). Only `forge-node egress-guard
+# recover` (root) clears it, after re-loading and fully verifying enforcement. /var/lib: it survives a reboot. World-readable
+# (0755/0644) so the node service can see it; it carries a reason word and a time, never an address.
+MARKER_DIR = "/var/lib/wellforge-egress-guard"
+MARKER_NAME = "failed-closed.json"
+MARKER_SCHEMA = 1
+MAX_MARKER = 4096
+# The stop jobs are irreversible: a later transaction (the timer's next check start, which verifies the guard active through
+# Requisite=) can no longer cancel the pending guard stop, as it did on the installed node (§7.59: the guard stayed active).
+STOP_JOB_MODE = "--job-mode=replace-irreversibly"
+# The service identity's user manager only (never the user@ template): enough for rootless dockerd, containerd and
+# rootlesskit to stop on SIGTERM before systemd kills them (the distro's 5 s left rootlesskit and slirp4netns running).
+USER_STOP_TIMEOUT_S = 30
+USER_STOP_DROPIN_NAME = "50-wellforge-stop-timeout.conf"
+USER_STOP_DROPIN_TEXT = ("# Managed by forge-node install (WF-008C): the WellForge service identity's user manager only.\n"
+                         "[Service]\nTimeoutStopSec=%ds\n" % USER_STOP_TIMEOUT_S)
+
+
+def user_stop_dropin(uid):
+    """The drop-in's path, for user@<uid>.service alone."""
+    return "/etc/systemd/system/user@%d.service.d/%s" % (int(uid), USER_STOP_DROPIN_NAME)
 SO_MARK = getattr(socket, "SO_MARK", 36)
 
 
@@ -627,9 +649,28 @@ def judge_status(raw, uid, now):
     return None
 
 
-def read_status(now, uid, *, path=None, reader=None):
-    """For the node service (no privilege): None, or the reason the guard is not proven."""
+def marker_path():
+    return os.path.join(MARKER_DIR, MARKER_NAME)
+
+
+def marker_present(path=None, lstat=os.lstat):
+    """True while the fail-closed marker exists. Fail-safe: anything but a plain 'no such file' (a link, an unreadable
+    directory) counts as present."""
+    try:
+        lstat(path or marker_path())
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def read_status(now, uid, *, path=None, reader=None, marker=None):
+    """For the node service (no privilege): None, or the reason the guard is not proven. The fail-closed marker is read
+    first: while it exists the guard is not proven, whatever a status file says."""
     from . import config as CF
+    if (marker or marker_present)():
+        return "failed_closed"
     path = path or os.path.join(STATUS_DIR, STATUS_NAME)
     reader = reader or (lambda p: CF.read_protected(p, owners=(0,), max_bytes=MAX_STATUS))
     try:
@@ -768,6 +809,51 @@ class RealHost:
             os.unlink(os.path.join(STATUS_DIR, STATUS_NAME))
         except FileNotFoundError:
             pass
+
+    marker_present = staticmethod(lambda: marker_present())
+
+    @staticmethod
+    def _marker_dir():
+        os.makedirs(MARKER_DIR, mode=0o755, exist_ok=True)
+        st = os.lstat(MARKER_DIR)
+        if not os.path.isdir(MARKER_DIR) or os.path.islink(MARKER_DIR) or st.st_uid != 0 or st.st_mode & 0o022:
+            raise NodeError("install_unsafe", "the guard marker directory is not a root-owned directory",
+                            "inspect %s" % MARKER_DIR)
+        return MARKER_DIR
+
+    @staticmethod
+    def _fsync_dir(d):
+        dfd = os.open(d, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+
+    @staticmethod
+    def write_marker(rec):
+        """Durably (file and directory fsynced) before the caller stops anything."""
+        d = RealHost._marker_dir()
+        tmp = os.path.join(d, ".%s.%d" % (MARKER_NAME, os.getpid()))
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        try:
+            os.fchmod(fd, 0o644)
+            os.write(fd, (json.dumps(rec, sort_keys=True) + "\n").encode("utf-8"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, os.path.join(d, MARKER_NAME))
+        RealHost._fsync_dir(d)
+
+    @staticmethod
+    def clear_marker():
+        d = RealHost._marker_dir()
+        try:
+            os.unlink(os.path.join(d, MARKER_NAME))
+        except FileNotFoundError:
+            pass
+        RealHost._fsync_dir(d)
 
 
 def _listing(host):
@@ -946,32 +1032,72 @@ def _safe_log(log):
     return safe
 
 
-def fail_closed(host, uid, log=None):
-    """Re-load the ruleset first (a deleted or edited table is enforced again at once, security re-review L2), remove the
-    status, then stop the node, the user manager (dockerd, slirp4netns, every container) and the guard unit. The stops
-    are queued (--no-block: the check unit runs under the guard it stops); a refused stop is logged."""
+def stop_argv(uid):
+    """ONE systemctl call, irreversible jobs. The guard is last: its stop also stops this check (Requisite=), which kills
+    this process, so every other job is queued before it. Stopping the timer means no further check start is queued; the
+    guard's stop alone would also stop the node and the user manager (they require it), the explicit jobs do not rely on it."""
+    return [SYSTEMCTL, "stop", "--no-block", STOP_JOB_MODE, CHECK_TIMER, NODE_UNIT, "user@%d.service" % uid, GUARD_UNIT]
+
+
+def fail_closed(host, uid, log=None, reason="verification_failed"):
+    """Durable fail-closed (§7.60), each step on its own (one failing never skips the next):
+    1. the marker, written and fsynced BEFORE any stop (kept, not rewritten, when already there);
+    2. the ruleset re-loaded (a deleted or edited table is enforced again at once, security re-review L2);
+    3. the status removed;
+    4. the stops, one irreversible transaction request (stop_argv); a refused request is logged and retried unit by unit.
+    While the marker exists nothing re-arms the guard: an interrupted stop is re-issued by the next check, and a boot
+    refuses at apply."""
     log = _safe_log(log)
+    try:
+        if not host.marker_present():
+            host.write_marker({"schema": MARKER_SCHEMA, "uid": uid, "reason": reason, "failed_at": host.wall()})
+            log("egress_guard", "refused", "fail_closed: marker %s written (%s)" % (marker_path(), reason))
+    except Exception as e:                       # noqa: BLE001 - the stops still run
+        log("egress_guard", "refused", "fail_closed: the marker could not be written (%s)" % type(e).__name__)
     try:
         rc = host.run([NFT, "-f", "-"], ruleset(uid).encode("utf-8"))[0]
     except Exception:                            # noqa: BLE001
         rc = 1
     if rc != 0:
         log("egress_guard", "refused", "fail_closed: the ruleset could not be re-loaded (rc %d)" % rc)
-    try:                                         # each step on its own: one failing never skips the stops (re-review L2)
+    try:
         host.remove_status()
     except Exception as e:                       # noqa: BLE001
         log("egress_guard", "refused", "fail_closed: the status could not be removed (%s)" % type(e).__name__)
-    for unit in (NODE_UNIT, "user@%d.service" % uid, GUARD_UNIT):
+    try:
+        rc = host.run(stop_argv(uid))[0]
+    except Exception:                            # noqa: BLE001
+        rc = 1
+    if rc == 0:
+        return
+    log("egress_guard", "refused", "fail_closed: the stop request failed (rc %d); stopping unit by unit" % rc)
+    for unit in stop_argv(uid)[4:]:
         try:
-            rc = host.run([SYSTEMCTL, "stop", "--no-block", unit])[0]
+            rc = host.run([SYSTEMCTL, "stop", "--no-block", STOP_JOB_MODE, unit])[0]
         except Exception:                        # noqa: BLE001
             rc = 1
         if rc != 0:
             log("egress_guard", "refused", "fail_closed: systemctl stop %s rc %d" % (unit, rc))
 
 
+def _marked(host):
+    try:
+        return host.marker_present()
+    except Exception:                            # noqa: BLE001 - unknown is present (fail-safe)
+        return True
+
+
 def apply(host, uid, log):
     log = _safe_log(log)
+    if _marked(host):                            # a boot or a restart never re-arms a failed-closed guard (§7.60)
+        try:
+            host.run([NFT, "-f", "-"], ruleset(uid).encode("utf-8"))   # still enforced, though nothing should run
+        except Exception:                        # noqa: BLE001
+            pass
+        host.remove_status()
+        log("egress_guard", "refused", "failed_closed: marker %s present; run as root: forge-node egress-guard recover"
+            % marker_path())
+        return False
     try:
         if host.ensure_resolved_dropin():
             log("egress_guard", "ok", "systemd-resolved: LLMNR and mDNS turned off (%s)" % RESOLVED_DROPIN)
@@ -1007,6 +1133,14 @@ def _verify(host, uid, probe_uids, strict_reload=False):
 
 def check(host, uid, log, *, stop_on_failure=True, probe_uids=False, strict_reload=False):
     log = _safe_log(log)
+    if _marked(host):                            # never re-armed by a check: the stops are re-issued instead (§7.60)
+        log("egress_guard", "refused", "failed_closed: marker %s present; run as root: forge-node egress-guard recover"
+            % marker_path())
+        if stop_on_failure:
+            fail_closed(host, uid, log, "marker_present")
+        else:
+            host.remove_status()
+        return False
     problems, evidence = _verify(host, uid, probe_uids, strict_reload)
     if problems:                                 # one re-check before failing: a passing hiccup is not a loss (QE re-review)
         host.sleep(CHECK_RETRY_S)
@@ -1015,7 +1149,7 @@ def check(host, uid, log, *, stop_on_failure=True, probe_uids=False, strict_relo
         for p in problems[:20]:
             log("egress_guard", "refused", p)
         if stop_on_failure:
-            fail_closed(host, uid, log)
+            fail_closed(host, uid, log, "verification_failed")
         else:
             host.remove_status()
         return False
@@ -1025,11 +1159,64 @@ def check(host, uid, log, *, stop_on_failure=True, probe_uids=False, strict_relo
     except (NodeError, OSError):              # the guard unit's RuntimeDirectory is gone (the guard was stopped) or unsafe
         log("egress_guard", "refused", "status_unwritable")
         if stop_on_failure:
-            fail_closed(host, uid, log)
+            fail_closed(host, uid, log, "status_unwritable")
+        return False
+    if _marked(host):                            # a marker written meanwhile (another check): the status must not stand
+        host.remove_status()
         return False
     if evidence.get("uid_probe") is not None:      # durable evidence: the status is rewritten by every timer check
         log("egress_guard", "ok", "uid_probe %s" % json.dumps(evidence["uid_probe"], sort_keys=True))
     for p in evidence.get("pending_reload") or []:
         log("egress_guard", "observed", p)
     log("egress_guard", "ok", "enforced policy %s" % policy_digest(uid)[:16])
+    return True
+
+
+QUIET = ("inactive", "failed")
+
+
+def recover(host, uid, log):
+    """`forge-node egress-guard recover` (root): the only way out of a durable fail-closed (§7.60). With the node and the
+    user manager down, the ruleset is re-loaded and fully verified (structure, canary, uid probe, resolver, wiring,
+    strictly); only then is the marker cleared and the guard restarted (its apply verifies again and writes the status),
+    then the timer and the node are started. Any failure leaves the marker in place."""
+    log = _safe_log(log)
+    if not _marked(host):
+        log("egress_guard", "ok", "recover: no failed-closed marker; nothing to recover")
+        return True
+    states = {u: host.unit_state(u) for u in (NODE_UNIT, "user@%d.service" % uid)}
+    if not all(v in QUIET for v in states.values()):
+        log("egress_guard", "refused", "recover: the node and the user manager must be stopped first (%s)"
+            % ", ".join("%s %s" % (u, v or "unknown") for u, v in sorted(states.items())))
+        return False
+    try:
+        rc = host.run([NFT, "-f", "-"], ruleset(uid).encode("utf-8"))[0]
+    except Exception:                            # noqa: BLE001
+        rc = 1
+    if rc != 0:
+        log("egress_guard", "refused", "recover: the ruleset could not be loaded (rc %d)" % rc)
+        return False
+    problems, evidence = _verify(host, uid, True, True)
+    probe = evidence.get("uid_probe") or {}
+    if not problems and (not isinstance(probe, dict) or "skipped" in probe or str(uid) not in probe):
+        problems = ["the service identity was not probed"]
+    if problems:
+        for p in problems[:20]:
+            log("egress_guard", "refused", "recover: %s" % p)
+        return False
+    try:
+        host.clear_marker()
+    except Exception as e:                       # noqa: BLE001
+        log("egress_guard", "refused", "recover: the marker could not be cleared (%s)" % type(e).__name__)
+        return False
+    log("egress_guard", "ok", "recover: enforcement verified (policy %s); marker cleared" % policy_digest(uid)[:16])
+    rc = host.run([SYSTEMCTL, "restart", GUARD_UNIT])[0]
+    if rc != 0:
+        log("egress_guard", "refused", "recover: the guard did not start (rc %d)" % rc)
+        return False
+    rc = host.run([SYSTEMCTL, "start", CHECK_TIMER, NODE_UNIT])[0]
+    if rc != 0:
+        log("egress_guard", "refused", "recover: the timer or the node did not start (rc %d)" % rc)
+        return False
+    log("egress_guard", "ok", "recover: guard, timer and node started")
     return True

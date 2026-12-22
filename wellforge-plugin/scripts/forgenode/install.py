@@ -464,6 +464,13 @@ def plan(layout, bundle_dir, cfg, *, operator, ids, definitions=None, authorized
                           **_own(ids, "root", "root")))
     for path in sorted(defs):
         steps.append(Step("write_file", path=path, content=defs[path], mode=0o644, **_own(ids, "root", "root")))
+    if plat == "linux":
+        # WF-008C §7.60: the stop timeout of the service identity's user manager alone (never the user@ template)
+        from . import egressguard as EG
+        dropin = layout.p(EG.user_stop_dropin(svc["uid"]))
+        steps.append(Step("mkdir", path=os.path.dirname(dropin), mode=0o755, **_own(ids, "root", "root")))
+        steps.append(Step("write_file", path=dropin, content=EG.USER_STOP_DROPIN_TEXT.encode("utf-8"), mode=0o644,
+                          **_own(ids, "root", "root")))
     lima = {}
     if plat == "linux":
         steps.append(Step("copy_dmi", source=DMI_SOURCE, path=layout.product_uuid, mode=0o444, **_own(ids, "root", "root")))
@@ -563,6 +570,9 @@ def uninstall_plan(layout, cfg, *, purge_state=False):
                   Step("unload_service", key="egress_guard_unit", label=LINUX_UNITS["egress_guard_unit"], scope="system",
                        platform=plat),
                   Step("remove_egress_guard", uid=svc["uid"])]
+        from . import egressguard as EG
+        dropin = layout.p(EG.user_stop_dropin(svc["uid"]))
+        steps += [Step("remove_path", path=dropin), Step("remove_path", path=os.path.dirname(dropin))]
     for key in sorted(d):
         steps.append(Step("remove_path", path=d[key]))
     if plat == "linux":

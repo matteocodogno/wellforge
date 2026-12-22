@@ -67,6 +67,8 @@ ACTIONS = {
     "image_store_unsupported": IS.ACTION_UNSUPPORTED,
     "image_store_migration_required": IS.ACTION_MIGRATION,
     "egress_guard_unverified": "run as root: systemctl restart wellforge-egress-guard.service, then forge-node doctor",
+    "egress_guard_failed_closed": "the guard failed closed and stays so (WF-008C §7.60): find the cause in the guard's journal, "
+                                  "then run as root: forge-node egress-guard recover, then forge-node doctor",
 }
 
 
@@ -723,6 +725,9 @@ def _egress_guard(cfg, now, status=None):
     if reason is None:
         return _ok("egress_guard", "enforced for uid %d, policy %s, verified within %ds"
                    % (uid, EGD.policy_digest(uid)[:16], EGD.STATUS_MAX_AGE_S))
+    if reason == "failed_closed":
+        return _fail("egress_guard", "failed closed: marker %s present (%s)" % (EGD.marker_path(), EGD.GUARD_UNIT),
+                     "egress_guard_failed_closed")
     return _fail("egress_guard", "not proven enforced: %s (%s, %s, %s)" % (reason, EGD.GUARD_UNIT, EGD.CHECK_TIMER,
                                                                           EGD.STATUS_DIR), "egress_guard_unverified")
 

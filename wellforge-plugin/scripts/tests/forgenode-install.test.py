@@ -311,16 +311,32 @@ C.true("steps describe themselves without content bytes", "<" in [s for s in ste
 lin, lbdir, ldigest, lcfg = staged("plan-linux", "linux")
 lsteps = I.plan(lin, lbdir, lcfg, operator=OPERATOR, ids=IDS, definitions=defs_for(lin))
 C.check("Linux step order (B8), no canary", compressed(lsteps),
-        ["image_store_preflight", "identity", "mkdir", "install_python", "install_release", "write_file", "copy_dmi",
+        ["image_store_preflight", "identity", "mkdir", "install_python", "install_release", "write_file",
+         "mkdir", "write_file",       # WF-008C §7.60: user@<uid>.service.d and its stop-timeout drop-in
+         "copy_dmi",
          # WF-008C D1 amendment: the egress guard (and its check timer) before the user manager ever starts
          "provision_node", "load_service:egress_guard_unit", "load_service:egress_guard_timer", "enable_linger",
          "load_service:docker_user_unit", "require_image_store"])
 C.check("Linux step order (B8), with a canary",
         compressed(I.plan(lin, lbdir, lcfg, operator=OPERATOR, ids=IDS, definitions=defs_for(lin), canary_image="sha256:" + "c" * 64)),
-        ["image_store_preflight", "identity", "mkdir", "install_python", "install_release", "write_file", "copy_dmi",
+        ["image_store_preflight", "identity", "mkdir", "install_python", "install_release", "write_file",
+         "mkdir", "write_file",       # WF-008C §7.60: user@<uid>.service.d and its stop-timeout drop-in
+         "copy_dmi",
          "provision_node", "load_service:egress_guard_unit", "load_service:egress_guard_timer", "enable_linger",
          "load_service:docker_user_unit", "require_image_store", "register_runtime",
          "load_service:tmpfiles", "load_service:node_unit"])
+from forgenode import egressguard as EGI  # noqa: E402
+_dp = lin.p(EGI.user_stop_dropin(lcfg["service"]["uid"]))
+_dw = [s_ for s_ in lsteps if s_.kind == "write_file" and s_.args["path"] == _dp]
+C.true("§7.60: the stop-timeout drop-in is written for user@<service uid>.service alone, root 0644, TimeoutStopSec=30s",
+       len(_dw) == 1 and _dw[0].args["mode"] == 0o644 and _dw[0].args["content"] == EGI.USER_STOP_DROPIN_TEXT.encode()
+       and ("/user@%d.service.d/" % lcfg["service"]["uid"]) in _dp)
+C.true("§7.60: no install step writes into the user@ template's drop-in directory (no global systemd change)",
+       not [s_ for s_ in lsteps if "/user@.service.d" in str(s_.args.get("path", ""))])
+C.true("§7.60: a darwin plan has no such drop-in", not [s_ for s_ in steps if "user@" in str(s_.args.get("path", ""))])
+_ur = [s_.args["path"] for s_ in I.uninstall_plan(lin, lcfg) if s_.kind == "remove_path"]
+C.true("§7.60: uninstall removes the drop-in and its directory, after the guard's removal",
+       _dp in _ur and os.path.dirname(_dp) in _ur)
 C.raises("activation without a canary Id is refused", "config_invalid",
          lambda: I.activation_steps(lin, lcfg, {"python_version": "3.13.18+20261208"}, ids=IDS, canary_image="", authorized_by="t"))
 
