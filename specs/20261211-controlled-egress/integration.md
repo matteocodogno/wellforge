@@ -3260,3 +3260,37 @@ criterion (5.2a/5.2b, unchanged) also has the pod's bare connect to `192.168.5.2
 - The service identity cannot reach private addresses (no private registry mirror): a functional limit, not a gap.
 No limitation needs a new exemption.
 
+
+### 7.58 CI run 51039448742 on a846e41: FAILED (the extra integration run)
+
+Result: 62 success, 2 failure, 1 cancelled, 3 skipped. No G1 window was provisioned; the reserved final-PR run is untouched.
+
+1. `generated-gates (spring-kotlin-react)`, step "dependency audit at the gate level": OSV reports GHSA-hjgg-fgrg-v37h
+   (CVSS 9.1, critical) in `org.apache.tomcat.embed:tomcat-embed*` resolved by the generated Spring template. Unrelated
+   to WF-008C; it needs a template dependency bump, which is outside this feature's authorization.
+2. `forge-node installed-artifact acceptance (linux/arm64)`: `resolver` PASS in full (uid probe eperm for 300 and both
+   ends of the subordinate range; upstream known). `guard`: startup PASS, doctor PASS, node restart PASS; then
+   **FAIL "guard restart: the node did not come back ready"**, status `waiting_runtime` since 11:06:50 for 240 s.
+   The later `tamper` FAIL ("no worker started within 900 s"; the attempt failed `epoch_changed`, "no daemon_epoch: no
+   container may be created now", 0 A1 consumed, 0 unreconciled) and the 5.7 FAIL ("the registered runtime's canary is
+   not exactly one running container: Exited (255)") cascade from it.
+3. `forge-node bundle digest (macos arm64)`: cancelled.
+
+Root cause (read-only diagnosis of the job log and the run's diagnostics):
+
+- (a) **Product defect, pre-existing since WF-008A/B, exposed by the guard:** restarting the guard restarts its
+  dependents (the user manager and the node), so the rootless dockerd restarts and the WF-008A epoch canary (no restart
+  policy, by design) exits. The daemon identity is unchanged, so continuity is `continuous` with the epoch changed, but
+  nothing on the node's idle path ever starts a new epoch: `rotate_epoch` is called only from the quiesce barrier
+  (`quiesce.py` `_record_barrier_canary`), i.e. only when a dead attempt controller has to be recovered. With no attempt
+  in flight, every later container create is refused `epoch_changed` indefinitely, while the node reports ready. The same
+  applies to any idle same-identity daemon restart (a host reboot included). Earlier G1 windows never restarted dockerd
+  while idle: the `crash` phases recover through the barrier.
+- (b) **Not established:** after the guard restart the rootless dockerd was not running for about 4 minutes; it started
+  only when the phase's rescue ran `systemctl start` on the units (11:09:19). Whether the user manager was stopped rather
+  than restarted, or its dockerd unit failed to start, cannot be told from the collected evidence (no user-unit journal
+  for 11:05-11:09 was captured).
+
+Classification: (a) is a product defect, so any fix needs operator approval (a product remediation round); (b) needs more
+evidence, by a diagnostic capture of the user manager's and dockerd's journals across the guard restart, which is
+itself a change to the acceptance driver. Nothing was changed: no product edit, no further CI run, no guest.
