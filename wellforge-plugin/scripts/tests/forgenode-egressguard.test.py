@@ -1072,6 +1072,56 @@ C.true("the drop-in's name sorts after the distribution's user@.service.d drop-i
        == EG.USER_STOP_DROPIN_NAME and sorted(["timeout.conf", "50-wellforge-stop-timeout.conf"])[-1] == "timeout.conf")
 
 
+# §7.60 regression: a module-level helper named like an existing one replaced it (the marker check shadowed the socket
+# helper `_marked(family, proto)`), so every REAL canary probe raised TypeError and the installed guard failed closed. The
+# fakes above never call the real probes; this runs the real send/connect/dns chain on sockets that cannot be marked
+# (no packet leaves: setsockopt is refused), and each must return its word, never raise.
+class _NoMarkSocket:
+    def __init__(self, *a, **kw):
+        pass
+
+    def setsockopt(self, *a):
+        raise PermissionError(1, "Operation not permitted")
+
+    def close(self):
+        pass
+
+
+_real_socket = EG.socket.socket
+EG.socket.socket = _NoMarkSocket
+try:
+    try:
+        _words = EG.run_canary(EG.marked_send, EG.marked_dns, EG.marked_connect)
+        _err = None
+    except Exception as e:                       # noqa: BLE001
+        _words, _err = None, type(e).__name__
+finally:
+    EG.socket.socket = _real_socket
+C.true("real probes: run_canary through the real marked_send/marked_dns/marked_connect returns a word per probe (eperm), "
+       "never an exception (%s)" % _err,
+       _err is None and isinstance(_words, dict) and set(_words.values()) <= {"eperm"})
+import ast as _ast  # noqa: E402
+_FN = os.path.join(os.path.dirname(os.path.abspath(EG.__file__)))
+
+
+def _dup_toplevel(src):
+    seen, dup = set(), []
+    for node in _ast.parse(src).body:
+        if isinstance(node, (_ast.FunctionDef, _ast.ClassDef)):
+            if node.name in seen:
+                dup.append(node.name)
+            seen.add(node.name)
+    return dup
+
+
+_dups = {f: _dup_toplevel(open(os.path.join(_FN, f), encoding="utf-8").read())
+         for f in sorted(os.listdir(_FN)) if f.endswith(".py")}
+C.check("no forgenode module defines the same top-level function or class twice (a later one silently replaces the first)",
+        {f: d for f, d in _dups.items() if d}, {})
+C.check("negative control: a duplicated top-level def is reported", _dup_toplevel("def a(x):\n    pass\ndef a(y):\n    pass\n"),
+        ["a"])
+
+
 # the node service refuses a failed-closed guard at once (not a late tick: no 6 s re-read)
 import types as _ty  # noqa: E402
 from forgenode import service as SVC  # noqa: E402

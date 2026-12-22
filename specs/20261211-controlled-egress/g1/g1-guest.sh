@@ -513,8 +513,22 @@ EOF
   done
   ev "$1" PASS "B1 checks on the copied bundle: $((N - 1)) printed lines passed (digest $D)"
   INSTALL_LINE="${LINES[$((N - 1))]} ${SLOT_ARGS[*]} --acceptance-profile synthetic"
-  bash -c "/usr/bin/systemd-run --scope --quiet --unit=wf-g1-provisioning-$1-$(date +%s) ${INSTALL_LINE#/usr/bin/sudo }" > "$G1/work/install.out" 2> "$G1/work/install.err" \
-    || { tail -20 "$G1/work/install.err"; die "$1" "forge-node install exited non-zero"; }
+  if ! bash -c "/usr/bin/systemd-run --scope --quiet --unit=wf-g1-provisioning-$1-$(date +%s) ${INSTALL_LINE#/usr/bin/sudo }" > "$G1/work/install.out" 2> "$G1/work/install.err"; then
+    # §7.60: over a failed-closed node the install must NOT arm the guard (the marker survives a reinstall). Only then:
+    # the NEW release's own `recover` (it verifies in full before clearing the marker), and the same install once more.
+    if [ "${REDEPLOY_FAILCLOSED:-}" = yes ] && [ -f /var/lib/wellforge-egress-guard/failed-closed.json ] \
+       && ! systemctl is-active --quiet wellforge-egress-guard.service; then
+      ev "$1" PASS "failed-closed node: forge-node install refused to arm the guard over the marker (the guard unit did not start: $(journalctl -u wellforge-egress-guard.service -n 5 --no-pager -o cat | grep -o 'failed_closed[^"]*' | head -1 | cut -c1-120))"
+      "$PY" -I -S -B "/opt/wellforge/releases/$RID/wellforge/forge-node.py" egress-guard recover > "$G1/work/recover-redeploy.json" 2> "$G1/work/recover-redeploy.err" \
+        || die "$1" "recover with the new release refused: $(tail -c 600 "$G1/work/recover-redeploy.err" | tr '\n' ' ')"
+      [ ! -e /var/lib/wellforge-egress-guard/failed-closed.json ] || die "$1" "recover succeeded but the marker is still there"
+      ev "$1" PASS "failed-closed node: the new release's recover verified enforcement and cleared the marker ($(grep -o 'enforcement verified[^"]*' "$G1/work/recover-redeploy.err" | head -1 | cut -c1-120))"
+      bash -c "/usr/bin/systemd-run --scope --quiet --unit=wf-g1-provisioning-$1-again-$(date +%s) ${INSTALL_LINE#/usr/bin/sudo }" > "$G1/work/install.out" 2> "$G1/work/install.err" \
+        || { tail -20 "$G1/work/install.err"; die "$1" "forge-node install after recover exited non-zero"; }
+    else
+      tail -20 "$G1/work/install.err"; die "$1" "forge-node install exited non-zero"
+    fi
+  fi
   WF_UID="$(id -u wellforge)"; WF_GID="$(id -g wellforge)"; OP_UID="$(id -u "$OP")"
   if [ "$1" = install ]; then
     printf 'RID=%s\nPYVER=%s\nWF_UID=%s\nWF_GID=%s\nOP=%s\nOP_UID=%s\nDIGEST=%s\n' "$RID" "$PYVER" "$WF_UID" "$WF_GID" "$OP" "$OP_UID" "$D" > "$G1/state/node.env"
@@ -1579,7 +1593,19 @@ redeploy)
   # release, bundle digest and sha are recorded in state/redeploys and in every later diagnostic's provenance.
   need register; load_node
   OLDREL="$RID"; OLDD="$DIGEST"; NEWSHA="$(cat "$G1/state/sha")"
-  client list > "$G1/work/list-redeploy.json" 2>&1 || die redeploy "list: $(head -c 300 "$G1/work/list-redeploy.json")"
+  REDEPLOY_FAILCLOSED=no
+  if ! client list > "$G1/work/list-redeploy.json" 2>&1; then
+    # §7.60: a node that failed closed has no gateway. Only then is quiescence read from the run store itself (root,
+    # read-only); any open run still refuses the redeploy.
+    [ -f /var/lib/wellforge-egress-guard/failed-closed.json ] && ! systemctl is-active --quiet wellforge-node.service \
+      || die redeploy "list: $(head -c 300 "$G1/work/list-redeploy.json")"
+    REDEPLOY_FAILCLOSED=yes
+    /usr/bin/python3 -I -c 'import json, sqlite3, sys
+c = sqlite3.connect("file:/var/lib/wellforge/state/repo.git/wellforge/run-state/runstate.sqlite3?mode=ro", uri=True)
+print(json.dumps({"runs": [{"run_id": r, "state": s} for r, s in c.execute("select run_id, state from runs")]}))' \
+      > "$G1/work/list-redeploy.json" || die redeploy "the run store could not be read (read-only)"
+    ev redeploy OBSERVED "the node is failed closed (marker present, the node stopped): quiescence read from the run store, read-only"
+  fi
   OPEN="$(/usr/bin/python3 -I - "$G1/work/list-redeploy.json" <<'EOF'
 import json, sys
 def walk(o):
@@ -1595,10 +1621,14 @@ print(" ".join(sorted(set(walk(json.load(open(sys.argv[1])))))))
 EOF
 )"
   [ -z "$OPEN" ] || die redeploy "the store is not quiescent, open runs: $OPEN (cancel or reconcile them first)"
-  [ -z "$(left_wf)" ] || die redeploy "containers are left on the node daemon: $(left_wf)"
+  if [ "$REDEPLOY_FAILCLOSED" = yes ]; then   # its daemon is stopped with the user manager: checked after the redeploy
+    ev redeploy OBSERVED "the node daemon is stopped (failed closed): the containers left are checked after the redeploy"
+  else
+    [ -z "$(left_wf)" ] || die redeploy "containers are left on the node daemon: $(left_wf)"
+  fi
   ev redeploy INFO "redeploying sha $NEWSHA over release $OLDREL (bundle $OLDD); store quiescent"
   do_stage
-  do_install redeploy
+  REDEPLOY_FAILCLOSED="$REDEPLOY_FAILCLOSED" do_install redeploy
   load_node
   AUTH="$(cat "$G1/state/authorized-by")"
   /usr/bin/systemd-run --scope --quiet --unit="wf-g1-redeploy-register-$(date +%s)" "$PY" -I -S -B "$FNS" register-runtime --canary-image "$WID" \

@@ -1104,7 +1104,7 @@ def fail_closed(host, uid, log=None, reason="verification_failed"):
             log("egress_guard", "refused", "fail_closed: systemctl stop %s rc %d" % (unit, rc))
 
 
-def _marked(host):
+def _has_marker(host):
     try:
         return host.marker_present()
     except Exception:                            # noqa: BLE001 - unknown is present (fail-safe)
@@ -1113,7 +1113,7 @@ def _marked(host):
 
 def apply(host, uid, log):
     log = _safe_log(log)
-    if _marked(host):                            # a boot or a restart never re-arms a failed-closed guard (§7.60)
+    if _has_marker(host):                            # a boot or a restart never re-arms a failed-closed guard (§7.60)
         try:
             host.run([NFT, "-f", "-"], ruleset(uid).encode("utf-8"))   # still enforced, though nothing should run
         except Exception:                        # noqa: BLE001
@@ -1157,7 +1157,7 @@ def _verify(host, uid, probe_uids, strict_reload=False):
 
 def check(host, uid, log, *, stop_on_failure=True, probe_uids=False, strict_reload=False):
     log = _safe_log(log)
-    if _marked(host):                            # never re-armed by a check: the stops are re-issued instead (§7.60)
+    if _has_marker(host):                            # never re-armed by a check: the stops are re-issued instead (§7.60)
         log("egress_guard", "refused", "failed_closed: marker %s present; run as root: forge-node egress-guard recover"
             % marker_path())
         if stop_on_failure:
@@ -1185,7 +1185,7 @@ def check(host, uid, log, *, stop_on_failure=True, probe_uids=False, strict_relo
         if stop_on_failure:
             fail_closed(host, uid, log, "status_unwritable")
         return False
-    if _marked(host):                            # a marker written meanwhile (another check): the status must not stand
+    if _has_marker(host):                            # a marker written meanwhile (another check): the status must not stand
         host.remove_status()
         return False
     if evidence.get("uid_probe") is not None:      # durable evidence: the status is rewritten by every timer check
@@ -1209,7 +1209,7 @@ def recover(host, uid, log):
     running guard and node (nothing to recover)."""
     log = _safe_log(log)
     um = "user@%d.service" % uid
-    if not _marked(host):
+    if not _has_marker(host):
         live = {u: host.unit_state(u) for u in (GUARD_UNIT, CHECK_TIMER, NODE_UNIT)}
         if all(v == "active" for v in live.values()):
             log("egress_guard", "ok", "recover: no failed-closed marker and the guard, timer and node are running")
