@@ -461,5 +461,22 @@ for desc, old_, new_ in (
     check("negative control: %s is reported (fixture found %d)" % (desc, hit), hit == 1 and clone_audit(m) != [])
 
 
+# §7.60: the driver runs under set -euo pipefail. `systemctl is-active` exits 3 for an inactive unit, so an assignment
+# from it without `|| true` ends the phase silently (rc 3, no FAIL line) exactly when the units are stopped as required.
+import re as _re
+def isactive_audit(texts):
+    bad = []
+    for n, t in sorted(texts.items()):
+        for ln in t.splitlines():
+            code = ln.split("#", 1)[0] if not ln.lstrip().startswith("#") else ""
+            if _re.search(r'[A-Za-z_]+="?\$\(systemctl is-active', code) and "|| true" not in code:
+                bad.append("%s: %s" % (n, code.strip()[:160]))
+    return bad
+got = isactive_audit(real)
+check("no assignment from systemctl is-active can end a set -e phase (%d problem(s))" % len(got), got == [], "; ".join(got))
+m = dict(real)
+m["g1-phases-b.sh"] = m["g1-phases-b.sh"] + '\n    st="$(systemctl is-active wellforge-node.service | tr \'\\n\' \' \')"\n'
+check("negative control: an unguarded is-active assignment is reported", isactive_audit(m) != [])
+
 print("%d failure(s)" % len(FAILS))
 sys.exit(1 if FAILS else 0)

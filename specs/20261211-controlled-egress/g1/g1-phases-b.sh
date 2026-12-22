@@ -113,7 +113,7 @@ guard_failclosed_hold() {
   [ -f "$GUARD_MARKER" ] && [ ! -L "$GUARD_MARKER" ] && [ "$(stat -c '%u %a' "$GUARD_MARKER")" = "0 644" ]     || die "$step" "the fail-closed marker is missing or not root 0644: $(ls -l "$GUARD_MARKER" 2>&1 | head -c 200)"
   for ((i = 0; i < 4; i++)); do
     sleep 5
-    st="$(systemctl is-active wellforge-egress-guard.service wellforge-egress-guard-check.timer "user@$WF_UID.service" wellforge-node.service | tr '\n' ' ')"
+    st="$(systemctl is-active wellforge-egress-guard.service wellforge-egress-guard-check.timer "user@$WF_UID.service" wellforge-node.service | tr '\n' ' ' || true)"
     [ -f "$GUARD_MARKER" ] && [ ! -e "$guard_status_file" ] \
       && units_inactive wellforge-egress-guard.service wellforge-egress-guard-check.timer "user@$WF_UID.service" wellforge-node.service \
       && ! pgrep -u "$WF_UID" -x slirp4netns > /dev/null && ! pgrep -u "$WF_UID" -x rootlesskit > /dev/null \
