@@ -311,17 +311,23 @@ nothing else on the guest manages. The host firewall (on macOS, the Mac's) is ne
   - A status that is missing or stale is read once more, 6 s later (a late timer tick). Then, as for every other
     reason, the dispatch is refused and the node stays in phase `refused` until it is restarted.
   - To recover, find the cause in the guard check's journal, then run
-    `sudo forge-node egress-guard recover`. It requires the node and the user manager stopped, re-loads the ruleset and
+    `sudo forge-node egress-guard recover`. It refuses while the node, the user manager, the check or its timer is live,
+    or while any process of the service identity (its uid or a subordinate uid) remains. It then re-loads the ruleset and
     verifies everything apply does (structure, canary, the uid probe, resolver, strict wiring). Only then does it clear
     the marker, restart the guard (whose apply verifies again and writes the status), and start the timer and the
-    node. Any failure leaves the marker. Then run `forge-node doctor`.
+    node. Any failure before the clear leaves the marker; a failed guard restart writes it again, so the next `recover`
+    verifies everything again. Without a marker it succeeds only on a running guard and node. Then run
+    `forge-node doctor`.
+  - The marker survives an uninstall: a reinstall after a fail-closed stays failed closed until `recover`.
+  - If the marker itself cannot be written (a full or read-only `/var`), the check still re-loads the ruleset and stops
+    everything, and logs the failure; that stop then lasts only until the next start, which verifies in full at apply.
   - A guard that cannot be established at apply (for example the resolver not ready within its minute at boot)
     writes no marker: nothing ran unenforced, and a later restart may arm it. The marker is for a loss after
     enforcement.
 - **Stop timeout.** The installer writes `/etc/systemd/system/user@<uid>.service.d/50-wellforge-stop-timeout.conf`
   (`TimeoutStopSec=30s`) for the service identity's user manager only; it never changes the `user@` template. With the
   distribution's 5 s, systemd killed dockerd and containerd mid-shutdown and left rootlesskit and slirp4netns running
-  after the unit stopped. Uninstall removes it.
+  after the unit stopped. Uninstall removes that file, and its directory only if nothing else is in it.
 - **Residual window.** After a root-level change to the table (including a `flush ruleset` by another tool), up to
   about 12 s pass before the check acts: the 5 s interval, timer accuracy and the check's own run. Only root can
   change the table, and root is trusted (D1). Nothing else on the node may manage nftables.

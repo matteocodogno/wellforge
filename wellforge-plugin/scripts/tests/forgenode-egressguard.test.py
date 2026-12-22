@@ -454,7 +454,7 @@ class Host:
                  subuid=None, upstream=None, raise_on=None, run_raises=False, count=True, node_active=False, probe=None,
                  probe_count=True, proto=PROTO, resolvectl_rc=0, dropin_error=None, stop_rc=0, enabled="enabled\n",
                  user_requires=None, node_requires=None, show_rc=0, states=None,
-                 remove_raises=False, props=None, stop_raises=0, marker=None, marker_error=None):
+                 remove_raises=False, props=None, stop_raises=0, marker=None, marker_error=None, idproc=0):
         self.cmds, self.writes, self.removed, self.slept, self.probed, self.dropins = [], [], 0, [], [], 0
         self.nft_load, self.nft_list, self.lst = nft_load, nft_list, lst
         self.canary = canary or OK
@@ -483,7 +483,7 @@ class Host:
             self.props[("NeedDaemonReload", u)] = "no\n"
         self.props.update(props or {})
         self.stop_raises = stop_raises
-        self.marker, self.marker_error, self.cleared = marker, marker_error, 0
+        self.marker, self.marker_error, self.cleared, self.idproc = marker, marker_error, 0, idproc
 
     wall = staticmethod(lambda: NOW)
 
@@ -496,6 +496,11 @@ class Host:
         if self.marker_error:
             raise self.marker_error
         self.marker = rec
+
+    def identity_processes(self, uid):
+        if isinstance(self.idproc, Exception):
+            raise self.idproc
+        return self.idproc
 
     def clear_marker(self):
         self.cmds.append((["<clear_marker>"], None))
@@ -943,7 +948,7 @@ h = Host(states={EG.NODE_UNIT: "inactive"}, marker={"schema": 1})
 lines = []
 C.true("apply with the marker (a reboot or a guard restart) refuses: no status, the ruleset still loaded, no probe, the "
        "remedy logged", EG.apply(h, UID, lambda *a: lines.append(a)) is False and h.writes == [] and h.probed == []
-       and kinds(h) == ["load"] and any("egress-guard recover" in str(d) for _k, _o, d in lines))
+       and kinds(h) == ["load"] and h.removed >= 1 and any("egress-guard recover" in str(d) for _k, _o, d in lines))
 C.true("... refused before anything else: no resolver drop-in written, no verification (no nft listing, no retry sleep)",
        h.dropins == 0 and h.slept == [] and not any(a[:2] == [EG.NFT, "-j"] for a, _d in h.cmds))
 h = Host(states={EG.NODE_UNIT: "inactive"})
@@ -992,9 +997,22 @@ if os.geteuid() != 0:
 
 # recover: the only way out
 M = {"schema": 1, "uid": UID, "reason": "verification_failed", "failed_at": NOW - 60}
+ACT = {EG.GUARD_UNIT: "active", EG.CHECK_TIMER: "active", EG.NODE_UNIT: "active"}
+h = Host(states=ACT)
+C.true("recover without a marker on a running guard and node: success, nothing done (no load, no start)",
+       EG.recover(h, UID, lambda *a: None) and kinds(h) == [])
 h = Host()
-C.true("recover without a marker: nothing done (no load, no start)", EG.recover(h, UID, lambda *a: None)
-       and kinds(h) == [])
+C.true("recover without a marker on a stopped guard: refused (never a false ok), nothing done",
+       EG.recover(h, UID, lambda *a: None) is False and kinds(h) == [])
+for desc, kw in (("the node active", {"states": {EG.NODE_UNIT: "active"}}),
+                 ("the check running", {"states": {EG.CHECK_UNIT: "activating"}}),
+                 ("the check timer active", {"states": {EG.CHECK_TIMER: "active"}}),
+                 ("a unit state without an answer", {"states": {EG.CHECK_UNIT: ""}}),
+                 ("two processes of the service identity left (a stray container, a login session)", {"idproc": 2}),
+                 ("the identity processes not countable", {"idproc": OSError(5, "proc")})):
+    h = Host(marker=dict(M), **kw)
+    C.true("recover refuses BEFORE any load or verification with %s (the verification alone would pass)" % desc,
+           EG.recover(h, UID, lambda *a: None) is False and kinds(h) == [] and h.marker == M)
 for desc, kw in (("the node active", {"states": {EG.NODE_UNIT: "active"}}),
                  ("the user manager deactivating (its stop still running)",
                   {"states": {"user@%d.service" % UID: "deactivating"}}),
@@ -1039,13 +1057,30 @@ class RestartFails(Host):
 
 
 h = RestartFails(marker=dict(M))
-C.true("recover: the guard restart failing (its apply refused) -> False, the node not started",
-       EG.recover(h, UID, lambda *a: None) is False and kinds(h)[-1] == "restart")
+C.true("recover: the guard restart failing (its apply refused) -> False, the node not started, the marker written again",
+       EG.recover(h, UID, lambda *a: None) is False and kinds(h)[-2:] == ["restart", "write_marker"]
+       and (h.marker or {}).get("reason") == "recover_failed")
+h.cmds.clear()
+C.true("... so a second recover verifies everything again (never 'nothing to recover')",
+       EG.recover(h, UID, lambda *a: None) is False and kinds(h)[:2] == ["load", "clear_marker"] and len(h.probed) == 6)
 C.true("the stop-timeout drop-in is for user@<uid>.service alone, never the user@ template (§7.60)",
        EG.user_stop_dropin(UID) == "/etc/systemd/system/user@%d.service.d/50-wellforge-stop-timeout.conf" % UID
        and "TimeoutStopSec=30s" in EG.USER_STOP_DROPIN_TEXT)
 
 
+# the node service refuses a failed-closed guard at once (not a late tick: no 6 s re-read)
+import types as _ty  # noqa: E402
+from forgenode import service as SVC  # noqa: E402
+_waits, _lines, _refused = [], [], None
+try:
+    SVC._check_egress_guard(_ty.SimpleNamespace(egress_guard=lambda u: "failed_closed"), {"service": {"uid": UID}},
+                            _ty.SimpleNamespace(line=lambda *a: _lines.append(a)),
+                            _ty.SimpleNamespace(wait=lambda t: _waits.append(t)))
+except Exception as e:                           # noqa: BLE001
+    _refused = type(e).__name__
+C.true("node: failed_closed is refused at once as egress_guard_unverified, without the 6 s re-read",
+       _waits == [] and _refused is not None
+       and any("egress_guard_unverified" in str(a) and "failed_closed" in str(a) for a in _lines))
 # the CLI: `forge-node egress-guard recover` dispatches to recover (root, Linux only)
 import io as _io  # noqa: E402
 import types as _types  # noqa: E402

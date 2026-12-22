@@ -335,8 +335,22 @@ C.true("§7.60: no install step writes into the user@ template's drop-in directo
        not [s_ for s_ in lsteps if "/user@.service.d" in str(s_.args.get("path", ""))])
 C.true("§7.60: a darwin plan has no such drop-in", not [s_ for s_ in steps if "user@" in str(s_.args.get("path", ""))])
 _ur = [s_.args["path"] for s_ in I.uninstall_plan(lin, lcfg) if s_.kind == "remove_path"]
-C.true("§7.60: uninstall removes the drop-in and its directory, after the guard's removal",
-       _dp in _ur and os.path.dirname(_dp) in _ur)
+_ue = [s_.args["path"] for s_ in I.uninstall_plan(lin, lcfg) if s_.kind == "remove_empty_dir"]
+C.true("§7.60: uninstall removes our drop-in file, and its directory only if empty (never rmtree: an administrator's "
+       "drop-ins stay)", _dp in _ur and os.path.dirname(_dp) not in _ur and _ue == [os.path.dirname(_dp)])
+import tempfile as _tf  # noqa: E402
+_rd = _tf.mkdtemp(prefix="wf-rmempty-")
+_ex = I.StagingExecutor(_rd)
+os.makedirs(_rd + "/d1")
+os.makedirs(_rd + "/d2")
+open(_rd + "/d2/admin.conf", "w").close()
+C.check("remove_empty_dir: an empty directory removed, one with an admin's file kept, an absent one absent",
+        (_ex._do_remove_empty_dir(_rd + "/d1"), _ex._do_remove_empty_dir(_rd + "/d2"), _ex._do_remove_empty_dir(_rd + "/d3"),
+         os.path.exists(_rd + "/d2/admin.conf")), ("removed", "kept", "absent", True))
+shutil.rmtree(_rd)
+C.true("§7.60: uninstall never removes the failed-closed marker directory",
+       not [s_ for s_ in I.uninstall_plan(lin, lcfg, purge_state=True) if "wellforge-egress-guard" in str(s_.args.get("path", ""))
+            and "/var/lib" in str(s_.args.get("path", ""))])
 C.raises("activation without a canary Id is refused", "config_invalid",
          lambda: I.activation_steps(lin, lcfg, {"python_version": "3.13.18+20261208"}, ids=IDS, canary_image="", authorized_by="t"))
 

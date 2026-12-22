@@ -117,15 +117,41 @@ guard_failclosed_hold() {
     [ -f "$GUARD_MARKER" ] && [ ! -e "$guard_status_file" ] \
       && units_inactive wellforge-egress-guard.service wellforge-egress-guard-check.timer "user@$WF_UID.service" wellforge-node.service \
       && ! pgrep -u "$WF_UID" -x slirp4netns > /dev/null && ! pgrep -u "$WF_UID" -x rootlesskit > /dev/null \
+      && ! pgrep -u "$WF_UID" -x containerd-shim-runc-v2 > /dev/null \
       || die "$step" "the fail-closed state did not hold after $(( (i + 1) * 5 )) s: marker $( [ -f "$GUARD_MARKER" ] && echo present || echo absent ), status $( [ -e "$guard_status_file" ] && echo present || echo absent ), $st, slirp4netns $(pgrep -u "$WF_UID" -x slirp4netns | wc -l), rootlesskit $(pgrep -u "$WF_UID" -x rootlesskit | wc -l)"
   done
-  ev "$step" PASS "held 20 s (four check intervals): the marker stays, no status, guard, timer, user@$WF_UID and the node stopped ($st), no slirp4netns or rootlesskit"
+  # the timer is stopped too, so no check runs in these 20 s: this proves the stop held (was not replaced); the marker
+  # itself is proven by the refused starts below
+  ev "$step" PASS "held 20 s: the marker stays, no status, guard, timer, user@$WF_UID and the node stopped ($st), no slirp4netns, rootlesskit or container shim of the service identity"
   if systemctl start wellforge-egress-guard.service > /dev/null 2>&1; then die "$step" "a plain guard start re-armed a failed-closed guard"; fi
   journalctl -u wellforge-egress-guard.service -n 20 --no-pager -o cat 2>/dev/null | grep -q 'failed_closed' \
     || die "$step" "the refused guard start does not name failed_closed in its journal"
   [ ! -e "$guard_status_file" ] && units_inactive "user@$WF_UID.service" wellforge-node.service \
     || die "$step" "after the refused guard start: status $( [ -e "$guard_status_file" ] && echo present || echo absent ), $(systemctl is-active "user@$WF_UID.service" wellforge-node.service | tr '\n' ' ')"
   ev "$step" PASS "negative control: a plain systemctl start of the guard is refused by apply (failed_closed in its journal); no status, user@$WF_UID and the node stay stopped"
+  local u
+  for u in wellforge-node.service "user@$WF_UID.service"; do
+    if systemctl start "$u" > /dev/null 2>&1; then die "$step" "systemctl start $u succeeded on a failed-closed guard"; fi
+  done
+  [ ! -e "$guard_status_file" ] && units_inactive wellforge-egress-guard.service "user@$WF_UID.service" wellforge-node.service \
+    && ! pgrep -u "$WF_UID" -x slirp4netns > /dev/null \
+    || die "$step" "after the refused node/user-manager starts: $(systemctl is-active wellforge-egress-guard.service "user@$WF_UID.service" wellforge-node.service | tr '\n' ' ')"
+  ev "$step" PASS "negative control: systemctl start of the node and of user@$WF_UID are refused too (each requires the guard, whose apply refuses); nothing of the service identity runs"
+}
+# §7.60: a recover that must refuse: one stray process of the service identity (started here, stopped by its own PID)
+guard_recover_refused() {
+  local step="$1" sp
+  # A20-exempt: the recover negative control, only after guard_failclosed_hold proved the node and user manager stopped
+  setpriv --reuid="$WF_UID" --regid="$WF_UID" --clear-groups /bin/sleep 120 < /dev/null > /dev/null 2>&1 & sp=$!
+  sleep 1
+  if fn egress-guard recover > "$G1/work/guard-recover-refused.json" 2> "$G1/work/guard-recover-refused.err"; then
+    kill "$sp" 2> /dev/null || true; die "$step" "recover succeeded beside a stray process of the service identity"; fi
+  kill "$sp" 2> /dev/null || true; wait "$sp" 2> /dev/null || true
+  [ -f "$GUARD_MARKER" ] && units_inactive wellforge-egress-guard.service wellforge-node.service \
+    || die "$step" "after the refused recover the marker or the stopped state is gone"
+  grep -q 'process(es) of the service identity still run' "$G1/work/guard-recover-refused.err" \
+    || die "$step" "the refused recover does not name the stray process: $(tail -c 300 "$G1/work/guard-recover-refused.err" | tr '\n' ' ')"
+  ev "$step" PASS "negative control: recover refused beside one stray process of the service identity (marker kept, guard and node stopped)"
 }
 # §7.60: the only way back is the explicit, root recovery, which re-verifies enforcement before clearing the marker
 guard_restore() {
@@ -134,6 +160,7 @@ guard_restore() {
   [ ! -e "$GUARD_MARKER" ] || die "$1" "recover succeeded but the marker is still there"
   wait_for 240 svc_serving || die "$1" "the service did not reach ready after recover: $(status_json | head -c 400)"
   units_active "${GUARD_UNITS[@]}" "user@$WF_UID.service" wellforge-node.service || die "$1" "after recover a unit is not active"
+  fn egress-guard recover > "$G1/work/guard-recover-$1-again.json" 2>&1 || die "$1" "a second recover on a running guard failed"
   ev "$1" PASS "recovered: forge-node egress-guard recover verified enforcement, cleared the marker, the guard, timer, user@$WF_UID and the node ready ($(grep -o 'enforcement verified[^"]*' "$G1/work/guard-recover-$1.err" | head -1 | cut -c1-120))"
 }
 
@@ -214,16 +241,35 @@ phase_guard() {
   # 4. enforcement loss: the table deleted by root. Within two check intervals plus slack the status is gone and the guard,
   # the user manager (dockerd, slirp4netns, every container) and the node are stopped; nothing of the service identity's
   # network stack runs. The journal names the refusal.
-  local since; since="$(date +%s)"
+  local since rp i2; since="$(date +%s)"
   nft delete table $EGT || die guard "loss: nft delete table"
+  # §7.60 race control (the §7.59 failure): for 8 s, start the check unit every 0.2 s, as extra timer ticks would. Before
+  # §7.60 such a start replaced the pending guard stop; with irreversible jobs it fails instead.
+  ( for ((i2 = 0; i2 < 40; i2++)); do systemctl start --no-block wellforge-egress-guard-check.service > /dev/null 2>&1 || true; sleep 0.2; done ) & rp=$!
   gone=no; for ((n = 0; n < 30; n++)); do
     if [ ! -e "$guard_status_file" ] && units_inactive wellforge-egress-guard.service "user@$WF_UID.service" wellforge-node.service \
        && ! pgrep -u "$WF_UID" -x slirp4netns > /dev/null; then gone=yes; break; fi; sleep 1; done
   [ "$gone" = yes ] || die guard "loss: not fail-closed within 30 s: status $( [ -e "$guard_status_file" ] && echo present || echo absent ), $(systemctl is-active wellforge-egress-guard.service "user@$WF_UID.service" wellforge-node.service | tr '\n' ' '), slirp4netns $(pgrep -u "$WF_UID" -x slirp4netns | wc -l)"
-  ev guard PASS "loss: the table deleted; within ${n} s the status is gone and the guard, user@$WF_UID and the node are stopped, no slirp4netns runs"
+  wait "$rp" 2> /dev/null || true
+  ev guard PASS "loss: the table deleted (and the check started every 0.2 s for 8 s); within ${n} s the status is gone and the guard, user@$WF_UID and the node are stopped, no slirp4netns runs"
   journalctl -u wellforge-egress-guard-check.service --since "@$since" --no-pager -o cat 2>/dev/null | grep -q 'egress_guard.*refused' \
     || die guard "loss: the check's refusal is not in its journal"
   ev guard PASS "loss: the check journal names it: $(journalctl -u wellforge-egress-guard-check.service --since "@$since" --no-pager -o cat | grep 'refused' | head -2 | tr '\n' ' ' | cut -c1-300)"
+  guard_failclosed_hold guard
+  guard_recover_refused guard
+  guard_restore guard
+  # 4b. §7.60 interrupted check: the marker written and the check killed before any stop (simulated by writing the marker
+  # through the installed module on a healthy node). The next tick must fail closed from the marker alone.
+  since="$(date +%s)"
+  (cd / && "$PY" -I -S -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from forgenode import egressguard as E; E.RealHost.write_marker({"schema": 1, "uid": int(sys.argv[2]), "reason": "interrupted", "failed_at": 0})' "$(dirname "$FNS")" "$WF_UID") \
+    || die guard "interrupted: the marker could not be written through the installed module"
+  gone=no; for ((n = 0; n < 30; n++)); do
+    if [ ! -e "$guard_status_file" ] && units_inactive wellforge-egress-guard.service "user@$WF_UID.service" wellforge-node.service; then
+      gone=yes; break; fi; sleep 1; done
+  [ "$gone" = yes ] || die guard "interrupted: the marker alone did not fail closed within 30 s: $(systemctl is-active wellforge-egress-guard.service "user@$WF_UID.service" wellforge-node.service | tr '\n' ' ')"
+  journalctl -u wellforge-egress-guard-check.service --since "@$since" --no-pager -o cat 2>/dev/null | grep -q 'failed_closed: marker' \
+    || die guard "interrupted: the check journal does not name the marker"
+  ev guard PASS "interrupted: a marker with no stop issued (a check killed after writing it); within ${n} s the next check re-issued the stops from the marker alone"
   guard_failclosed_hold guard
   guard_restore guard
   # 5. tamper: an accept rule inserted ahead of the drops is a structure mismatch, fail-closed the same way
@@ -256,6 +302,7 @@ phase_guard() {
   ev guard PASS "active-run loss: within ${n} s the guard, user@$WF_UID and the node stopped, no container shim or slirp4netns of the service identity runs (the held worker is gone)"
   guard_failclosed_hold guard
   guard_restore guard
+  ev guard OBSERVED "active-run loss: after recover, before cancel: run $RA state $(run_state "$RA" || echo unknown), worker containers $(wfdocker ps -q --filter label=wf.kind=wrk --filter "label=wf.run=$RA" < /dev/null 2>/dev/null | grep -c . || true)"
   client cancel "$RA" > "$G1/work/cancel-guard-active.json" 2>&1 || true
   wait_closed guard "$RA" 900
   set_adapters 0 yes allowed; restart_ready guard

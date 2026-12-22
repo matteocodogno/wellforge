@@ -46,6 +46,9 @@ EXEMPT = {
     'AS_S="$(cd / && sudo -u wellforge': "tamper probe as the service identity",
     'err="$(sudo -u wellforge /bin/cat "/proc/$cpid/environ"': "K7 EACCES negative control",
     "netsvc() {": "netsvc: claim2 while paused",
+    # §7.60: one stray process of the service identity, only inside guard_recover_refused, after guard_failclosed_hold has
+    # proven the node and the user manager stopped (A20 guards a RUNNING node; nothing dispatches here)
+    "/bin/sleep 120 < /dev/null": "recover negative control: a stray identity process, node stopped",
 }
 ROOT_CLIENT = 'env -i HOME="$DHOME" DOCKER_CONFIG="$DHOME" PATH=/usr/bin:/bin'
 

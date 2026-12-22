@@ -572,7 +572,9 @@ def uninstall_plan(layout, cfg, *, purge_state=False):
                   Step("remove_egress_guard", uid=svc["uid"])]
         from . import egressguard as EG
         dropin = layout.p(EG.user_stop_dropin(svc["uid"]))
-        steps += [Step("remove_path", path=dropin), Step("remove_path", path=os.path.dirname(dropin))]
+        # only our file, then the directory only if nothing else is in it (an administrator's own drop-ins stay); the
+        # failed-closed marker (/var/lib/wellforge-egress-guard) is never removed: a reinstall stays failed closed (§7.60)
+        steps += [Step("remove_path", path=dropin), Step("remove_empty_dir", path=os.path.dirname(dropin))]
     for key in sorted(d):
         steps.append(Step("remove_path", path=d[key]))
     if plat == "linux":
@@ -825,6 +827,16 @@ class _Executor:
             os.fsync(out)
         finally:
             os.close(out)
+
+    def _do_remove_empty_dir(self, path):
+        self._guard(path)
+        if not os.path.lexists(path):
+            return "absent"
+        st = os.lstat(path)
+        if not stat.S_ISDIR(st.st_mode) or os.listdir(path):
+            return "kept"
+        os.rmdir(path)
+        return "removed"
 
     def _do_remove_path(self, path):
         self._guard(path)

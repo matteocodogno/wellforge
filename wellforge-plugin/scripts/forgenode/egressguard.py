@@ -813,11 +813,32 @@ class RealHost:
     marker_present = staticmethod(lambda: marker_present())
 
     @staticmethod
+    def identity_processes(uid):
+        """How many live processes carry the service uid or one of its subordinate uids (real, effective, saved or fs)."""
+        lo, hi = ID.subid_range(uid)
+        n = 0
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit():
+                continue
+            try:
+                with open("/proc/%s/status" % pid, encoding="utf-8") as f:
+                    line = next((ln for ln in f if ln.startswith("Uid:")), "")
+            except OSError:
+                continue
+            ids = [int(x) for x in line.split()[1:] if x.isdigit()]
+            if any(i == uid or lo <= i <= hi for i in ids):
+                n += 1
+        return n
+
+    @staticmethod
     def _marker_dir():
-        os.makedirs(MARKER_DIR, mode=0o755, exist_ok=True)
+        if not os.path.lexists(MARKER_DIR):
+            os.makedirs(MARKER_DIR, mode=0o755, exist_ok=True)
+            os.chmod(MARKER_DIR, 0o755)          # the umask may have narrowed it: the node must be able to look (review L6)
         st = os.lstat(MARKER_DIR)
-        if not os.path.isdir(MARKER_DIR) or os.path.islink(MARKER_DIR) or st.st_uid != 0 or st.st_mode & 0o022:
-            raise NodeError("install_unsafe", "the guard marker directory is not a root-owned directory",
+        if (not os.path.isdir(MARKER_DIR) or os.path.islink(MARKER_DIR) or st.st_uid != 0 or st.st_mode & 0o022
+                or st.st_mode & 0o005 != 0o005):
+            raise NodeError("install_unsafe", "the guard marker directory is not a root-owned 0755 directory",
                             "inspect %s" % MARKER_DIR)
         return MARKER_DIR
 
@@ -1176,18 +1197,35 @@ QUIET = ("inactive", "failed")
 
 
 def recover(host, uid, log):
-    """`forge-node egress-guard recover` (root): the only way out of a durable fail-closed (§7.60). With the node and the
-    user manager down, the ruleset is re-loaded and fully verified (structure, canary, uid probe, resolver, wiring,
-    strictly); only then is the marker cleared and the guard restarted (its apply verifies again and writes the status),
-    then the timer and the node are started. Any failure leaves the marker in place."""
+    """`forge-node egress-guard recover` (root): the only way out of a durable fail-closed (§7.60). It refuses while the
+    check, its timer, the node or the user manager is live, or while any process of the service identity (its uid or a
+    subordinate uid) remains. Then the ruleset is re-loaded and fully verified (structure, canary, uid probe, resolver,
+    wiring, strictly); only then is the marker cleared and the guard restarted (its apply verifies again and writes the
+    status), then the timer and the node are started. Any failure before the clear leaves the marker; a failed restart
+    writes it again, so a second `recover` does the whole verification again. Without a marker it succeeds only on a
+    running guard and node (nothing to recover)."""
     log = _safe_log(log)
+    um = "user@%d.service" % uid
     if not _marked(host):
-        log("egress_guard", "ok", "recover: no failed-closed marker; nothing to recover")
-        return True
-    states = {u: host.unit_state(u) for u in (NODE_UNIT, "user@%d.service" % uid)}
+        live = {u: host.unit_state(u) for u in (GUARD_UNIT, CHECK_TIMER, NODE_UNIT)}
+        if all(v == "active" for v in live.values()):
+            log("egress_guard", "ok", "recover: no failed-closed marker and the guard, timer and node are running")
+            return True
+        log("egress_guard", "refused", "recover: no failed-closed marker, but not running (%s): start the guard with "
+            "systemctl start %s" % (", ".join("%s %s" % (u, v or "unknown") for u, v in sorted(live.items())), GUARD_UNIT))
+        return False
+    states = {u: host.unit_state(u) for u in (NODE_UNIT, um, CHECK_UNIT, CHECK_TIMER)}
     if not all(v in QUIET for v in states.values()):
-        log("egress_guard", "refused", "recover: the node and the user manager must be stopped first (%s)"
-            % ", ".join("%s %s" % (u, v or "unknown") for u, v in sorted(states.items())))
+        log("egress_guard", "refused", "recover: the node, the user manager, the check and its timer must be stopped "
+            "first (%s)" % ", ".join("%s %s" % (u, v or "unknown") for u, v in sorted(states.items())))
+        return False
+    try:
+        n = host.identity_processes(uid)
+    except Exception:                            # noqa: BLE001 - unknown is not quiet
+        n = None
+    if n != 0:
+        log("egress_guard", "refused", "recover: %s process(es) of the service identity still run"
+            % ("an unknown number of" if n is None else n))
         return False
     try:
         rc = host.run([NFT, "-f", "-"], ruleset(uid).encode("utf-8"))[0]
@@ -1212,7 +1250,11 @@ def recover(host, uid, log):
     log("egress_guard", "ok", "recover: enforcement verified (policy %s); marker cleared" % policy_digest(uid)[:16])
     rc = host.run([SYSTEMCTL, "restart", GUARD_UNIT])[0]
     if rc != 0:
-        log("egress_guard", "refused", "recover: the guard did not start (rc %d)" % rc)
+        log("egress_guard", "refused", "recover: the guard did not start (rc %d); the marker is written again" % rc)
+        try:
+            host.write_marker({"schema": MARKER_SCHEMA, "uid": uid, "reason": "recover_failed", "failed_at": host.wall()})
+        except Exception as e:                   # noqa: BLE001 - the guard is not active: nothing that requires it runs
+            log("egress_guard", "refused", "recover: the marker could not be written again (%s)" % type(e).__name__)
         return False
     rc = host.run([SYSTEMCTL, "start", CHECK_TIMER, NODE_UNIT])[0]
     if rc != 0:
