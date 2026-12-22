@@ -3329,3 +3329,47 @@ Diagnostic guest (diagnostic window, 8 h, watchdog; one operator GHCR step), ins
   the re-loaded table and rewrote the status. Observed within 30 s: status present, guard active, user manager failed
   (the 5 s SIGKILL), node inactive. Enforcement was in force and nothing of the service identity ran, but the fail-closed
   state was not durable as specified. Not fixed: outside this round's authorization.
+
+### 7.60 Product round (durable fail-closed): local evidence on the installed node, and a new epoch defect
+
+Operator authorization 2026-12-22: one bounded product round to make the guard's fail-closed durable, with the longer
+stop timeout scoped to the service identity's user manager only.
+
+- **Root cause of the §7.59 defect** (guard journal, 13:41 UTC): the check queued the guard's stop and was then
+  SIGTERMed by that stop's propagation (`Requisite=`). The timer's next check start (job mode `replace`, `Requisite=` the
+  guard) replaced the still-pending guard stop job, so the guard stayed active and the next check approved the reloaded
+  table.
+- **Design** (commits 7ed6f2d, 619c407, 51f9918, d848963): before stopping anything the guard writes a root-owned
+  marker (`/var/lib/wellforge-egress-guard/failed-closed.json`, fsynced with its directory), then issues one
+  `systemctl stop --no-block --job-mode=replace-irreversibly` of the check timer, the node, `user@<uid>` and the guard.
+  While the marker exists, `apply` (guard start, reboot) and `check` refuse without verifying, `read_status` answers
+  `failed_closed` and doctor names the remedy. Only `forge-node egress-guard recover` (root) clears it: it refuses while
+  the node, the user manager, the check or its timer is live or any process of the service identity runs, reloads the
+  ruleset and verifies in full before clearing, and rewrites the marker if the guard restart then fails. The stop
+  timeout is a drop-in for `user@<uid>.service` only, named `zz-wellforge-stop-timeout.conf`: Ubuntu's
+  `user@.service.d/timeout.conf` (5 s) sorts after any earlier name and won (seen live with the first name, `50-…`).
+- **Incident, kept:** the first redeploy failed closed by itself at 14:43 UTC: the helper `_marked(host)` shadowed the
+  socket helper `_marked(family, proto)`, so verification raised `TypeError`. The marker held the node stopped across the
+  next redeploy (real durability evidence, from a bug). Fixed by the rename (`_has_marker`), with a real-probe chain test
+  and a duplicate-definition check; both fail on the shadowing code.
+- **Redeploy over a failed-closed node** (driver, 2aba31d): install refused to arm the guard over the marker (PASS). The
+  install's `enable --now` left the check timer active, so `recover` refused (seen live); the driver stops the timer
+  first, as NODE-DEPLOYMENT.md says (OBSERVED line), then the new release's `recover` verified and cleared the marker.
+- **Local acceptance on release 2.83.0-fc78257a5838** (bundle from 2aba31d; driver c014fb9 after a set -e fix in the
+  hold, which a new audit with a negative control now covers): restart 13, cancel 9, enforcement 9, resolver 9, guard 35,
+  tamper 8, wiring 22, k7 14 PASS, no FAIL. The guard phase covers startup (30 s stop timeout from the drop-in, none in
+  the template), node and guard restarts, loss under a 0.2 s check-start race, the 20 s hold, refused guard, node and
+  user-manager starts, a refused recover beside one stray service-identity process, recover (twice, idempotent), an
+  interrupted check (marker only), tamper, loss during an active run (held worker gone, no shim; the run closed, nothing
+  left), and a stale status refusing dispatch.
+- **Four-minute Docker gap:** not reproduced. With the 30 s timeout, `user@300` stopped in about 11 s per guard restart
+  (the epoch canary's 10 s container stop dominates). This is no proof the gap is resolved.
+- **New product defect, found by repeated restarts (not fixed, outside this round):** the third of three consecutive
+  guard restarts left the node down: `refused code=runtime_unavailable reason=epoch_ownership_mismatch`, then
+  `epoch_unavailable`, and the unit exited. Cause (forgeworker/runtime.py, since WF-008A 5100294): the next canary's
+  sequence is `len(rec["epochs"]) + 1`, but `epochs` is capped at `EPOCH_HISTORY = 16`. Once 16 epochs are recorded the
+  sequence repeats (the record shows epochs 2..17 and a pending `wf-canary-wellforge-node-17`), the name collides with
+  the existing canary of that name, and adoption correctly refuses its foreign nonce. Latent before §7.59, because
+  rotations were rare; the epoch fix rotates on every same-identity daemon restart, so a node reaches the cap quickly and
+  then never starts again. Fail-safe (nothing dispatches), but a node that cannot recover. Not reached in this round:
+  the host-side reboot while failed closed.
