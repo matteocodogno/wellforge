@@ -519,6 +519,13 @@ EOF
     if [ "${REDEPLOY_FAILCLOSED:-}" = yes ] && [ -f /var/lib/wellforge-egress-guard/failed-closed.json ] \
        && ! systemctl is-active --quiet wellforge-egress-guard.service; then
       ev "$1" PASS "failed-closed node: forge-node install refused to arm the guard over the marker (the guard unit did not start: $(journalctl -u wellforge-egress-guard.service -n 5 --no-pager -o cat | grep -o 'failed_closed[^"]*' | head -1 | cut -c1-120))"
+      # The install's `enable --now` of the check timer starts it even though the guard refused (the check itself stays
+      # failed: Requisite= the guard). recover refuses while the timer is live (seen live, §7.60), so the operator stops it
+      # first, exactly as the documented procedure says. Recorded, never hidden.
+      if systemctl is-active --quiet wellforge-egress-guard-check.timer; then
+        ev "$1" OBSERVED "failed-closed node: the install left the check timer active over the marker (the check unit is $(systemctl is-active wellforge-egress-guard-check.service)); stopping the timer before recover, as NODE-DEPLOYMENT.md says"
+        systemctl stop wellforge-egress-guard-check.timer || die "$1" "could not stop the check timer"
+      fi
       "$PY" -I -S -B "/opt/wellforge/releases/$RID/wellforge/forge-node.py" egress-guard recover > "$G1/work/recover-redeploy.json" 2> "$G1/work/recover-redeploy.err" \
         || die "$1" "recover with the new release refused: $(tail -c 600 "$G1/work/recover-redeploy.err" | tr '\n' ' ')"
       [ ! -e /var/lib/wellforge-egress-guard/failed-closed.json ] || die "$1" "recover succeeded but the marker is still there"
