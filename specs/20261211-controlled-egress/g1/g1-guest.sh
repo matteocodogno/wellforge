@@ -1604,14 +1604,19 @@ redeploy)
   if ! client list > "$G1/work/list-redeploy.json" 2>&1; then
     # §7.60: a node that failed closed has no gateway. Only then is quiescence read from the run store itself (root,
     # read-only); any open run still refuses the redeploy.
-    [ -f /var/lib/wellforge-egress-guard/failed-closed.json ] && ! systemctl is-active --quiet wellforge-node.service \
+    # §7.61: likewise a node whose service stopped itself on a refusal (the unit inactive, no gateway, no marker).
+    ! systemctl is-active --quiet wellforge-node.service \
       || die redeploy "list: $(head -c 300 "$G1/work/list-redeploy.json")"
-    REDEPLOY_FAILCLOSED=yes
+    if [ -f /var/lib/wellforge-egress-guard/failed-closed.json ]; then
+      REDEPLOY_FAILCLOSED=yes
+    else
+      ev redeploy OBSERVED "the node service is stopped without a fail-closed marker (last status: $(/usr/bin/python3 -I -c 'import json; d=json.load(open("/run/wellforge/status.json")); print(d.get("phase"), d.get("code"), d.get("reason"))' 2>&1 | head -c 120))"
+    fi
     /usr/bin/python3 -I -c 'import json, sqlite3, sys
 c = sqlite3.connect("file:/var/lib/wellforge/state/repo.git/wellforge/run-state/runstate.sqlite3?mode=ro", uri=True)
 print(json.dumps({"runs": [{"run_id": r, "state": s} for r, s in c.execute("select run_id, state from runs")]}))' \
       > "$G1/work/list-redeploy.json" || die redeploy "the run store could not be read (read-only)"
-    ev redeploy OBSERVED "the node is failed closed (marker present, the node stopped): quiescence read from the run store, read-only"
+    ev redeploy OBSERVED "the node is stopped (fail-closed marker: $REDEPLOY_FAILCLOSED): quiescence read from the run store, read-only"
   fi
   OPEN="$(/usr/bin/python3 -I - "$G1/work/list-redeploy.json" <<'EOF'
 import json, sys
