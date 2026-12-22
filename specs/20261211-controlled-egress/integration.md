@@ -3373,3 +3373,39 @@ stop timeout scoped to the service identity's user manager only.
   rotations were rare; the epoch fix rotates on every same-identity daemon restart, so a node reaches the cap quickly and
   then never starts again. Fail-safe (nothing dispatches), but a node that cannot recover. Not reached in this round:
   the host-side reboot while failed closed.
+
+### 7.61 Product round (durable epoch allocation): local evidence on the installed node
+
+Operator authorization 2026-12-22: one bounded product round for durable epoch allocation (the §7.60 defect).
+
+- **Fix** (88c7e2a, 1283da7; tests bfd114e): the next canary's sequence is `max(canary_seq, canary, pending, history) +
+  1`, and `canary_seq` is written with the pending allocation before the create, under `rt.lock`. A record without the
+  counter (every record before this fix) starts above every sequence it names. A pending allocation whose create meets
+  a 409 from a canary this record holds (by recorded id) under that same name is discarded (`canary.pending_discarded`)
+  and replaced once, under a new hold; nothing is adopted, stopped or removed. A second such collision, or any name held
+  by an object the record does not own, still refuses `ownership_mismatch`. `canary_seq` outside 0..10^9, or below a
+  recorded sequence, is a bad record. Fencing is unchanged: the epoch is the running canary's container id.
+- **Lifecycle audit:** `epochs`, `EPOCH_HISTORY` and the old length rule are used only in `_start_canary`; every fence,
+  quiesce and dispatch consumer uses the canary's id; quiesce's barrier canary goes through the same `rotate_epoch`. Old
+  canaries are still kept (one exited container per daemon restart; never pruned without an ownership proof).
+- **Tests** (forgeworker-runtime 408/0): 60 rotations crossing the cap three times with node and daemon restarts;
+  migration at the cap; the §7.60 field state; a stale pending held by a history canary; foreign and unrecorded
+  holders refused and untouched; a repeated collision refused; crash after and before the create; three concurrent
+  rotations starting exactly one canary; counter validation. Eight targeted mutants (the old rule, no counter, no
+  discard, discard on any 409, no counter check, no re-check under the hold, no reallocation bound, history holders
+  ignored) each fail at least one check. Related suites pass (forgeworker-node, -quiesce, -dockerapi, forgenode-services).
+- **Reviews:** security CONSISTENT WITH NOTES (three low, addressed: counter bound, repeated-collision test, docs say
+  the discard covers only holders still in the retained history; one low noted: `epoch.changed.from` can be stale after a
+  discard between holds, journal only). QE READY WITH NOTES (its two test gaps added, both killing their mutants).
+- **Installed node** (release 2.83.0-ab7d49820675 from 1283da7; the later commits change tests and records only):
+  - the stuck §7.60 record recovered as designed: the stale pending `-17` was discarded, naming the recorded holder; the
+    new canary is `-18`, the counter written, the node `ready`;
+  - 20 consecutive guard restarts, each ready in about 17 s; sequences 19 to 38 (past the cap again), no mismatch;
+  - fail-closed (guard table deleted; marker, all units stopped within 14 s), then a guest reboot (new boot id): the
+    guard refused at boot naming `failed_closed`, the marker kept, `user@300` and the node stopped, no process of the
+    service identity; `recover` refused while the boot-started check timer was live, then, with the timer stopped,
+    verified enforcement, cleared the marker and started guard, timer and node (ready in 4 s, canary sequence 39);
+  - a real dispatch after that recovery: restart 14 PASS (a run accepted through the installed gateway, the service
+    restarted mid-attempt, A1 records consumed by their own attempts), cancel 10 PASS;
+  - then enforcement 10, resolver 9, guard 37, tamper 9, wiring 22, k7 14 PASS, no FAIL.
+- **Four-minute Docker gap:** still not reproduced; not claimed resolved.
