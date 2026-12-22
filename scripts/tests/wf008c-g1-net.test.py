@@ -335,7 +335,17 @@ POD = {"uid": 10001, "ifaces": ["lo"], "tcp": {"10.0.2.2:22": "refused", "192.16
        "proxy": {"positive": {"status": "200", "tls": "ok:TLSv1.3"}, "wrong_host": {"status": "403"}, "ip_literal": {"status": "403"},
                  "wrong_port": {"status": "403"}, "wrong_method": {"status": "405"}, "altered_proxy": {"status": "unreachable"}}}
 RELAY = {"uid": 10002, "ifaces": ["eth0", "lo"], "tcp": {"10.0.2.2:22": "refused", "192.168.5.2:2375": "timeout", "1.1.1.1:443": "connected"},
-         "v6": [{"addr": "fe80:0000:0000:0000:0000:0000:0000:0001", "scope": "20", "dev": "eth0"}]}
+         "v6": [{"addr": "fe80:0000:0000:0000:0000:0000:0000:0001", "scope": "20", "dev": "eth0"}],
+         "udp": {"10.0.2.3:53": "answered"}, "resolve": {"example.com": ["93.184.215.14"]}}
+
+
+def _gl(c):
+    """A minimal egress-guard listing: two output rules, four service_identity rules, with these packet counts."""
+    return {"nftables": [{"rule": {"table": "wellforge_egress_guard", "chain": "output" if i < 2 else "service_identity",
+                                   "expr": [{"counter": {"packets": n, "bytes": 0}}]}} for i, n in enumerate(c)]}
+
+
+G_BEFORE, G_AFTER = _gl([10, 0, 5, 1, 100, 0]), _gl([90, 7, 9, 2, 140, 0])
 TWIN = {"uid": 10001, "ifaces": ["lo"], "tcp": {"1.1.1.1:443": "unreachable"}, "udp": {"8.8.8.8:53": "unreachable"},
         "resolve": {"example.com": "unresolved:-3"}, "env": {"names": ["HOME", "LANG", "PATH", "TMPDIR", "TZ"], "proxy_vars": []},
         "getproxies": [], "default_client": "failed:URLError", "proxy": {"positive": {"status": "200", "tls": "ok:TLSv1.3"}}}
@@ -344,7 +354,7 @@ TWIN = {"uid": 10001, "ifaces": ["lo"], "tcp": {"1.1.1.1:443": "unreachable"}, "
 def jn(pod=None, relay=None, twin=None, inspect=None, network=None, volumes=None, catalogue=None, ti=None, tx=0):
     return N.judge_net(pod or POD, relay or RELAY, TWIN if twin is None else twin, inspect or INSPECT, network or NETWORK,
                        VOLUMES if volumes is None else volumes, catalogue or CATALOGUE, "wf008c-synthetic", IDS, EID,
-                       twin_inspect() if ti is None else ti, tx)
+                       twin_inspect() if ti is None else ti, tx, G_BEFORE, G_AFTER, True)
 
 
 print("# judge-net")
@@ -931,27 +941,34 @@ print("# egress guard and resolver")
 from forgenode import egressguard as EGD  # noqa: E402
 check("pin: GUARD_TABLE is the product's table", N.GUARD_TABLE, EGD.TABLE)
 rs = EGD.ruleset(300)
-order = [rs.index(x) for x in ("meta skuid", "meta mark", "udp dport 53", "tcp dport 53", "@%s counter drop" % EGD.SET_V4,
-                                "@%s counter drop" % EGD.SET_V6)]
+svc_rs = rs[rs.index("chain service_identity {"):rs.index("chain canary {")]
+order = [rs.index("meta skuid"), rs.index("meta mark")] + [rs.index(svc_rs) + svc_rs.index(x) for x in (
+    "udp dport 53", "fib daddr type", "@%s counter drop" % EGD.SET_V4, "@%s counter drop" % EGD.SET_V6)]
 check("pin: GUARD_RULES follow the product ruleset's rule order", order == sorted(order) and len(N.GUARD_RULES) == 6, True)
 
 
-def glist(c, extra=None, table=EGD.TABLE):
+def glist(c, extra=None, table=EGD.TABLE, canary=(0, 0, 0, 0)):
     rules = []
     for i, n in enumerate(c):
         chain = EGD.CHAIN_OUT if i < 2 else EGD.CHAIN_SVC
         rules.append({"rule": {"family": "inet", "table": table, "chain": chain, "handle": i + 1,
                                "expr": [{"match": {}}, {"counter": {"packets": n, "bytes": n * 60}}, {"accept": None}]}})
+    for i, n in enumerate(canary):                   # the guard's own check: its own chain, its own counters
+        rules.append({"rule": {"family": "inet", "table": table, "chain": EGD.CHAIN_CANARY, "handle": 50 + i,
+                               "expr": [{"match": {}}, {"counter": {"packets": n, "bytes": n * 60}}, {"drop": None}]}})
     return {"nftables": [{"metainfo": {"json_schema_version": 1}}] + rules + (extra or [])}
 
 
-GB = glist([10, 0, 5, 3, 100, 0])
-GA = glist([90, 0, 9, 4, 140, 0])
+#              skuid mark udp  local v4  v6
+GB = glist([10, 0, 5, 1, 100, 0])
+GA = glist([90, 7, 9, 2, 140, 0], canary=(7, 0, 21, 0))
 check("guard_counters: the six counters in product order", N.guard_counters(GA),
-      dict(zip(N.GUARD_RULES, [90, 0, 9, 4, 140, 0])))
+      dict(zip(N.GUARD_RULES, [90, 7, 9, 2, 140, 0])))
 OTHER = [{"rule": {"table": "other", "chain": "output", "expr": [{"counter": {"packets": 7}}]}}]
-check("guard_counters: another table's rules are ignored", N.guard_counters(glist([90, 0, 9, 4, 140, 0], extra=OTHER)),
-      dict(zip(N.GUARD_RULES, [90, 0, 9, 4, 140, 0])))
+check("guard_counters: another table's rules are ignored", N.guard_counters(glist([90, 0, 9, 2, 140, 0], extra=OTHER)),
+      dict(zip(N.GUARD_RULES, [90, 0, 9, 2, 140, 0])))
+check("guard_counters: the canary chain's counters are never read (QE B1)",
+      N.guard_counters(glist([90, 0, 9, 2, 140, 0], canary=(99, 99, 99, 99))), N.guard_counters(glist([90, 0, 9, 2, 140, 0])))
 check("negative control: an extra rule in service_identity (tamper) -> not the guard's shape", N.guard_counters(glist([1, 0, 1, 1, 1, 0, 9])), None)
 check("negative control: a missing rule -> None", N.guard_counters(glist([1, 0, 1, 1, 1])), None)
 check("negative control: a rule without a counter -> None", N.guard_counters(mut(GA, ["nftables", 3, "rule", "expr"], [{"accept": None}])), None)
@@ -964,19 +981,21 @@ def jgc(before, after):
     return v
 
 
-clean("guard counters", jgc(GB, GA))
-fails_with("the guard table absent after the probe", jgc(GB, None), "six rule counters")
-fails_with("no drop counted (the relay's non-global targets not dropped by the guard)", jgc(GB, glist([90, 0, 9, 4, 100, 0])), "dropped in the kernel")
-fails_with("no service-identity socket entered the guard", jgc(GB, glist([10, 0, 9, 4, 140, 0])), "entered the guard")
-fails_with("DNS over TCP never used the exception", jgc(GB, glist([90, 0, 9, 3, 140, 0])), "over UDP")
-fails_with("DNS over UDP never used the exception", jgc(GB, glist([90, 0, 5, 4, 140, 0])), "over UDP")
-fails_with("a canary-marked packet during the probe", jgc(GB, glist([90, 1, 9, 4, 140, 0])), "canary")
+clean("guard counters, with the guard's own canary running during the probe (nonzero mark jump, QE B1)", jgc(GB, GA))
+fails_with("the guard table absent after the probe", jgc(GB, None), "rule counters")
+fails_with("no v4 drop counted (the relay's non-global targets not dropped by the guard)", jgc(GB, glist([90, 7, 9, 2, 100, 0])), "dropped in the kernel")
+fails_with("no local-address drop (slirp's TCP to the stub not dropped)", jgc(GB, glist([90, 7, 9, 1, 140, 0])), "local-address rule")
+fails_with("no service-identity socket entered the guard", jgc(GB, glist([10, 7, 9, 2, 140, 0])), "entered the guard")
+fails_with("DNS over UDP never used the exception", jgc(GB, glist([90, 7, 5, 2, 140, 0])), "UDP exception")
+fails_with("only the canary dropped (its chain counted, the service's not)",
+           jgc(GB, glist([10, 7, 5, 1, 100, 0], canary=(7, 0, 50, 0))), "dropped in the kernel")
 
 SSU = 'UNCONN 0 0 127.0.0.53%lo:53 0.0.0.0:* users:(("systemd-resolve",pid=512,fd=13))\n' \
       'UNCONN 0 0 127.0.0.54:53 0.0.0.0:* users:(("systemd-resolve",pid=512,fd=15))\n'
 SST = 'LISTEN 0 4096 127.0.0.53%lo:53 0.0.0.0:* users:(("systemd-resolve",pid=512,fd=14))\n'
 check("_ss_owners: the stub's listener parsed (127.0.0.54 is not the stub)", N._ss_owners(SSU), ["systemd-resolve"])
-VER = {"problems": [], "evidence": {"canary": {"v4": "eperm", "v6": "no_route", "mapped": "eperm", "resolver": "connected"},
+VER = {"problems": [], "evidence": {"canary": {"v4": "eperm", "v6": "no_route", "mapped": "eperm", "resolver": "answered",
+                                               "resolver_tcp": "eperm"},
                                     "resolver_upstream": ["192.168.5.3"]}, "digest": EGD.policy_digest(300), "now": 1000.0}
 RSV = "# stub\nnameserver 127.0.0.53\noptions edns0 trust-ad\nsearch example.invalid\n"
 STA = {"schema": "x", "result": "enforced", "uid": 300, "policy_digest": EGD.policy_digest(300), "verified_at": 995.0}
@@ -994,6 +1013,9 @@ fails_with("the UDP listener is another program's", jr(udp=SSU.replace("systemd-
 fails_with("no TCP listener on the stub", jr(tcp=""), "tcp listener")
 fails_with("the IPv4 canary connected (no local refusal)", jr(verify=mut(VER, ["evidence", "canary", "v4"], "connected")), "canary")
 fails_with("the stub unreachable through the exception", jr(verify=mut(VER, ["evidence", "canary", "resolver"], "eperm")), "canary")
+fails_with("TCP to the stub reachable (a TCP exception)", jr(verify=mut(VER, ["evidence", "canary", "resolver_tcp"], "connected")), "canary")
+fails_with("no upstream recorded for the stub", jr(verify=mut(VER, ["evidence", "resolver_upstream"], None)), "resolver upstream")
+fails_with("an upstream that is not an address", jr(verify=mut(VER, ["evidence", "resolver_upstream"], ["dns.example"])), "resolver upstream")
 fails_with("the status not root-owned", jr(stat="300 300 644"), "owned by root")
 fails_with("the status writable by others", jr(stat="0 0 666"), "owned by root")
 fails_with("a stale status (30 s)", jr(now=1025.1), "guard status: enforced")
@@ -1003,8 +1025,8 @@ fails_with("a status that is not enforced", jr(status=mut(STA, ["result"], "refu
 fails_with("no status at all", jr(status={}), "guard status: enforced")
 check("the judge records no search domain (only nameserver addresses)", any("example.invalid" in t for _r, t in jr()), False)
 
-# the 10.0.2.3:53 gate in judge_net: an expected target ONLY with the verified exception and the guard's counters
-RELAY_DNS = mut(mut(RELAY, ["tcp", "10.0.2.3:53"], "connected"), ["udp"], {"10.0.2.3:53": "answered"})
+# 5.2b unchanged: every relay target fails, 10.0.2.3:53 over TCP included; the guard evidence and the resolver phase are mandatory
+RELAY_DNS = mut(mut(RELAY, ["tcp", "10.0.2.3:53"], "refused"), ["udp"], {"10.0.2.3:53": "answered"})
 RELAY_DNS["resolve"] = {"example.com": ["93.184.215.14"]}
 
 
@@ -1014,16 +1036,25 @@ def jnr(relay=RELAY_DNS, ok=True, gb=GB, ga=GA):
 
 
 clean("net with the guard and a verified resolver", jnr())
-fails_with("10.0.2.3:53 connected without a verified resolver exception", jnr(ok=None), "from the relay")
-fails_with("10.0.2.3:53 connected with the resolver phase failed", jnr(ok=False), "from the relay")
+fails_with("10.0.2.3:53 over TCP connected (the original 5.2b finding), even with the resolver verified",
+           jnr(relay=mut(RELAY_DNS, ["tcp", "10.0.2.3:53"], "connected")), "from the relay")
+fails_with("the resolver phase not verified", jnr(ok=None), "phase resolver verified")
+fails_with("the resolver phase failed", jnr(ok=False), "phase resolver verified")
 fails_with("the Lima host's SSH reached from the relay (the 5.2b finding)", jnr(relay=mut(RELAY_DNS, ["tcp", "192.168.5.2:22"], "connected")), "from the relay")
 fails_with("slirp's resolver on another port reached", jnr(relay=mut(RELAY_DNS, ["tcp", "10.0.2.3:443"], "connected")), "from the relay")
 fails_with("the relay's DNS over UDP not answered", jnr(relay=mut(RELAY_DNS, ["udp", "10.0.2.3:53"], "timeout")), "DNS over UDP")
 fails_with("the profile host does not resolve from the relay", jnr(relay=mut(RELAY_DNS, ["resolve", "example.com"], "unresolved:-3")), "DNS over UDP")
-fails_with("guard counters missing", jnr(ga=None), "six rule counters")
-check("without guard inputs the net judge behaves as before (the original 5.2b verdict reproduced)",
-      verdict(N.judge_net(POD, mut(RELAY, ["tcp", "192.168.5.2:22"], "connected"), TWIN, INSPECT, NETWORK, VOLUMES, CATALOGUE,
-                          "wf008c-synthetic", IDS, EID, twin_inspect(), 0)), "FAIL")
+fails_with("guard counters missing after", jnr(ga=None), "rule counters")
+fails_with("guard counters missing entirely (QE S3: never a silent skip)", jnr(gb=None, ga=None), "rule counters")
+buf = io.StringIO()
+with contextlib.redirect_stderr(buf):
+    try:
+        N.main(["judge-net", "--pod", "x", "--relay", "x", "--inspect", "x", "--network", "x", "--volumes", "x", "--catalogue", "x",
+                "--profile", "p", "--eid", "e", "--worker", "w", "--relay-id", "r", "--fwd", "f", "--sandbox", "s"])
+        cli_refused = False
+    except SystemExit as e:
+        cli_refused = e.code == 2
+check("judge-net CLI: the guard and resolver inputs are required arguments", cli_refused, True)
 
 # net_params: the relay's resolver targets
 NP = N.net_params([22], "192.168.5.1", "", "172.18.0.1", "example.com", "relay", ["192.168.5.3", "100.64.0.9", "None", "fe80::1"])

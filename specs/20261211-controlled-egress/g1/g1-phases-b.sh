@@ -236,6 +236,11 @@ phase_net() {
   ev net OBSERVED "guest TCP listener ports [$PORTS]; guest default gateway ${GW:-none}; relay bridge address $RIP, gateway ${BGW:-none}; global IPv6 default route: $(ip -6 route show default 2>/dev/null | head -1 | grep -q . && echo present || echo none)"
   inctr 10001:10001 "$W" "$(netpy net-params --mode pod --ports "$PORTS" --gateway "$GW" --relay-ip "$RIP" --host "$SHOST")" \
     > "$G1/work/net-pod.json" || die net "the in-worker probe did not run: $(head -c 300 "$G1/work/net-pod.json")"
+  # the guard verified by the installed module immediately before the probe (security review L3), then its counters
+  guard_verify > "$G1/work/net-guard-verify.json" || die net "egressguard.verify did not run before the relay probe"
+  [ "$(jq_py problems < "$G1/work/net-guard-verify.json")" = "[]" ] \
+    || die net "the egress guard is not verified before the relay probe: $(jq_py problems < "$G1/work/net-guard-verify.json" | cut -c1-400)"
+  ev net PASS "the egress guard is verified by the installed module immediately before the relay probe"
   guard_list > "$G1/work/net-guard-before.json" || die net "the egress guard table is absent before the relay probe"
   inctr 10002:10002 "$E" "$(netpy net-params --mode relay --ports "$PORTS" --gateway "$GW" --bridge-gw "$BGW" --host "$SHOST" \
     --upstream "$(jq_py evidence.resolver_upstream < "$G1/work/resolver-verify.json" | tr -d '[],"' )")" \

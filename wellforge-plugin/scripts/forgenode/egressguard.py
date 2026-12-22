@@ -8,16 +8,20 @@ endpoints. The relay's own address policy (egress_relay.FORBIDDEN_V4/V6) refuses
 is not bound by its own policy. The guard enforces the same address policy in the kernel, outside every container:
 
   table inet wellforge_egress_guard
-    output hook: a socket owned by the service uid jumps to `service_identity`; so does a socket carrying CANARY_MARK
-                 (only CAP_NET_ADMIN can set a mark: the guard's own behavioural check, never the service identity)
-    service_identity: the one verified resolver (RESOLVER, UDP and TCP 53) is accepted; every destination in the relay's
+    output hook: a socket owned by the service uid or one of its subordinate uids jumps to `service_identity`; a socket
+                 carrying CANARY_MARK (only CAP_NET_ADMIN can set a mark: the guard's own check) jumps to `canary`
+    service_identity (and `canary`, the same rules): the one verified resolver (RESOLVER, UDP 53 only: TCP is not
+                 needed and stays dropped) is accepted; every local address of the node (fib type local, broadcast,
+                 anycast, multicast) is dropped; every destination in the relay's
                  forbidden sets (loopback, private, link-local and metadata, CGNAT, documentation, multicast, IPv4-mapped
                  IPv6, ULA, ...) is dropped. A drop in the output hook makes connect() fail with EPERM: no packet leaves.
 
 Verification (`verify`), at apply and then every CHECK_INTERVAL_S by a root timer, all of it fail-closed:
   1. structure: the table, read back with `nft -j`, is exactly the rendered one (chains, hook, policy, rule order, sets);
-  2. behaviour: marked sockets to documentation addresses (192.0.2.1, 2001:db8::1, ::ffff:192.0.2.1) fail with EPERM, and
-     a marked TCP connect to the resolver succeeds (the exception precedes the drops). No probe targets the host side;
+  2. behaviour: marked sockets (their own `canary` chain, an exact copy of `service_identity`, so the service identity's
+     counters count only its own sockets) to documentation addresses (192.0.2.1, 2001:db8::1, ::ffff:192.0.2.1) fail
+     with EPERM, a marked UDP DNS query for `localhost` to the resolver is answered, and a marked TCP connect to the
+     resolver fails with EPERM (TCP is not excepted). No probe targets the host side;
   3. the resolver: /etc/resolv.conf names exactly RESOLVER, and its UDP and TCP listeners belong to systemd-resolved;
   4. every default-route gateway of the node is inside the forbidden sets.
 A pass writes a root-owned status (STATUS_DIR, the guard unit's RuntimeDirectory) that the node service requires, fresh and
@@ -37,12 +41,14 @@ import time
 
 from forgeworker.backends import egress_relay as ER
 
+from . import identity as ID
 from .errors import NodeError
 
 TABLE = "wellforge_egress_guard"
 FAMILY = "inet"
 CHAIN_OUT = "output"
 CHAIN_SVC = "service_identity"
+CHAIN_CANARY = "canary"
 SET_V4 = "forbidden_v4"
 SET_V6 = "forbidden_v6"
 CANARY_MARK = 0x57464701                   # "WFG" 01: set only by the guard's own check (SO_MARK needs CAP_NET_ADMIN)
@@ -60,6 +66,8 @@ STATUS_SCHEMA = 1
 CHECK_INTERVAL_S = 5
 STATUS_MAX_AGE_S = 20                      # four intervals: a missed timer tick is tolerated, a stopped timer is not
 STATUS_MAX_SKEW_S = 5
+APPLY_ATTEMPTS = 12                        # with APPLY_RETRY_S: up to a minute for the resolver at boot
+APPLY_RETRY_S = 5
 MAX_STATUS = 64 * 1024
 NFT = "/usr/sbin/nft"
 SYSTEMCTL = "/usr/bin/systemctl"
@@ -82,7 +90,22 @@ def forbidden():
 def _uid(uid):
     if not isinstance(uid, int) or isinstance(uid, bool) or uid <= 0:
         raise NodeError("config_invalid", "the egress guard needs the service uid", "fix the deployment configuration")
+    ID.subid_range(uid)                          # the service uid must be one the installer assigns (it has a subid range)
     return uid
+
+
+# the guest's own addresses (any address the kernel delivers locally, not only 127/8), broadcast, anycast and multicast:
+# dropped after the resolver accept, so a global address of the node itself is never reachable either (security review M2)
+FIB_TYPES = ("anycast", "broadcast", "local", "multicast")
+
+
+def _policy_rules():
+    """The policy chain's rules, the same in `service_identity` and `canary` (the canary's own copy keeps its packets out of
+    the service identity's counters, QE B1): the resolver over UDP only, then the drops."""
+    return ("\t\tip daddr %(r)s udp dport %(rp)d counter accept\n"
+            "\t\tfib daddr type { %(fib)s } counter drop\n"
+            "\t\tip daddr @%(s4)s counter drop\n"
+            "\t\tip6 daddr @%(s6)s counter drop\n")
 
 
 def ruleset(uid):
@@ -94,15 +117,13 @@ def ruleset(uid):
             "\tset %(s4)s {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = { %(e4)s }\n\t}\n"
             "\tset %(s6)s {\n\t\ttype ipv6_addr\n\t\tflags interval\n\t\telements = { %(e6)s }\n\t}\n"
             "\tchain %(co)s {\n\t\ttype filter hook output priority filter; policy accept;\n"
-            "\t\tmeta skuid %(uid)d counter jump %(cs)s\n"
-            "\t\tmeta mark 0x%(mark)08x counter jump %(cs)s\n\t}\n"
-            "\tchain %(cs)s {\n"
-            "\t\tip daddr %(r)s udp dport %(rp)d counter accept\n"
-            "\t\tip daddr %(r)s tcp dport %(rp)d counter accept\n"
-            "\t\tip daddr @%(s4)s counter drop\n"
-            "\t\tip6 daddr @%(s6)s counter drop\n\t}\n}\n") % {
+            "\t\tmeta skuid { %(uid)d, %(slo)d-%(shi)d } counter jump %(cs)s\n"
+            "\t\tmeta mark 0x%(mark)08x counter jump %(cc)s\n\t}\n"
+            "\tchain %(cs)s {\n" + _policy_rules() + "\t}\n"
+            "\tchain %(cc)s {\n" + _policy_rules() + "\t}\n}\n") % {
         "f": FAMILY, "t": TABLE, "s4": SET_V4, "s6": SET_V6, "e4": ", ".join(map(str, v4)), "e6": ", ".join(map(str, v6)),
-        "co": CHAIN_OUT, "cs": CHAIN_SVC, "uid": _uid(uid), "mark": CANARY_MARK, "r": RESOLVER, "rp": RESOLVER_PORT}
+        "co": CHAIN_OUT, "cs": CHAIN_SVC, "cc": CHAIN_CANARY, "uid": _uid(uid), "mark": CANARY_MARK, "r": RESOLVER,
+        "rp": RESOLVER_PORT, "slo": ID.subid_range(uid)[0], "shi": ID.subid_range(uid)[1], "fib": ", ".join(FIB_TYPES)}
 
 
 def policy_digest(uid):
@@ -112,17 +133,32 @@ def policy_digest(uid):
 # ── 1. structure ─────────────────────────────────────────────────────────────────────────────────────────────────
 def expected_rules(uid):
     """{chain: [rule tokens]}: what `nft -j list table` must show, in order."""
-    return {CHAIN_OUT: [(("meta", "skuid", "==", uid), ("counter",), ("jump", CHAIN_SVC)),
-                        (("meta", "mark", "==", CANARY_MARK), ("counter",), ("jump", CHAIN_SVC))],
-            CHAIN_SVC: [(("payload", "ip", "daddr", "==", RESOLVER), ("payload", "udp", "dport", "==", RESOLVER_PORT),
-                         ("counter",), ("accept",)),
-                        (("payload", "ip", "daddr", "==", RESOLVER), ("payload", "tcp", "dport", "==", RESOLVER_PORT),
-                         ("counter",), ("accept",)),
-                        (("payload", "ip", "daddr", "==", "@" + SET_V4), ("counter",), ("drop",)),
-                        (("payload", "ip6", "daddr", "==", "@" + SET_V6), ("counter",), ("drop",))]}
+    lo, hi = ID.subid_range(uid)
+    policy = [(("payload", "ip", "daddr", "==", RESOLVER), ("payload", "udp", "dport", "==", RESOLVER_PORT),
+               ("counter",), ("accept",)),
+              (("fib", "type", ("daddr",), "==", ("set", tuple(sorted(((x,) for x in FIB_TYPES), key=repr)))),
+               ("counter",), ("drop",)),
+              (("payload", "ip", "daddr", "==", "@" + SET_V4), ("counter",), ("drop",)),
+              (("payload", "ip6", "daddr", "==", "@" + SET_V6), ("counter",), ("drop",))]
+    return {CHAIN_OUT: [(("meta", "skuid", "==", ("set", tuple(sorted(((uid,), ("range", lo, hi)), key=repr)))), ("counter",),
+                         ("jump", CHAIN_SVC)),
+                        (("meta", "mark", "==", CANARY_MARK), ("counter",), ("jump", CHAIN_CANARY))],
+            CHAIN_SVC: list(policy), CHAIN_CANARY: list(policy)}
+
+
+def _set_elem(v):
+    """One element of an anonymous set, comparable: (value,) or ("range", a, b)."""
+    if isinstance(v, dict) and set(v) == {"range"} and isinstance(v["range"], list) and len(v["range"]) == 2:
+        return ("range",) + tuple(_right(x) for x in v["range"])
+    return (_right(v),)
 
 
 def _right(v):
+    if isinstance(v, dict) and set(v) == {"set"} and isinstance(v["set"], list):
+        try:
+            return ("set", tuple(sorted((_set_elem(x) for x in v["set"]), key=repr)))
+        except TypeError:
+            return ("unknown", json.dumps(v, sort_keys=True)[:200])
     if isinstance(v, str) and v.isdigit():
         return int(v)
     if isinstance(v, str) and v.startswith("0x"):
@@ -139,8 +175,12 @@ def _token(expr):
     (k, v), = expr.items()
     if k == "match" and isinstance(v, dict):
         left, op, right = v.get("left"), v.get("op"), _right(v.get("right"))
+        op = "==" if op == "in" else op          # a set lookup may be listed as `in`
         if isinstance(left, dict) and isinstance(left.get("meta"), dict):
             return ("meta", left["meta"].get("key"), op, right)
+        if isinstance(left, dict) and isinstance(left.get("fib"), dict):
+            f = left["fib"]
+            return ("fib", f.get("result"), tuple(f.get("flags") or ()), op, right)
         if isinstance(left, dict) and isinstance(left.get("payload"), dict):
             p = left["payload"]
             return ("payload", p.get("protocol"), p.get("field"), op, right)
@@ -195,21 +235,22 @@ def judge_structure(listing, uid):
             rules.setdefault(v.get("chain"), []).append(tuple(_token(x) for x in v.get("expr") or []))
         else:
             problems.append("unexpected %s in the guard table" % kind)
-    if set(chains) != {CHAIN_OUT, CHAIN_SVC}:
+    if set(chains) != {CHAIN_OUT, CHAIN_SVC, CHAIN_CANARY}:
         problems.append("chains are %s" % sorted(map(str, chains)))
     out = chains.get(CHAIN_OUT) or {}
     if (out.get("type"), out.get("hook"), out.get("policy")) != ("filter", "output", "accept"):
         problems.append("the output chain is not a filter chain on the output hook with policy accept")
     if out.get("prio") not in (0, "filter"):
         problems.append("the output chain priority is %r" % (out.get("prio"),))
-    svc = chains.get(CHAIN_SVC) or {}
-    if svc.get("hook") is not None or svc.get("policy") is not None:
-        problems.append("the service_identity chain is a base chain")
+    for name in (CHAIN_SVC, CHAIN_CANARY):
+        c = chains.get(name) or {}
+        if c.get("hook") is not None or c.get("policy") is not None:
+            problems.append("the %s chain is a base chain" % name)
     want = expected_rules(uid)
-    for chain in (CHAIN_OUT, CHAIN_SVC):
+    for chain in (CHAIN_OUT, CHAIN_SVC, CHAIN_CANARY):
         if rules.get(chain, []) != want[chain]:
             problems.append("the %s rules differ from the policy" % chain)
-    extra = sorted(set(map(str, rules)) - {CHAIN_OUT, CHAIN_SVC})
+    extra = sorted(set(map(str, rules)) - {CHAIN_OUT, CHAIN_SVC, CHAIN_CANARY})
     if extra:
         problems.append("rules in unexpected chains %s" % extra)
     v4, v6 = forbidden()
@@ -271,14 +312,48 @@ def judge_canary(results):
         ok = ("eperm",) if name == "v4" else ("eperm", "no_ipv6", "no_route")
         if got not in ok:
             problems.append("canary %s: %s (enforcement must refuse it locally: %s)" % (name, got, "/".join(ok)))
-    if results.get("resolver") != "connected":
-        problems.append("resolver control: %s (the exception must precede the drops)" % results.get("resolver"))
+    if results.get("resolver") != "answered":
+        problems.append("resolver control: %s (a DNS query over UDP must pass the exception)" % results.get("resolver"))
+    if results.get("resolver_tcp") != "eperm":
+        problems.append("resolver TCP control: %s (TCP to the resolver is not excepted: it must be refused locally)"
+                        % results.get("resolver_tcp"))
     return problems
 
 
-def run_canary(connect=marked_connect):
+# a DNS query for `localhost` A (systemd-resolved answers it itself: no upstream, no name of this node leaves)
+DNS_QUERY = (b"\x57\x46\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00" + b"\x09localhost\x00" + b"\x00\x01\x00\x01")
+
+
+def marked_dns(addr, port, *, timeout=CANARY_TIMEOUT_S):
+    """One marked UDP DNS query: `answered` (a reply with our id), else a word. Never raises."""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    except OSError as e:
+        return "socket_" + (errno.errorcode.get(e.errno) or "error")
+    try:
+        try:
+            s.setsockopt(socket.SOL_SOCKET, SO_MARK, CANARY_MARK)
+        except OSError as e:
+            return "mark_" + (errno.errorcode.get(e.errno) or "error")
+        s.settimeout(timeout)
+        try:
+            s.sendto(DNS_QUERY, (addr, port))
+            data = s.recv(4096)
+        except PermissionError:
+            return "eperm"
+        except socket.timeout:
+            return "timeout"
+        except OSError as e:
+            return errno.errorcode.get(e.errno) or "error"
+        return "answered" if data[:2] == DNS_QUERY[:2] and len(data) >= 12 and data[2] & 0x80 else "malformed"
+    finally:
+        s.close()
+
+
+def run_canary(connect=marked_connect, dns=marked_dns):
     out = {name: connect(fam, addr, CANARY_PORT) for name, fam, addr in CANARY_TARGETS}
-    out["resolver"] = connect(socket.AF_INET, RESOLVER, RESOLVER_PORT)
+    out["resolver"] = dns(RESOLVER, RESOLVER_PORT)
+    out["resolver_tcp"] = connect(socket.AF_INET, RESOLVER, RESOLVER_PORT)
     return out
 
 
@@ -391,10 +466,16 @@ def read_status(now, uid, *, path=None, reader=None):
 class RealHost:
     """Every OS effect of apply/check. Tests replace it."""
     wall = staticmethod(time.time)
+    sleep = staticmethod(time.sleep)
 
     @staticmethod
     def run(argv, data=None):
-        p = subprocess.run(argv, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False)
+        try:
+            p = subprocess.run(argv, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, check=False)
+        except subprocess.TimeoutExpired:
+            return 124, "", "timeout"
+        except OSError as e:                      # nft or systemctl missing: a failure, never an exception (review M3)
+            return 127, "", errno.errorcode.get(e.errno) or "error"
         return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")[-2000:]
 
     @staticmethod
@@ -403,6 +484,7 @@ class RealHost:
             return f.read(1 << 20)
 
     connect = staticmethod(marked_connect)
+    dns = staticmethod(marked_dns)
 
     @staticmethod
     def socket_owners(inodes):
@@ -425,6 +507,14 @@ class RealHost:
             except OSError:
                 continue
         return out
+
+    @staticmethod
+    def user_name(uid):
+        import pwd
+        try:
+            return pwd.getpwuid(uid).pw_name
+        except KeyError:
+            return None
 
     @staticmethod
     def user_uid(name):
@@ -468,7 +558,7 @@ def verify(host, uid):
             problems += judge_structure(json.loads(out), uid)
         except ValueError:
             problems.append("nft listing is not JSON")
-    evidence["canary"] = run_canary(host.connect)
+    evidence["canary"] = run_canary(host.connect, host.dns)
     problems += judge_canary(evidence["canary"])
     try:
         ns = nameservers(host.read("/etc/resolv.conf"))
@@ -482,11 +572,37 @@ def verify(host, uid):
                                          if _is_ip(a)]
     except OSError:
         evidence["resolver_upstream"] = None
+    if not evidence["resolver_upstream"]:       # the stub must forward somewhere known (security review L5)
+        problems.append("the resolver's upstream servers could not be read")
+    try:
+        problems += judge_subids(subid_ranges(host.read("/etc/subuid"), host.user_name(uid), uid), uid)
+    except FileNotFoundError:
+        pass                                     # no subordinate ids at all: nothing outside the guarded range
+    except OSError:
+        problems.append("/etc/subuid could not be read")
     try:
         problems += judge_gateways(default_gateways(host.read("/proc/net/route"), _maybe(host, "/proc/net/ipv6_route")))
     except (OSError, ValueError):
         problems.append("the default gateways could not be read")
     return problems, evidence
+
+
+def subid_ranges(text, name, uid):
+    """[(start, count)] of the account's lines in /etc/subuid (by name or uid; runtimeid.read_subids' matching)."""
+    out = []
+    for line in text.splitlines():
+        parts = line.strip().split(":")
+        if len(parts) == 3 and parts[0] in (name, str(uid)) and parts[1].isdigit() and parts[2].isdigit():
+            out.append((int(parts[1]), int(parts[2])))
+    return out
+
+
+def judge_subids(ranges, uid):
+    """The guard jumps for the uid and the installer's subordinate range only: any other subordinate range of the account
+    would let a socket owned by one of its ids skip the guard (security review M1)."""
+    lo, hi = ID.subid_range(uid)
+    return ["subordinate uid range %d:%d is outside the guarded range %d-%d" % (a, n, lo, hi)
+            for a, n in ranges if not (n >= 1 and lo <= a and a + n - 1 <= hi)]
 
 
 def _is_ip(text):
@@ -513,16 +629,30 @@ def fail_closed(host, uid):
 
 
 def apply(host, uid, log):
-    rc, _out, err = host.run([NFT, "-f", "-"], ruleset(uid).encode("utf-8"))
+    try:
+        rc, _out, err = host.run([NFT, "-f", "-"], ruleset(uid).encode("utf-8"))
+    except Exception as e:                       # noqa: BLE001 - any failure to load is a refusal (review M3)
+        rc, err = 1, type(e).__name__
     if rc != 0:
         log("egress_guard", "refused", "nft_load_failed rc=%d" % rc)
         host.remove_status()
         return False
+    # at boot systemd-resolved may still be starting: retry the verification for a bounded time before failing (QE S1)
+    for _ in range(APPLY_ATTEMPTS - 1):
+        try:
+            if not verify(host, uid)[0]:
+                break
+        except Exception:                        # noqa: BLE001 - the final check below decides and logs
+            pass
+        host.sleep(APPLY_RETRY_S)
     return check(host, uid, log, stop_on_failure=False)
 
 
 def check(host, uid, log, *, stop_on_failure=True):
-    problems, evidence = verify(host, uid)
+    try:
+        problems, evidence = verify(host, uid)
+    except Exception as e:                       # noqa: BLE001 - an unexpected error is not a verification (review M3)
+        problems, evidence = ["the verification raised %s" % type(e).__name__], {}
     if problems:
         for p in problems[:20]:
             log("egress_guard", "refused", p)

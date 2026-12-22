@@ -104,6 +104,7 @@ Also recorded:
 | `k7` (leak search over state, image layers, journald, /proc) | autonomous | 10 min |
 | round 13: `k3`, `k3dual`, `k4n`, `k5d`, `h2`–`h7i`, `h5r`, `k6`, `k8x` | autonomous | about 2 h 30 min |
 | round 13: `fwdkill`, `exitslice`, `cancelloss`, `net`, `nonglobal`, `crash`, `crashrl`, `n1s`, `n1c`, `evidence` | autonomous | about 1 h 10 min |
+| round 22: `resolver` (before `net`), `guard` (after `net`: restarts, loss, tamper, stale) | autonomous | about 15 min |
 | `final`, `revoke`, `summary` | autonomous | 20 min |
 | `collect`, `destroy` | autonomous | 5 min |
 | **Total on the clock** | | **about 7 h** with `suites`, without `supplementary` (round 13; bound 8 h, operator decision 2026-12-20). Before round 13: about 3 h 15 min |

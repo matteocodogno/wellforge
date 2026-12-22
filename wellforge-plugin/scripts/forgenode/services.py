@@ -220,6 +220,8 @@ def _linux(prod, cfg, python_version):
             prod.python(python_version), "-I", "-S", "-B", prod.entry_script(cfg["release_id"]), "egress-guard", action))
     guard = _unit([
         ("Unit", [("Description", "WellForge egress guard (WF-008C)"),
+                  # the resolver it verifies starts first at boot; apply also retries for up to a minute (QE S1)
+                  ("After", "systemd-resolved.service"),
                   ("Before", "%s %s" % (user_manager, NODE_UNIT))]),
         # root, oneshot: loads and verifies the table, then writes the status the node service requires. The status lives
         # in the RuntimeDirectory, removed when this unit stops: a stopped guard is never mistaken for an enforced one.
@@ -229,7 +231,10 @@ def _linux(prod, cfg, python_version):
         ("Install", [("WantedBy", "multi-user.target"), ("RequiredBy", user_manager)]),
     ])
     guard_check = _unit([
-        ("Unit", [("Description", "WellForge egress guard check (WF-008C)"), ("After", EG.GUARD_UNIT)]),
+        # Requisite: the check runs only while the guard is active, so a tick during a guard restart or a restore never
+        # stops what is being started (QE B2); a stopped guard has already stopped its dependents
+        ("Unit", [("Description", "WellForge egress guard check (WF-008C)"), ("Requisite", EG.GUARD_UNIT),
+                  ("After", EG.GUARD_UNIT)]),
         ("Service", [("Type", "oneshot"), ("UMask", "0022"), ("ExecStart", guard_exec("check")),
                      ("NoNewPrivileges", "yes")]),
     ])

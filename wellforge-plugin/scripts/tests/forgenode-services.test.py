@@ -207,7 +207,8 @@ GEXEC = S.parse(U_NODE, dl[U_NODE])["Service"]["ExecStart"][0].replace(" service
 g = S.parse(U_GUARD, dl[U_GUARD])
 C.check("guard unit: root oneshot, kept active, ordered before the user manager and the node, required by the user manager",
         (g["Unit"], g["Service"], g["Install"]),
-        ({"Description": ["WellForge egress guard (WF-008C)"], "Before": ["user@401.service wellforge-node.service"]},
+        ({"Description": ["WellForge egress guard (WF-008C)"], "After": ["systemd-resolved.service"],
+          "Before": ["user@401.service wellforge-node.service"]},
          {"Type": ["oneshot"], "RemainAfterExit": ["yes"], "UMask": ["0022"],
           "RuntimeDirectory": ["wellforge-egress-guard"], "RuntimeDirectoryMode": ["0755"],
           "ExecStart": [GEXEC % "apply"], "NoNewPrivileges": ["yes"]},
@@ -215,8 +216,10 @@ C.check("guard unit: root oneshot, kept active, ordered before the user manager 
 C.true("guard unit: no User= (root), no ExecStop (stopping never unloads the table)",
        "User" not in g["Service"] and "ExecStop" not in g["Service"])
 gc = S.parse(U_GCHECK, dl[U_GCHECK])
-C.check("guard check unit: root oneshot after the guard, runs `egress-guard check`, no install section (the timer starts it)",
-        gc, {"Unit": {"Description": ["WellForge egress guard check (WF-008C)"], "After": ["wellforge-egress-guard.service"]},
+C.check("guard check unit: root oneshot, runs `egress-guard check` only while the guard is active (Requisite: a tick never "
+        "stops a guard restart, QE B2), no install section (the timer starts it)",
+        gc, {"Unit": {"Description": ["WellForge egress guard check (WF-008C)"], "Requisite": ["wellforge-egress-guard.service"],
+                      "After": ["wellforge-egress-guard.service"]},
              "Service": {"Type": ["oneshot"], "UMask": ["0022"], "ExecStart": [GEXEC % "check"], "NoNewPrivileges": ["yes"]}})
 gt = S.parse(U_GTIMER, dl[U_GTIMER])
 C.check("guard timer: every 5 s from activation, 1 s accuracy, starts the check unit",
@@ -247,6 +250,7 @@ RESTRICTING_LINES = {"CapabilityBoundingSet=", "AmbientCapabilities=", "Restrict
 # dependency lines, and the guard's own three units may carry ONLY these lines that name it (whole line equal). Every other
 # line of every definition is still scanned, so a network key, or `egress` anywhere else, is still refused.
 GUARD_LINES = {"Requires=wellforge-egress-guard.service", "After=wellforge-egress-guard.service",
+               "Requisite=wellforge-egress-guard.service",
                "Description=WellForge egress guard (WF-008C)", "Description=WellForge egress guard check (WF-008C)",
                "Description=WellForge egress guard check timer (WF-008C)", "RuntimeDirectory=wellforge-egress-guard",
                "Unit=wellforge-egress-guard-check.service"}

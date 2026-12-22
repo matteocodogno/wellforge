@@ -3000,71 +3000,109 @@ guest's network namespace, so every container's traffic, the relay's included, l
 loopback), private ranges and metadata stay reachable to a compromised relay. 10.0.2.3:53 is slirp's DNS, forwarded to
 the guest stub 127.0.0.53.
 
-**Fix (product).**
-- `forgenode/egressguard.py`: a root nftables table `inet wellforge_egress_guard`. Its `output` chain sends the service
-  uid's sockets (and a canary mark) to `service_identity`, which accepts 127.0.0.53:53 over UDP and TCP, then drops
-  `egress_relay.FORBIDDEN_V4/V6`. That includes `::ffff:0:0/96`, 192.168/16, 10/8, 169.254/16, 100.64/10 and fc00::/7.
-- Three system units:
-  - the guard (oneshot, apply);
-  - the check service;
-  - the 5 s timer.
-- Wiring: the node service `Requires`/`After` the guard; the guard is `RequiredBy` `user@<uid>.service`.
-- Verification:
-  - the exact structure;
-  - the marked canary refused with EPERM for v4, v6 and mapped, and connecting to the stub;
-  - the resolver's identity: resolv.conf exactly the stub, both listeners `systemd-resolved`'s;
+**Fix (product), after the independent reviews below (first draft 0b0907f, local only, superseded).**
+- `forgenode/egressguard.py`: a root nftables table `inet wellforge_egress_guard`. In the `output` hook:
+  - the sockets of the service uid and of its whole subordinate uid range (`identity.subid_range`, the installer's own)
+    jump to `service_identity`;
+  - sockets carrying the canary mark jump to `canary`, an exact copy of the policy rules with its own counters.
+- Policy, in order:
+  1. accept 127.0.0.53:53 over UDP only (TCP is not needed and stays dropped);
+  2. drop `fib daddr type {local, broadcast, anycast, multicast}` (the node's own addresses, global ones included);
+  3. drop `egress_relay.FORBIDDEN_V4/V6`.
+- Verification, at apply (retried for up to a minute at boot) and every 5 s. Any unexpected exception is a failure:
+  - the exact structure of all three chains;
+  - the canary: v4, v6 and mapped refused with EPERM, a UDP DNS query for `localhost` to the stub answered, TCP to the
+    stub refused with EPERM;
+  - the resolver's identity: resolv.conf exactly the stub, both listeners `systemd-resolved`'s, upstreams known
+    addresses;
+  - every `/etc/subuid` range of the account inside the guarded range;
   - the default gateways inside the drop sets.
-- Status: a root-owned status in the guard's RuntimeDirectory. The node reads it before ready and before every dispatch
-  (A20 order: the guard first), fresh at most 20 s, for its uid and policy digest; otherwise it refuses
+- Units:
+  - the guard (oneshot, After `systemd-resolved.service`, RequiredBy `user@<uid>.service`);
+  - the check service (`Requisite` on the guard, so a tick never stops a restart or a restore);
+  - the 5 s timer.
+  - The node service `Requires`/`After` the guard.
+- Status: a root status in the guard's RuntimeDirectory. The node reads it before ready and before every dispatch (the
+  guard first, then A20): fresh at most 20 s, for this uid and policy digest. Otherwise it refuses
   `egress_guard_unverified`, and doctor has an `egress_guard` check.
 - A failed check removes the status and stops the node, the user manager and the guard.
-- The Lima node template gets `networkOpts.hostLoopback: false` (minimumLimaVersion 2.3.0) as defense in depth. The G1
-  template keeps Lima's default on purpose, so that 5.2b proves the guard alone.
+- The Lima node template sets `networkOpts.hostLoopback: false` (minimumLimaVersion 2.3.0; the field is in Lima 2.3.0's
+  schema, default true, and `limactl template validate` warns on a misspelled key) as defense in depth. The G1 template
+  keeps Lima's default on purpose, so that 5.2b proves the guard alone.
 
-**Known limits.**
-- Up to about 5 s between a root-level table change and its detection (root is trusted, D1).
-- The macOS node path (deferred, A19) has no guard.
-- The plugin.json coupling (§7.39 debt) is unchanged.
+**Independent reviews of 0b0907f and their disposition.**
+- **Security (REVIEW REQUIRED, 0 critical/high).** All fixed:
+  - M1, subordinate uids were not matched;
+  - M2, the node's own global addresses were reachable;
+  - M3, an exception or a missing nft escaped fail-closed;
+  - L3, `net` now runs the installed verify immediately before the probe, and the guard evidence is mandatory;
+  - L5, upstreams are judged;
+  - L2, the detection window is documented as about 12 s.
+
+  Recorded, not changed:
+  - L1, no behavioural probe of the uid path in production. A process forked as the service uid or a subordinate uid
+    would trip A20, so the uid path is verified structurally, by the real-nft CI step for the uid and both range ends,
+    and by the counters in `net`;
+  - I1, DNS tunnelling through the stub, and LLMNR/mDNS of the guest's resolved;
+  - I4, private mirrors are unreachable, and a global default gateway refuses start;
+  - I5, the output hook only, since the guest does not forward.
+- **QE (NOT READY).** Fixed:
+  - B1, the canary inflated the service counters. It now has its own chain, and the judge has a nonzero-canary fixture;
+  - B2, the check raced restarts. It is now `Requisite` on the guard;
+  - S1, boot ordering and retry;
+  - S2, TCP necessity was circular. TCP was removed from the exception, so 5.2b's criterion is unchanged: 10.0.2.3:53
+    over TCP must fail, and UDP use is shown by the relay's own DNS and the UDP counter;
+  - S3, guard inputs are required;
+  - S5 and S6, records;
+  - S7, the Lima schema was checked;
+  - S8, the `refused` phase is documented.
+
+  B3 (EPERM for a dropped TCP connect) is settled only by the real-nft CI step, which must be green on the candidate
+  before any window.
 
 **Tests.**
-- Deterministic: `forgenode-egressguard.test.py`, 125 checks. They cover:
-  - the policy: blocked and allowed addresses;
-  - the ruleset;
-  - the structure judge, with 22 negatives;
-  - the canary, resolver and gateway judges;
-  - the status;
-  - a fake-host apply/check fail-closed matrix;
-  - CLI refusals;
-  - the Lima template;
-  - a real-nft section on Linux root (`WF_EGRESS_GUARD_REAL=1`, CI).
-
-  Four mutants were each caught.
-- Updated: the service, services (AC-10 admits exactly the guard's lines), install, layout, policy and doctor suites.
+- `forgenode-egressguard.test.py`, 154 checks: policy, ruleset, structure with 31 negatives, canary including the TCP and
+  DNS controls, resolver, subuid containment, status, a fake-host apply/check fail-closed matrix (exceptions, nft missing,
+  boot retry), CLI refusals, the Lima template. Its real-nft section on Linux root (`WF_EGRESS_GUARD_REAL=1`, CI) covers:
+  - the real listing;
+  - the canary refused with EPERM, and the DNS answered where a stub exists;
+  - the canary counted only in its own chain;
+  - the uid and both subordinate-range ends refused with EPERM;
+  - the uid just past the range not matched.
+- `wf008c-g1-net.test.py`: 306 checks.
+- Updated: the service, services (AC-10 admits exactly the guard's lines), install, layout, policy, identity and doctor
+  suites.
+- Mutants: 8 were each caught. In the guard: re-raise, unchecked subuid, unchecked TCP canary, fib rule removed. In the
+  judges: resolver phase not required, shape unchecked, local drop unchecked, canary counted.
 
 **Acceptance driver.**
-- New phase `resolver`, before `net`: the installed module's own verify, plus an independent judge of resolv.conf, the
-  `ss` listeners and the status's owner, mode, freshness, uid and digest. resolv.conf is never recorded.
-- `net` now snapshots the guard's counters around the relay probe. It requires:
-  - the skuid jump and the v4 drop counted;
-  - both resolver exceptions used;
-  - no canary.
+- Phase `resolver` (before `net`).
+- `net`: the installed verify immediately before the probe, then the guard counters around it. Required:
+  - the skuid jump;
+  - the v4 drop and the local drop counted;
+  - UDP through the exception.
 
-  It adds the targets 10.0.2.3:{22,80,443}, 192.168.5.3:53 and the stub's upstreams on 53, which must fail. 10.0.2.3:53
-  becomes an expected target only when `resolver` passed; otherwise it stays a finding.
-- New phase `guard`, after `net`:
-  - startup wiring and doctor;
-  - a node restart;
-  - a guard restart, which propagates;
-  - loss (table deleted), which fails closed within 30 s with no slirp4netns;
-  - tamper (an accept rule inserted), which fails closed;
-  - stale (timer stopped 26 s): dispatch refused `egress_guard_unverified`, no worker.
+  New must-fail targets: 10.0.2.3:{22,80,443}, 192.168.5.3:53 and the stub's upstreams on 53.
+- Phase `guard` (after `net`): startup, node restart, guard restart, loss, tamper, stale.
+- The `net` probe again makes a bare TCP connect from the relay to 192.168.5.2:22. It sends no data, and it runs only
+  after the guard is verified.
 
-  Each is restored and reconciled.
-- `wf008c-g1-net.test.py`: 300 checks, with a negative control for each assertion. Five mutants were each caught.
+**Evidence invalidation and reuse.**
+- Invalidated:
+  - every installed-node G1 result, since the bundle changed: all of §7.25 to §7.55, including 5.2a, 5.3 and N6;
+  - G2/D7 installed-node evidence: §7.42 stays the record of the paid acceptance, and whether D7 must rerun on the new
+    bundle is an operator decision;
+  - the CI installed jobs (`forgenode-linux-e2e`, which needs a green `egress_guard` doctor row on a runner, and
+    `forgenode-installed-acceptance`);
+  - the QE, security and evaluation verdicts made at earlier heads.
+- Still valid, rerun anyway in CI:
+  - the deterministic suites of unchanged code;
+  - the relay address-policy tests (the relay is unchanged).
+- Kept as the record: every earlier failure, including §7.54 (5.2b FAIL) and §7.55.
 
-**Evidence invalidation.**
-- Every installed-node G1 result is invalidated by the new bundle and must run again in a fresh window. Nothing installed
-  is reused.
-- The deterministic suites run again in CI on the new candidate.
-- Previous failures stay recorded: §7.54 (5.2b FAIL), §7.55.
-
+**Plan.**
+1. Full local checks on the candidate.
+2. One CI run on the candidate (beyond the 19 authorized). It must show green: the real-nft step, `forgenode-egressguard`,
+   `forgenode-linux-e2e` and `forgenode-installed-acceptance`.
+3. A fresh 8-hour G1 window with all post phases.
+4. Then QE, security validation, eval, done, and the final protected PR on the last CI run.

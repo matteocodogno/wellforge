@@ -806,12 +806,13 @@ def _fails(results):
 
 
 GUARD_TABLE = "wellforge_egress_guard"
-GUARD_RULES = ("skuid_jump", "mark_jump", "resolver_udp", "resolver_tcp", "drop_v4", "drop_v6")
+GUARD_RULES = ("skuid_jump", "mark_jump", "resolver_udp", "drop_local", "drop_v4", "drop_v6")
 
 
 def guard_counters(listing):
-    """{rule: packets} of the egress guard's six rules from an `nft -j list table` listing, or None if it is not the guard's
-    exact shape (two jumps in `output`, four rules in `service_identity`)."""
+    """{rule: packets} of the egress guard's output and service_identity rules from an `nft -j list table` listing, or None
+    if it is not the guard's exact shape (two jumps in `output`, four rules in `service_identity`). The `canary` chain (the
+    guard's own check, every 5 s) has its own counters and is not read: every count here is a service-identity socket's."""
     rules = {"output": [], "service_identity": []}
     for it in (listing or {}).get("nftables") or []:
         r = it.get("rule") if isinstance(it, dict) else None
@@ -825,23 +826,23 @@ def guard_counters(listing):
 
 
 def judge_guard_counters(v, before, after):
-    """5.2b with the guard: the relay's non-global targets were dropped IN THE KERNEL by the guard (its v4 drop counted
-    them), and the relay's DNS went through the exact resolver exception over UDP and TCP."""
+    """5.2b with the guard: during the relay probe, the service identity's sockets (slirp4netns carries the relay's traffic)
+    entered the guard, its non-global targets were dropped IN THE KERNEL (the v4 set; the node's own addresses, where slirp's
+    TCP to 10.0.2.3:53 lands, by the local-address rule), and its DNS went through the one exception, over UDP."""
     b, a = guard_counters(before), guard_counters(after)
-    if not v.check(b is not None and a is not None, "guard: the egress guard's six rule counters were read before and after "
+    if not v.check(b is not None and a is not None, "guard: the egress guard's rule counters were read before and after "
                    "the relay probe (%s / %s)" % (b, a)):
         return
     d = {k: a[k] - b[k] for k in GUARD_RULES}
     v.check(d["skuid_jump"] > 0, "guard: the service identity's sockets (slirp4netns, carrying the relay's traffic) entered the "
             "guard (skuid jump +%d)" % d["skuid_jump"])
-    v.check(d["drop_v4"] > 0, "5.2b guard: the relay's guest-loopback, Lima host, gateway, metadata and resolver-upstream "
-            "targets were dropped in the kernel by the guard, independently of the relay (drop_v4 +%d)" % d["drop_v4"])
-    v.check(d["resolver_udp"] > 0 and d["resolver_tcp"] > 0,
-            "resolver: the relay's DNS reached the guest's one verified resolver through the exact exception, over UDP (+%d) "
-            "and TCP (+%d): the exception is needed and both protocols are used" % (d["resolver_udp"], d["resolver_tcp"]))
-    v.check(d["mark_jump"] == 0, "guard: no canary-marked packet during the probe (+%d): every count above is the relay's"
-            % d["mark_jump"])
-    v.obs("guard counter deltas during the relay probe: %s" % d)
+    v.check(d["drop_v4"] > 0, "5.2b guard: the relay's Lima host, gateway, metadata and resolver-upstream targets were dropped "
+            "in the kernel by the guard, independently of the relay (drop_v4 +%d)" % d["drop_v4"])
+    v.check(d["drop_local"] > 0, "5.2b guard: the relay's TCP to the netns resolver (slirp forwards it to the node's stub) was "
+            "dropped by the local-address rule: TCP is not excepted (drop_local +%d)" % d["drop_local"])
+    v.check(d["resolver_udp"] > 0, "resolver: the relay's DNS reached the guest's one verified resolver through the exact UDP "
+            "exception (+%d): the exception is needed, and UDP is the protocol used" % d["resolver_udp"])
+    v.obs("guard counter deltas during the relay probe (the canary chain excluded): %s" % d)
 
 
 def _ss_owners(text, addr="127.0.0.53", port=53):
@@ -870,9 +871,9 @@ def judge_resolver(verify, resolv_text, ss_udp, ss_tcp, status, status_stat, now
         v.check(bool(own) and set(own) == {"systemd-resolve"},
                 "resolver identity: the %s listener on 127.0.0.53:53 is systemd-resolved's (%s)" % (proto, sorted(set(own))))
     can = (verify or {}).get("evidence", {}).get("canary") or {}
-    v.check(can.get("v4") == "eperm" and can.get("resolver") == "connected",
-            "resolver/guard: the marked canary to 192.0.2.1 is refused locally (EPERM) and the marked TCP connect to the stub "
-            "succeeds (%s)" % can)
+    v.check(can.get("v4") == "eperm" and can.get("resolver") == "answered" and can.get("resolver_tcp") == "eperm",
+            "resolver/guard: the marked canary to 192.0.2.1 is refused locally (EPERM), a marked DNS query over UDP to the "
+            "stub is answered, and TCP to the stub is refused locally (only UDP is excepted) (%s)" % can)
     st = status_stat.split()
     ok_stat = len(st) == 3 and st[0] == "0" and st[2] == "644"
     v.check(ok_stat, "guard status: %s/status.json owned by root, mode 0644 (%s)" % ("/run/wellforge-egress-guard", status_stat))
@@ -883,7 +884,9 @@ def judge_resolver(verify, resolv_text, ss_udp, ss_tcp, status, status_stat, now
                 uid, str(digest)[:16], round(now - status["verified_at"], 1) if isinstance(status, dict)
                 and isinstance(status.get("verified_at"), (int, float)) else "?"))
     up = (verify or {}).get("evidence", {}).get("resolver_upstream")
-    v.obs("resolver upstream (the stub's own servers, addresses only): %s; the relay's direct reach to them is probed in net" % up)
+    v.check(isinstance(up, list) and bool(up) and all(_is_addr(x) for x in up),
+            "resolver upstream: the stub forwards to known servers, addresses only (%s); the relay's direct reach to each is "
+            "probed in net and must fail" % up)
     return v
 
 
@@ -923,22 +926,18 @@ def judge_net(pod, relay, twin, inspect, network, volumes, catalogue, profile, i
     v.check(positive == "connected", "5.2b positive control: the relay itself reaches 1.1.1.1:443 (%s)" % positive)
     rt = {k: x for k, x in rt.items() if not x.startswith("skipped")}
     bad = _fails(rt)
-    # WF-008C D1 amendment (operator decision 2026-12-22): 10.0.2.3:53 is the relay's own resolver. It is an EXPECTED target
-    # only when phase `resolver` verified the exception (necessity, identity, upstream, protocols); otherwise it stays a FAIL
-    if "10.0.2.3:53" in bad and resolver_ok:
-        bad.pop("10.0.2.3:53")
-        v.obs("5.2b: 10.0.2.3:53 answered: the relay's resolver, an expected target (verified in phase resolver)")
-    elif "10.0.2.3:53" in bad:
-        v.obs("5.2b: 10.0.2.3:53 answered and the resolver exception is NOT verified: it stays a finding")
+    # 5.2b is unchanged: EVERY target fails from the relay, 10.0.2.3:53 over TCP included (the guard excepts the resolver
+    # over UDP only, so slirp's TCP forward to the stub is dropped). The relay's DNS over UDP is the positive path below.
     v.check(bool(rt) and not bad, "5.2b: every guest-loopback, Lima host, gateway, metadata and daemon-port target fails from the "
             "relay (%d targets); connected: %s" % (len(rt), bad or "none"))
-    if guard_before is not None or guard_after is not None:
-        judge_guard_counters(v, guard_before, guard_after)
-        udp = relay.get("udp") or {}
-        res = relay.get("resolve") or {}
-        v.check(udp.get("10.0.2.3:53") == "answered" and bool(res) and all(isinstance(x, list) for x in res.values()),
-                "resolver: from the relay, DNS over UDP to 10.0.2.3:53 is answered and the profile host resolves (%s %s)"
-                % (udp, res))
+    # the guard's evidence is mandatory (QE S3): missing counters or an unverified resolver phase is a FAIL, never a skip
+    judge_guard_counters(v, guard_before, guard_after)
+    v.check(resolver_ok is True, "resolver: phase resolver verified the exception before this probe (%s)" % resolver_ok)
+    udp = relay.get("udp") or {}
+    res = relay.get("resolve") or {}
+    v.check(udp.get("10.0.2.3:53") == "answered" and bool(res) and all(isinstance(x, list) for x in res.values()),
+            "resolver: from the relay, DNS over UDP to 10.0.2.3:53 is answered and the profile host resolves (%s %s)"
+            % (udp, res))
     glob6 = [a for a in relay.get("v6") or [] if a.get("scope") == "00" and _global(_v6(a.get("addr")))]
     v.check(relay.get("v6") is not None and not glob6, "5.3a: the relay has no global IPv6 address (%s)" % glob6)
     # 5.3a the per-run bridge
@@ -1469,9 +1468,10 @@ def main(argv):
     s.add_argument("--holder", default=SECOND_HOLDER)
     s.add_argument("--request-id", dest="request_id", required=True)
     s = sub.add_parser("judge-net")
-    for k in ("pod", "relay", "twin", "inspect", "network", "volumes", "catalogue", "twin-inspect", "guard-before", "guard-after",
-              "resolver"):
+    for k in ("pod", "relay", "twin", "inspect", "network", "volumes", "catalogue", "twin-inspect"):
         s.add_argument("--" + k, dest=k.replace("-", "_"))
+    for k in ("guard-before", "guard-after", "resolver"):
+        s.add_argument("--" + k, dest=k.replace("-", "_"), required=True)
     s.add_argument("--twin-exit", dest="twin_exit", type=int)
     s.add_argument("--profile", required=True)
     s.add_argument("--host", default="example.com")

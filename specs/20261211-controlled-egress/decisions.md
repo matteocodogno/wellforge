@@ -8,8 +8,8 @@
   - **Amended 2026-12-22 (operator decision, after the G1 5.2b finding, integration.md §7.54-§7.56):** a dedicated,
     guest-local network enforcement control managed by the WellForge installer is permitted: the Linux egress guard
     (`forgenode/egressguard.py`, nftables table `inet wellforge_egress_guard`, root). It drops every non-global
-    destination of the service identity's sockets independently of the relay, with one verified exception (the guest's
-    stub resolver 127.0.0.53:53, UDP and TCP). It is verified at start, every 5 s and after restart, and fails closed. The
+    destination of the service identity's sockets (its uid and subordinate uids) and every local address of the node,
+    independently of the relay, with one verified exception (the guest's stub resolver 127.0.0.53:53, UDP only). It is verified at start, every 5 s and after restart, and fails closed. The
     host firewall (the Mac's) is still never modified. Lima `networkOpts.hostLoopback: false` is defense in depth only,
     not the fix. The relay's own address policy is unchanged, and every original finding is kept.
   - Proxy variables are never the boundary.
