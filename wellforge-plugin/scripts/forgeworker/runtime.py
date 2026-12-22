@@ -639,7 +639,7 @@ class Runtime:
                           "endpoint": rec["endpoint"], "peer": rec["observed_peer"], "authorized_by": authorized_by,
                           "sentinel": rec["sentinel"]["name"], "canary": rec["canary"]["id"]})
 
-    def _start_canary(self, rec, *, canary_image, previous):
+    def _start_canary(self, rec, *, canary_image, previous, _reallocated=False):
         """Create (or adopt) and start the next canary: ONE name, one nonce, persisted before the create so
         a crash after the daemon created it is adopted, never doubled. `previous` is the old canary's
         `CanaryState` (journaled with the change). Returns the new canary id."""
@@ -656,35 +656,63 @@ class Runtime:
                 if now.running:
                     return rec["canary"]["id"]
             if pend is None:
-                seq = len(rec["epochs"]) + 1
-                pend = {"name": "%s%s-%d" % (CANARY_PREFIX, self.runtime_id, seq), "nonce": self._token(), "seq": seq,
-                        "image": image}
-                rec["pending_canary"] = pend
-                self._write_record(rec)
+                pend = self._allocate_canary(rec, image)
             h.meta.update(name=pend["name"], nonce=pend["nonce"])
             cfg = {"Image": pend["image"], "Cmd": list(CANARY_CMD), "Labels": {
                 LABEL_ROLE: ROLE_CANARY, LABEL_RUNTIME: self.runtime_id, LABEL_NONCE: pend["nonce"]},
                 "HostConfig": {"RestartPolicy": {"Name": "no"}}}
+            reallocate = False
             try:
                 cid = client.container_create(pend["name"], cfg, deadline=h.deadline)["Id"]
             except dockerapi.DockerApiError as e:
                 if e.status != 409 or not e.conflicting_id:
                     raise
-                cid = self._adopt_canary(client, e.conflicting_id, pend)
-            h.meta["object_id"] = cid
-            st = self._canary_state(client, cid, h.deadline)
-            if not st.running:
-                client.container_start(cid, deadline=h.deadline)
-            rec = self._read_record()
-            rec["canary"] = {"id": cid, "name": pend["name"], "nonce": pend["nonce"], "seq": pend["seq"]}
-            rec["canary_image"] = pend["image"]
-            rec["epochs"] = (rec["epochs"] + [{"id": cid, "seq": pend["seq"], "name": pend["name"], "at": self._wall()}])[-EPOCH_HISTORY:]
-            rec["pending_canary"] = None
-            self._write_record(rec)
-            if previous is not None:
-                self._append({"ev": "epoch.changed", "runtime": self.runtime_id, "from": previous[0], "to": cid,
-                              "from_exit_code": previous[1].exit_code, "from_exists": previous[1].exists})
-            return cid
+                owner = _recorded_canary(rec, e.conflicting_id)
+                if owner is not None and owner.get("name") == pend["name"]:
+                    # WF-008C §7.61: a pending allocation whose name is already held by a canary THIS record owns (by
+                    # its recorded id): a sequence reused by the old `len(epochs) + 1` rule, capped at EPOCH_HISTORY.
+                    # Its create collided, so no object carries its nonce. Discarded; the recorded canary is neither
+                    # adopted again nor stopped nor removed. A fresh sequence is allocated, and created in a new hold.
+                    if _reallocated:
+                        raise WorkerError("ownership_mismatch", "a freshly allocated canary name is held by a recorded "
+                                          "canary", {"reason": "canary_name_taken", "object_id": e.conflicting_id}) from None
+                    self._append({"ev": "canary.pending_discarded", "runtime": self.runtime_id,
+                                  "name": pend["name"], "seq": pend["seq"], "held_by": e.conflicting_id,
+                                  "reason": "name_held_by_recorded_canary"})
+                    self._allocate_canary(self._read_record(), image)
+                    reallocate = True
+                else:
+                    cid = self._adopt_canary(client, e.conflicting_id, pend)
+            if not reallocate:
+                h.meta["object_id"] = cid
+                st = self._canary_state(client, cid, h.deadline)
+                if not st.running:
+                    client.container_start(cid, deadline=h.deadline)
+                rec = self._read_record()
+                rec["canary"] = {"id": cid, "name": pend["name"], "nonce": pend["nonce"], "seq": pend["seq"]}
+                rec["canary_image"] = pend["image"]
+                rec["epochs"] = (rec["epochs"] + [{"id": cid, "seq": pend["seq"], "name": pend["name"], "at": self._wall()}])[-EPOCH_HISTORY:]
+                rec["pending_canary"] = None
+                self._write_record(rec)
+                if previous is not None:
+                    self._append({"ev": "epoch.changed", "runtime": self.runtime_id, "from": previous[0], "to": cid,
+                                  "from_exit_code": previous[1].exit_code, "from_exists": previous[1].exists})
+                return cid
+        # the discarded allocation's hold is closed; its replacement is created under a hold of its own (once)
+        return self._start_canary(self._read_record(), canary_image=canary_image, previous=previous, _reallocated=True)
+
+    def _allocate_canary(self, rec, image):
+        """WF-008C §7.61: the next canary's sequence comes from the persisted, monotonic `canary_seq`, never from the
+        length of the capped `epochs` history. A record written before §7.61 has no counter: it starts above every
+        sequence the record still names (canary, history, pending), so no recorded name is ever reused. The counter
+        and the pending allocation are written together, before any create (a crash re-uses the pending one)."""
+        seq = _max_canary_seq(rec) + 1
+        pend = {"name": "%s%s-%d" % (CANARY_PREFIX, self.runtime_id, seq), "nonce": self._token(), "seq": seq,
+                "image": image}
+        rec["pending_canary"] = pend
+        rec["canary_seq"] = seq
+        self._write_record(rec)
+        return pend
 
     def _adopt_canary(self, client, cid, pend):
         try:
@@ -1157,6 +1185,28 @@ def _sentinel_problem(vol, s, runtime_id, *, check_created):
     return None
 
 
+def _seq_of(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+
+
+def _max_canary_seq(rec):
+    """The highest canary sequence the record names: the persisted counter, the current canary, the retained history
+    and a pending allocation (WF-008C §7.61; the counter alone once every record carries it)."""
+    seqs = [_seq_of(rec.get("canary_seq"))]
+    for e in [rec.get("canary"), rec.get("pending_canary")] + list(rec.get("epochs") or []):
+        if isinstance(e, dict):
+            seqs.append(_seq_of(e.get("seq")))
+    return max([s for s in seqs if s is not None] or [0])
+
+
+def _recorded_canary(rec, cid):
+    """The canary entry (current or retained history) this record holds under container id `cid`, else None."""
+    for e in [rec.get("canary")] + list(rec.get("epochs") or []):
+        if isinstance(e, dict) and e.get("id") == cid:
+            return e
+    return None
+
+
 def _parse_record(data):
     try:
         rec = json.loads(data.decode("utf-8"))
@@ -1180,6 +1230,10 @@ def _parse_record(data):
             raise _unsafe("bad_record", "runtime.json records an invalid trusted group (plan 19.2): re-register") from None
     if rec["state"] != "registering" and not isinstance(rec.get("canary"), dict):
         raise _unsafe("bad_record", "an active runtime has a canary")
+    if "canary_seq" in rec and _seq_of(rec["canary_seq"]) is None:
+        raise _unsafe("bad_record", "runtime.json records an invalid canary sequence counter")
+    if "canary_seq" in rec and _max_canary_seq(dict(rec, canary_seq=0)) > rec["canary_seq"]:
+        raise _unsafe("bad_record", "runtime.json names a canary sequence above its counter")
     if rec["state"] == "retired" and not isinstance(rec.get("retirement"), dict):
         raise _unsafe("bad_record", "a retired runtime records its retirement")
     return rec

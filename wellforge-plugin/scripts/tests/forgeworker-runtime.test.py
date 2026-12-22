@@ -851,6 +851,204 @@ def _():
     f.close()
 
 
+# ═══ C-seq. durable epoch allocation (WF-008C §7.61) ════════════════════════════════════════════
+def put_record(w, rec):
+    """Rewrite runtime.json as the ledger would (same owner/mode), outside the API: a legacy or crashed state."""
+    path = os.path.join(w.dir, "runtime.json")
+    tmp = path + ".t"
+    with open(tmp, "wb") as f:
+        f.write(json.dumps(rec, sort_keys=True, separators=(",", ":")).encode())
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def canaries(w):
+    return {c["Id"]: c for c in w.fake.containers.values() if (c.get("Labels") or c["Config"].get("Labels") or {}).get("wf.role") == "canary"}
+
+
+def raw_create(w, name, labels, cmd=("sleep", "1")):
+    """An object made on the daemon outside the ledger (another client, a crash window): the fake's own create."""
+    with w.fake.cond:
+        st, _, body = w.fake._container_create(name, {"Image": w.image, "Cmd": list(cmd), "Labels": dict(labels)})
+    assert st == 201, body
+    return json.loads(body)["Id"]
+
+
+def rotate_after_restart(w, kind="graceful", rt=None):
+    w.fake.restart(kind)
+    return (rt or w.rt).rotate_epoch()
+
+
+@case("C-seq1 60 rotations cross the history cap 3 times: sequences and names never repeat; history stays capped")
+def _():
+    w = W()
+    seen_ids, seen_names, seqs = [w.record()["canary"]["id"]], [w.record()["canary"]["name"]], [w.record()["canary"]["seq"]]
+    rt = w.rt
+    for i in range(60):
+        if i % 7 == 3:
+            rt = w.open()                     # a node restart: a fresh Runtime over the same record
+        cid = rotate_after_restart(w, "kill" if i % 5 == 0 else "graceful", rt)
+        rec = w.record()
+        seen_ids.append(cid)
+        seen_names.append(rec["canary"]["name"])
+        seqs.append(rec["canary"]["seq"])
+        if not w.fake.containers[cid]["State"]["Running"]:
+            C.check("rotation %d: the new canary runs" % i, False, True)
+            break
+    C.check("61 canaries, all distinct ids and names", (len(set(seen_ids)), len(set(seen_names))), (61, 61))
+    C.check("sequences 1..61, strictly increasing", seqs, list(range(1, 62)))
+    rec = w.record()
+    C.check("the counter is persisted and equals the last sequence", rec.get("canary_seq"), 61)
+    C.check("the history keeps the last EPOCH_HISTORY entries", [e["seq"] for e in rec["epochs"]], list(range(62 - R.EPOCH_HISTORY, 62)))
+    C.check("no pending allocation left", rec.get("pending_canary"), None)
+    C.check("every old canary is kept (none removed)", all(c in w.fake.containers for c in seen_ids), True)
+    C.check("61 epoch.changed... (60 rotations journaled)", len(evs(w.journal(), "epoch.changed")), 60)
+    C.check("the current epoch is the last canary", w.rt.current_epoch(w.client()), seen_ids[-1])
+
+
+@case("C-seq2 migration: a pre-§7.61 record at the cap (no counter) allocates above every recorded sequence")
+def _():
+    w = W()
+    for _ in range(R.EPOCH_HISTORY + 1):
+        rotate_after_restart(w)
+    rec = w.record()
+    top = rec["canary"]["seq"]
+    del rec["canary_seq"]
+    put_record(w, rec)
+    cid = rotate_after_restart(w, rt=w.open())
+    rec = w.record()
+    C.check("the next sequence is above the history, the counter written", (rec["canary"]["seq"], rec["canary_seq"]), (top + 1, top + 1))
+    C.true("its name is new", sum(1 for c in canaries(w).values() if c["Name"].lstrip("/") == rec["canary"]["name"]) == 1)
+    C.true("and it runs", w.fake.containers[cid]["State"]["Running"])
+
+
+@case("C-seq3 the field state of §7.60: a pending allocation reusing the current canary's name is discarded, nothing adopted or removed")
+def _():
+    w = W()
+    for _ in range(R.EPOCH_HISTORY + 1):
+        rotate_after_restart(w)
+    w.fake.restart("graceful")
+    rec = w.record()
+    old = rec["canary"]
+    del rec["canary_seq"]
+    rec["pending_canary"] = {"name": old["name"], "nonce": "a" * 32, "seq": old["seq"], "image": rec["canary_image"]}
+    put_record(w, rec)
+    before = set(w.fake.containers)
+    cid = w.open().rotate_epoch()
+    rec = w.record()
+    d = evs(w.journal(), "canary.pending_discarded")
+    C.check("journaled once, naming the recorded holder", [(e["name"], e["seq"], e["held_by"], e["reason"]) for e in d],
+            [(old["name"], old["seq"], old["id"], "name_held_by_recorded_canary")])
+    C.check("a fresh sequence above the stale one", (rec["canary"]["seq"], rec["canary_seq"]), (old["seq"] + 1, old["seq"] + 1))
+    C.check("exactly one new container: the new canary", set(w.fake.containers) - before, {cid})
+    C.true("the recorded old canary is kept, unchanged", old["id"] in w.fake.containers
+           and w.fake.containers[old["id"]]["Config"]["Labels"]["wf.nonce"] == old["nonce"])
+    C.check("no object carries the discarded nonce", [c for c in w.fake.containers.values() if c["Config"]["Labels"].get("wf.nonce") == "a" * 32], [])
+    C.check("no pending left", rec["pending_canary"], None)
+
+
+@case("C-seq4 negative controls: a name held by an object this record does not own is refused, never adopted or removed")
+def _():
+    w = W()
+    rotate_after_restart(w)
+    rec = w.record()
+    nxt = "%s%s-%d" % (R.CANARY_PREFIX, w.rid, rec["canary_seq"] + 1)
+    labels = {"wf.role": "canary", "wf.runtime": w.rid, "wf.nonce": "b" * 32}
+    foreign = raw_create(w, nxt, labels)
+    w.fake.restart("graceful")
+    C.check("a fresh allocation colliding with a foreign canary-looking object: ownership_mismatch",
+            refusal(lambda: w.rt.rotate_epoch()), ("ownership_mismatch", "canary_name_taken"))
+    C.true("the foreign object is untouched", foreign in w.fake.containers and w.fake.containers[foreign]["Config"]["Labels"] == labels)
+    rec = w.record()
+    C.check("the pending allocation stays (the collision is not resolved by guessing)", (rec["pending_canary"] or {}).get("name"), nxt)
+    C.check("... and a retry refuses the same way", refusal(lambda: w.rt.rotate_epoch()), ("ownership_mismatch", "canary_name_taken"))
+    # a stale pending whose name is held by a NON-recorded object (same name as the current canary is impossible, so: a
+    # pending naming a foreign object's name) is refused too: only a recorded holder allows the discard
+    w2 = W()
+    for _ in range(3):
+        rotate_after_restart(w2)
+    rec = w2.record()
+    fname = "%s%s-stale" % (R.CANARY_PREFIX, w2.rid)
+    f2 = raw_create(w2, fname, {"wf.role": "canary", "wf.runtime": w2.rid, "wf.nonce": "c" * 32})
+    rec["pending_canary"] = {"name": fname, "nonce": "d" * 32, "seq": rec["canary_seq"], "image": rec["canary_image"]}
+    put_record(w2, rec)
+    w2.fake.restart("graceful")
+    C.check("a pending held by an unrecorded object: ownership_mismatch", refusal(lambda: w2.open().rotate_epoch()),
+            ("ownership_mismatch", "canary_name_taken"))
+    C.check("no discard journaled", evs(w2.journal(), "canary.pending_discarded"), [])
+    C.true("the unrecorded object is untouched", f2 in w2.fake.containers)
+
+
+@case("C-seq5 interrupted allocation: the daemon created the pending canary, the record never saw it: adopted, no new sequence")
+def _():
+    w = W()
+    rotate_after_restart(w)
+    w.fake.restart("graceful")
+    rec = w.record()
+    seq = rec["canary_seq"] + 1
+    pend = {"name": "%s%s-%d" % (R.CANARY_PREFIX, w.rid, seq), "nonce": "e" * 32, "seq": seq, "image": rec["canary_image"]}
+    rec["pending_canary"], rec["canary_seq"] = pend, seq
+    put_record(w, rec)
+    made = raw_create(w, pend["name"], {"wf.role": "canary", "wf.runtime": w.rid, "wf.nonce": pend["nonce"]}, R.CANARY_CMD)
+    cid = w.open().rotate_epoch()
+    rec = w.record()
+    C.check("the created canary is adopted and started", (cid, w.fake.containers[cid]["State"]["Running"]), (made, True))
+    C.check("its sequence, the counter unchanged", (rec["canary"]["seq"], rec["canary_seq"]), (seq, seq))
+    C.check("idempotent: rotating again changes nothing", w.rt.rotate_epoch(), made)
+    # a crash before the create: the pending is reused by name and nonce, not reallocated
+    w.fake.restart("graceful")
+    rec = w.record()
+    seq2 = rec["canary_seq"] + 1
+    rec["pending_canary"] = {"name": "%s%s-%d" % (R.CANARY_PREFIX, w.rid, seq2), "nonce": "f" * 32, "seq": seq2, "image": rec["canary_image"]}
+    rec["canary_seq"] = seq2
+    put_record(w, rec)
+    cid2 = w.open().rotate_epoch()
+    rec = w.record()
+    C.check("a pending never created is created as recorded", (rec["canary"]["seq"], w.fake.containers[cid2]["Config"]["Labels"]["wf.nonce"], rec["canary_seq"]),
+            (seq2, "f" * 32, seq2))
+
+
+@case("C-seq6 concurrent rotations (two Runtime objects, two threads) start exactly one canary")
+def _():
+    w = W()
+    for _ in range(R.EPOCH_HISTORY):
+        rotate_after_restart(w)
+    w.fake.restart("graceful")
+    before = set(canaries(w))
+    import time as _time
+    from forgeworker.clock import MonotonicClock
+    real = dict(clock=MonotonicClock(), sleeper=_time.sleep)   # real waits: a contended rt.lock is waited for, not timed out
+    a, b, c = w.open(**real), w.open(**real), w.open(**real)
+    out, errs = [], []
+    def go(rt):
+        try:
+            out.append(rt.rotate_epoch())
+        except Exception as e:  # noqa: BLE001
+            errs.append(repr(e))
+    ts = [threading.Thread(target=go, args=(rt,)) for rt in (a, b, c)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(30)
+    C.check("no error", errs, [])
+    C.check("all three return the same epoch", len(set(out)), 1)
+    C.check("exactly one new canary", len(set(canaries(w)) - before), 1)
+    C.check("one epoch.changed for it", len([e for e in evs(w.journal(), "epoch.changed") if e["to"] == out[0]]), 1)
+
+
+@case("C-seq7 the record's counter is validated: not an int, negative, or below a recorded sequence is a bad record")
+def _():
+    w = W()
+    rotate_after_restart(w)
+    good = w.record()
+    for label, val in (("a bool", True), ("negative", -1), ("a string", "3"), ("below the canary", good["canary"]["seq"] - 1)):
+        rec = dict(good, canary_seq=val)
+        put_record(w, rec)
+        C.check("canary_seq %s: refused" % label, refusal(lambda: w.open().rotate_epoch()), ("fs_unsafe_path", "bad_record"))
+    put_record(w, good)
+    C.check("restored: accepted", w.open().rotate_epoch(), good["canary"]["id"])
+
+
 # ═══ D. the fence hooks (plan §8.2; I10) ═════════════════════════════════════════════════════════
 @case("D1 may_execute carries runtime, daemon, endpoint and daemon_epoch")
 def _():

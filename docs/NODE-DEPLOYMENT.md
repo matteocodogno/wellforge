@@ -178,6 +178,15 @@ in-worker digest check are WF-008C (its AC-6.2, transferred on 2026-12-13), as i
   socket, a look-alike canary, a missing canary image, a retired runtime) refuses `runtime_unavailable`. While the node is
   idle its status can still say `ready` after the daemon restarted: the epoch is checked at the next dispatch, before any
   container is created.
+- **Epoch canaries are numbered by a stored counter (WF-008C, integration.md §7.61).** Each canary is named
+  `wf-canary-<runtime>-<n>`, with `n` taken from `canary_seq` in the runtime record. The counter only increases; it is
+  written together with the pending allocation, before the create. The retained history (`epochs`, the last 16) no
+  longer decides the number: a node rotated more than 16 times once reused a name and then refused every start
+  (`epoch_ownership_mismatch`). A record from before this fix gets a counter above every sequence it names. A pending
+  allocation whose name is held by a canary the record owns (by its recorded id) is discarded, journaled
+  `canary.pending_discarded`, and replaced once; nothing is adopted, stopped or removed. A name held by any object the
+  record does not own is still refused. Old canaries are kept, as before: every daemon restart leaves one exited
+  container.
 - **Capability gate.** Only `none` and `run-local` are granted; `unrestricted` is never written or accepted by
   `forge-node`. Controlled egress (WF-008C) is available only when its catalogue is installed and valid and the pinned
   enforcement image is provisioned (doctor's `egress` check is ok, reason `ready`); `cloud_connected` stays

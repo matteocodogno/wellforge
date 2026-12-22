@@ -243,6 +243,8 @@ domain fronting are not prevented. The node side is integrated:
   (`egress_guard_unverified`) without a fresh status. A loss stays failed closed, across restarts and reboots, until root
   runs `forge-node egress-guard recover`, which verifies enforcement again before re-arming. Containers cannot open `AF_VSOCK` to the hypervisor (Docker's
   default seccomp profile);
+- a new daemon epoch after every same-identity Docker restart, started by the node before it dispatches; epoch canaries
+  are numbered by a stored, only-increasing counter, so any number of restarts never reuses a name;
 - one root-owned, single-use authorization per credential-bearing attempt (`forge-node authorize-attempt`), consumed
   once in the run store;
 - delivery of an authorized credential into the isolated worker, with an in-worker digest check;
