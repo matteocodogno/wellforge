@@ -767,6 +767,22 @@ def _():
     C.true("the adopted canary is running and current", w.fake.containers[new]["State"]["Running"] and w.rt.current_epoch(w.client()) == new)
 
 
+@case("C5b two rotations racing (both read 'not running' before the hold): the second starts no second canary")
+def _():
+    w = W()
+    old = w.record()["canary"]["id"]
+    w.fake.restart("graceful")
+    st = w.rt.canary_state(w.client(), old)               # what the losing rotation read before the hold
+    C.check("the old canary exited", st.running, False)
+    won = w.rt.rotate_epoch()                             # the winner (e.g. quiesce's barrier canary)
+    n = len(w.fake.containers)
+    got = w.rt._start_canary(w.record(), canary_image=w.record()["canary_image"], previous=(old, st))
+    C.check("the loser returns the winner's running canary", got, won)
+    C.check("no second canary container", len(w.fake.containers), n)
+    C.check("the ledger still names the winner; one epoch recorded per rotation", (w.record()["canary"]["id"],
+            len(w.record()["epochs"])), (won, 2))
+
+
 @case("C6 a canary name taken by a foreign container is ownership_mismatch")
 def _():
     w = W()

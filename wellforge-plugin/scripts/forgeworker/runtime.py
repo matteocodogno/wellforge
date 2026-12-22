@@ -648,6 +648,13 @@ class Runtime:
         with self._hold(["containers.create", "containers.start"], allow=("registering", "active"), purpose="canary") as h:
             rec = self._read_record()
             pend = rec.get("pending_canary")
+            if previous is not None and pend is None:
+                # WF-008C §7.58 (security review L1): `rotate_epoch` read the canary before this hold; another rotation
+                # (the node's, or quiesce's barrier canary) may have completed since. Re-checked under the hold: a
+                # running recorded canary is the epoch, and no second canary is started.
+                now = self._canary_state(client, rec["canary"]["id"], h.deadline)
+                if now.running:
+                    return rec["canary"]["id"]
             if pend is None:
                 seq = len(rec["epochs"]) + 1
                 pend = {"name": "%s%s-%d" % (CANARY_PREFIX, self.runtime_id, seq), "nonce": self._token(), "seq": seq,

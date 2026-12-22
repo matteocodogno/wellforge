@@ -321,7 +321,10 @@ class FakeSeams(SV.RealSeams):
 
     def probe_runtime(self, runtime):
         self.probe_times.append(self.clock())
-        return self.probes.pop(0) if len(self.probes) > 1 else self.probes[0]
+        cur = self.probes.pop(0) if len(self.probes) > 1 else self.probes[0]
+        if isinstance(cur, BaseException):
+            raise cur
+        return cur
 
     def rotate_epoch(self, runtime):
         """WF-008C §7.58: `rotations` is a list of results (an exception is raised); default: a new epoch id."""
@@ -696,7 +699,8 @@ code, sx = started(w, probes=[cont(epoch=None)], on_wait=lambda stop: phases.app
 C.check("continuous without a running epoch canary: the node starts one (once, on its own runtime), then ready",
         (code, w.status()["phase"], rotations(sx)), (EXIT_STOPPED, "stopping", [("rotate_epoch", True)]))
 C.check("... the rotation comes before the target (ready is never written without an epoch)",
-        sx.calls.index(("rotate_epoch", True)) < sx.calls.index(("target", "none")), True)
+        ("rotate_epoch", True) in sx.calls and ("target", "none") in sx.calls
+        and sx.calls.index(("rotate_epoch", True)) < sx.calls.index(("target", "none")), True)
 phases = []
 code, sx = started(w, probes=[cont(epoch=None)], stop_after=4,     # 3 waits in the runtime wait, the 4th in the target
                    rotations=[WorkerError("continuity_lost", "lost", {}), WorkerError("timeout", "rt.lock held", {}),
@@ -706,7 +710,7 @@ C.check("a transient rotation failure (continuity_lost, lock timeout, daemon 5xx
         (code, w.status()["phase"], len(rotations(sx))), (EXIT_STOPPED, "stopping", 4))
 C.check("... waiting_runtime while the epoch is being started, ready only after it runs", phases,
         ["waiting_runtime"] * 3 + ["ready"])
-code, sx = started(w, probes=[cont(epoch=None)], stop_after=None, rotations=[WorkerError("timeout", "rt.lock held", {})])
+code, sx = started(w, probes=[cont(epoch=None)], stop_after=50, rotations=[WorkerError("timeout", "rt.lock held", {})])
 C.check("an epoch that can never be started within runtime.wait_s: exit 75 runtime_unavailable/timeout (bounded, no ready)",
         (code, w.status()["phase"], w.status()["code"], w.status()["reason"]),
         (EXIT_TRANSIENT, "runtime_unavailable", "runtime_unavailable", "timeout"))
@@ -715,7 +719,7 @@ for desc, err, want in (("ownership_mismatch (a look-alike canary)", WorkerError
                         ("fs_unsafe_path (the ledger replaced)", WorkerError("fs_unsafe_path", "lock", {}), "epoch_unavailable"),
                         ("runtime_retired", WorkerError("runtime_retired", "retired", {}), "retired"),
                         ("a daemon 404 (the canary image is gone)", DA.DockerApiError(404, "no such image"), "epoch_start_refused")):
-    code, sx = started(w, probes=[cont(epoch=None)], stop_after=None, rotations=[err])
+    code, sx = started(w, probes=[cont(epoch=None)], stop_after=50, rotations=[err])
     C.check("a definite rotation failure, %s: a permanent refusal (exit 0), never ready" % desc,
             (code, w.status()["phase"], w.status()["code"], w.status()["reason"], len(rotations(sx))),
             (EXIT_STOPPED, "refused", "runtime_unavailable", want, 1))
@@ -917,6 +921,7 @@ try:
     class RealWiring(FakeSeams):
         load_node = staticmethod(SV.RealSeams.load_node)
         probe_runtime = staticmethod(SV.RealSeams.probe_runtime)
+        rotate_epoch = staticmethod(SV.RealSeams.rotate_epoch)
 
         def check_invocation(self, node):
             N.check_invocation(node, session="scheduler", unattended=True, accounts=Accounts(), console=Console())
@@ -943,6 +948,30 @@ try:
                        node, euid=EUID + 7, session="scheduler", unattended=True, accounts=Accounts(), console=Console())})(w))
     C.check("real check_invocation with another euid: identity_conflict, exit 0",
             (code, w.status()["code"], w.status()["reason"]), (EXIT_STOPPED, "identity_conflict", "not_service_uid"))
+
+    # WF-008C §7.58, end to end through the real seams: the daemon restarts with the same identity (the epoch canary
+    # exits), the real check_continuity answers continuous without an epoch, the real Runtime.rotate_epoch starts the
+    # next canary before ready; the old canary is kept. Negative control: before the fix this reached ready with no
+    # canary running (every later create refused epoch_changed).
+    led = R.Runtime.open(w.lay.state_dir, "wellforge-node", data_root_reader=N.identity_reader(disk), allow_sticky=True)
+    old = led._read_record()["canary"]["id"]
+    led.close()
+    fake.restart("graceful")
+    C.check("after the graceful daemon restart the old canary no longer runs", fake.containers[old]["State"]["Running"], False)
+    sx = RealWiring(w, stop_after=1)
+    code = SV.main(w.argv("--credentials-fd", str(payload_fd({SLOT: VAL}))), seams=sx)
+    led = R.Runtime.open(w.lay.state_dir, "wellforge-node", data_root_reader=N.identity_reader(disk), allow_sticky=True)
+    new = led._read_record()["canary"]["id"]
+    led.close()
+    C.check("real seams: ready after a same-identity daemon restart (then stopping)", (code, w.status()["phase"]),
+            (EXIT_STOPPED, "stopping"))
+    C.check("... a new epoch canary was started and runs; the old one is kept (exited)",
+            (new != old, fake.containers[new]["State"]["Running"], old in fake.containers), (True, True, True))
+    before = len(fake.requests)
+    sx = RealWiring(w, stop_after=1)
+    code = SV.main(w.argv("--credentials-fd", str(payload_fd({SLOT: VAL}))), seams=sx)
+    C.check("a second start with the epoch running: ready, and the daemon saw only reads (no second canary)",
+            (code, [r["method"] for r in fake.requests[before:] if r["method"] not in ("GET", "HEAD")]), (EXIT_STOPPED, []))
 
     fake.stop()
     sx = RealWiring(w, stop_after=None)
@@ -1069,6 +1098,24 @@ for desc, probe, rot, want in (
     st = w.status()
     C.check("dispatch, %s: %s" % (desc, "/".join(map(str, want[1:]))), (code, st["phase"], st["code"], st["reason"]), want)
     C.check("dispatch, %s: nothing dispatched" % desc, served, [])
+# QE (4f2c559) item 1: the check at ready (the second probe) finds the daemon gone right after the wait: exit 75, the
+# consecutive-failure count raised, never ready
+w = sched_world()
+code, sx = sched_run(w, stop_after=None, target_fn=target_with(fake_serve), probes=[cont(), cont("unknown", "daemon_unavailable")])
+st = w.status()
+C.check("the check at ready: the daemon gone after the wait -> exit 75 runtime_unavailable, failures 1, the target never runs",
+        (code, st["phase"], st["code"], st["reason"], st["failures"], called(sx, "target")),
+        (EXIT_TRANSIENT, "runtime_unavailable", "runtime_unavailable", "runtime_waiting", 1, False))
+# QE item 4: the probe itself raises at dispatch (a transient error, or the runtime retired meanwhile)
+for desc, exc, want in (("a probe error", WorkerError("unverifiable", "socket", {}),
+                         (EXIT_TRANSIENT, "runtime_unavailable", "runtime_unavailable", "runtime_unverified")),
+                        ("the runtime retired", WorkerError("runtime_retired", "retired", {}),
+                         (EXIT_STOPPED, "refused", "runtime_unavailable", "retired"))):
+    w = sched_world()
+    code, sx = sched_run(w, stop_after=None, target_fn=target_with(fake_serve), probes=[cont(), cont(), exc])
+    st = w.status()
+    C.check("dispatch, %s from the probe: %s" % (desc, "/".join(map(str, want[1:]))),
+            (code, st["phase"], st["code"], st["reason"]), want)
 # ... through the real dispatch wrapper (forgesched.serve.guarded -> DispatchRefused), as production calls it: the epoch's
 # Transient stays transient (exit 75), it is not turned into a permanent identity refusal.
 from forgesched import serve as FSV
