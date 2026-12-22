@@ -396,10 +396,12 @@ caller's uid cannot read is `unverifiable` (never ok) and names the user who can
 `NodeError` codes (closed set): `artifact_unverified`, `bundle_unverified`, `install_unsafe`, `identity_conflict`,
 `identity_unverifiable`, `not_root`, `not_quiescent`, `schema_incompatible`, `credential_unavailable`, `slot_refused`,
 `profile_mismatch`, `runtime_unavailable`, `closure_unverified`, `service_definition_mismatch`, `unsupported_platform`,
-`config_invalid`, `image_store_unsupported`, `image_store_migration_required`, `egress_guard_unverified`. Each carries an
+`config_invalid`, `image_store_unsupported`, `image_store_migration_required`, `egress_guard_unverified`,
+`egress_guard_failed_closed`. Each carries an
 operator action string. (`image_store_*`: WF-008C amendment of 2026-12-14, see "Amendment: the runtime's image store"
 below. `egress_guard_unverified`: WF-008C amendment of 2026-12-22, the guest-local egress guard, see
-specs/20261211-controlled-egress/decisions.md D1 amendment.)
+specs/20261211-controlled-egress/decisions.md D1 amendment; `egress_guard_failed_closed`: the durable fail-closed marker,
+WF-008C integration.md §7.60.)
 
 ## 9. AC → evidence
 
