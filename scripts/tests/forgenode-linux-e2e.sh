@@ -876,6 +876,11 @@ getent passwd wellforge >/dev/null && RES="$RES user:wellforge"
 for g in wellforge wellforge-ops; do getent group "$g" >/dev/null && RES="$RES group:$g"; done
 for p in /opt/wellforge /etc/wellforge /var/lib/wellforge /etc/systemd/system/wellforge-node.service /etc/systemd/user/wellforge-docker.service /etc/tmpfiles.d/wellforge.conf /run/wellforge; do sudo test -e "$p" && RES="$RES path:$p"; done
 systemctl list-unit-files 'wellforge*' --no-legend | grep -q . && RES="$RES unit-files"
+# the egress guard (WF-008C D1 amendment): its units, runtime directory, nft table and resolved drop-in go with the node
+for p in /etc/systemd/system/wellforge-egress-guard.service /etc/systemd/system/wellforge-egress-guard-check.service \
+         /etc/systemd/system/wellforge-egress-guard-check.timer /run/wellforge-egress-guard \
+         /etc/systemd/resolved.conf.d/90-wellforge-egress-guard.conf; do sudo test -e "$p" && RES="$RES path:$p"; done
+sudo nft list table inet wellforge_egress_guard >/dev/null 2>&1 && RES="$RES nft-table:wellforge_egress_guard"
 sudo systemctl is-active --quiet "user@$WF_UID.service" && RES="$RES user-manager-active"
 pgrep -u "$WF_UID" >/dev/null 2>&1 && RES="$RES processes-of-uid-$WF_UID"
 say "leftovers: ${RES:-none}"

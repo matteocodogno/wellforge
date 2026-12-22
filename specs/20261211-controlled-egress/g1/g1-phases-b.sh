@@ -87,7 +87,8 @@ cat_restore() {
 # WF-008C D1 amendment (operator decision 2026-12-22): the guest-local egress guard (forgenode/egressguard.py), root-owned
 # nftables rules that drop every non-global destination of the service identity's sockets (slirp4netns carries every
 # container's traffic as that uid) in the kernel, independently of the relay; one exact exception, the guest's stub
-# resolver 127.0.0.53:53 over UDP and TCP. The driver only reads it here and judges with the installed module's own verify.
+# resolver 127.0.0.53:53 over UDP only (TCP to it is dropped). The driver only reads it here and judges with the installed
+# module's own verify.
 EGT="inet wellforge_egress_guard"
 guard_list() { nft -j list table $EGT 2>/dev/null; }
 # the installed module's verify, as root (the guard's own check), as JSON {problems, evidence, digest, now}
@@ -120,8 +121,10 @@ phase_resolver() {
   ss -Hltnp 'sport = :53' > "$G1/work/resolver-ss-tcp.txt" 2>&1 || true
   cat "$guard_status_file" > "$G1/work/resolver-status.json" 2>/dev/null || printf '{}' > "$G1/work/resolver-status.json"
   st="$(stat -c '%u %g %a' "$guard_status_file" 2>/dev/null || echo missing)"; printf '%s\n' "$st" > "$G1/work/resolver-status-stat.txt"
+  journalctl -u wellforge-egress-guard.service -o cat --no-pager 2>/dev/null | grep -E 'uid_probe ' | tail -n 5 \
+    > "$G1/work/resolver-guard-journal.txt" || true
   now="$(date +%s.%N)"
-  njudge resolver judge-resolver --verify "$G1/work/resolver-verify.json" --resolv "$G1/work/resolver-resolv.conf" \
+  njudge resolver judge-resolver --journal "$G1/work/resolver-guard-journal.txt" --verify "$G1/work/resolver-verify.json" --resolv "$G1/work/resolver-resolv.conf" \
     --ss-udp "$G1/work/resolver-ss-udp.txt" --ss-tcp "$G1/work/resolver-ss-tcp.txt" --status "$G1/work/resolver-status.json" \
     --status-stat "$G1/work/resolver-status-stat.txt" --now "$now" --uid "$WF_UID" \
     --digest "$(jq_py digest < "$G1/work/resolver-verify.json")" || die resolver "the resolver exception is not verified (lines above)"

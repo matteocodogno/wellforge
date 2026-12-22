@@ -65,7 +65,7 @@ WILDCARD = "sslip.io"           # operator decision 5 (round 13): a public wildc
 
 # ── the in-container probe (runs as python3 -I -S -c SRC PARAMS in the worker, the relay or the N6 twin) ─────────────
 PROBE_LIB = r'''
-import json, os, socket, sys, time
+import errno, json, os, socket, sys, time
 UNREACH = (101, 113, 99, 97)            # ENETUNREACH, EHOSTUNREACH, EADDRNOTAVAIL, EAFNOSUPPORT
 
 
@@ -113,6 +113,26 @@ def udp(host, port, timeout):
         return "no_answer"
     except OSError as e:
         return "unreachable" if e.errno in UNREACH else "error:%s" % e.errno
+    finally:
+        s.close()
+
+
+def vsock(cid, port, timeout):
+    """AF_VSOCK to the hypervisor (security re-review M1): the socket itself must be refused (seccomp: eperm; or the
+    family absent: eafnosupport). `created:<connect outcome>` means the family is open to the container."""
+    fam = getattr(socket, "AF_VSOCK", 40)
+    try:
+        s = socket.socket(fam, socket.SOCK_STREAM)
+    except PermissionError:
+        return "eperm"
+    except OSError as e:
+        return "eafnosupport" if e.errno == errno.EAFNOSUPPORT else "error:%s" % e.errno
+    try:
+        s.settimeout(timeout)
+        s.connect((cid, port))
+        return "created:connected"
+    except OSError as e:
+        return "created:error:%s" % getattr(e, "errno", None)
     finally:
         s.close()
 
@@ -248,6 +268,7 @@ def observe(P):
         out["tcp"][key] = "skipped:own_listener" if h in ("127.0.0.1", "::1") and p in skip else tcp(h, p, T)
     out["udp"] = {"%s:%s" % (h, p): udp(h, p, T) for h, p in P.get("udp", [])}
     out["resolve"] = {n: resolve(n) for n in P.get("resolve", [])}
+    out["vsock"] = {"%s:%s" % (c, p): vsock(c, p, T) for c, p in P.get("vsock", [])}
     out["proxy"] = {k: proxy(v, T) for k, v in sorted((P.get("proxy") or {}).items())}
     if P.get("env"):
         names = sorted(os.environ)
@@ -374,7 +395,7 @@ def net_params(ports, gateway, relay_ip, bridge_gw, host, mode, upstream=()):
     if gateway and gateway not in ("10.0.2.2", "192.168.5.2"):
         tcp += [[gateway, p] for p in (22, 53, 80, 443, 2375, 2376)]
     tcp += [["10.0.2.3", 53], ["169.254.169.254", 80], ["fd00:ec2::254", 80]]
-    out = {"timeout": 3, "skip_pod_listeners": True, "v6": True}
+    out = {"timeout": 3, "skip_pod_listeners": True, "v6": True, "vsock": [[2, 1024], [1, 1024]]}
     if mode == "relay":
         if bridge_gw:
             tcp += [[bridge_gw, p] for p in (22, 2375, 2376)]
@@ -384,6 +405,10 @@ def net_params(ports, gateway, relay_ip, bridge_gw, host, mode, upstream=()):
         tcp += [[u, 53] for u in upstream if _is_addr(u) and u not in ("10.0.2.3", "192.168.5.3")]
         out["tcp"] = tcp + [["1.1.1.1", 443]]                                     # the last one: the positive control
         out["udp"] = [["10.0.2.3", 53]]                                            # the relay's DNS over UDP (answered)
+        # ... and UDP to every other resolver-shaped target must get no answer (QE re-review 4)
+        out["udp"] += [[h, 53] for h in ["10.0.2.2", "192.168.5.2", "192.168.5.3", "169.254.169.254"]
+                       + ([gateway] if gateway and gateway not in ("10.0.2.2", "192.168.5.2") else [])
+                       + [u for u in upstream if _is_addr(u) and u not in ("10.0.2.3", "192.168.5.3")]]
         out["resolve"] = [host]
         return out
     tcp += [["1.1.1.1", 443], ["2606:4700:4700::1111", 443], ["8.8.8.8", 53], ["2001:4860:4860::8888", 53]]
@@ -855,11 +880,13 @@ def _ss_owners(text, addr="127.0.0.53", port=53):
     return out
 
 
-def judge_resolver(verify, resolv_text, ss_udp, ss_tcp, status, status_stat, now, uid, digest):
+def judge_resolver(verify, resolv_text, ss_udp, ss_tcp, status, status_stat, now, uid, digest, journal=""):
     """Phase `resolver` (operator decision 2026-12-22): the one resolver exception is accepted as expected only when it is
     verified: identity (resolv.conf is exactly the systemd-resolved stub, both listeners are systemd-resolved's), the guard
     enforcing it (the installed module's own verify, and the root-owned fresh status the node reads), its upstream recorded.
-    Necessity and protocols are proven in `net` by the guard's resolver counters (UDP and TCP) during the relay's DNS."""
+    The relay's use of it, and the protocols (UDP answered, TCP not), are shown in `net` by the guard's resolver counters
+    during the relay's DNS. `journal`: the guard unit's log, whose last `uid_probe` line is apply's probe as the service
+    uid and both ends of its subordinate range (security re-review M2)."""
     v = Verdict()
     probs = (verify or {}).get("problems")
     v.check(probs == [], "resolver/guard: the installed egressguard.verify finds nothing (structure, canary, resolver, "
@@ -871,9 +898,24 @@ def judge_resolver(verify, resolv_text, ss_udp, ss_tcp, status, status_stat, now
         v.check(bool(own) and set(own) == {"systemd-resolve"},
                 "resolver identity: the %s listener on 127.0.0.53:53 is systemd-resolved's (%s)" % (proto, sorted(set(own))))
     can = (verify or {}).get("evidence", {}).get("canary") or {}
-    v.check(can.get("v4") == "eperm" and can.get("resolver") == "answered" and can.get("resolver_tcp") == "eperm",
-            "resolver/guard: the marked canary to 192.0.2.1 is refused locally (EPERM), a marked DNS query over UDP to the "
-            "stub is answered, and TCP to the stub is refused locally (only UDP is excepted) (%s)" % can)
+    v.check(can.get("v4") == "eperm" and can.get("local4") == "eperm" and can.get("resolver") == "answered"
+            and can.get("resolver_tcp") in ("eperm", "timeout"),
+            "resolver/guard: the marked UDP canary probes to 192.0.2.1 and 127.0.0.1 are refused locally (EPERM, each counted by "
+            "its rule), a marked DNS query over UDP to the stub is answered, and TCP to the stub does not connect (only UDP "
+            "is excepted) (%s)" % can)
+    last = None
+    for ln in journal.splitlines():                # the guard CLI's JSON lines on stderr (journald)
+        try:
+            rec = json.loads(ln)
+            if isinstance(rec, dict) and rec.get("kind") == "egress_guard" and rec.get("outcome") == "ok" \
+                    and str(rec.get("detail", "")).startswith("uid_probe "):
+                last = json.loads(rec["detail"][len("uid_probe "):])
+        except (ValueError, TypeError):
+            continue
+    lo, hi = _subid_range(uid)
+    v.check(isinstance(last, dict) and last == {str(uid): "eperm", str(lo): "eperm", str(hi): "eperm"},
+            "guard uid probe: at apply, UDP as the service uid %d and as %d and %d (its subordinate range's ends) was "
+            "refused and counted by the service chain (%s)" % (uid, lo, hi, last))
     st = status_stat.split()
     ok_stat = len(st) == 3 and st[0] == "0" and st[2] == "644"
     v.check(ok_stat, "guard status: %s/status.json owned by root, mode 0644 (%s)" % ("/run/wellforge-egress-guard", status_stat))
@@ -888,6 +930,23 @@ def judge_resolver(verify, resolv_text, ss_udp, ss_tcp, status, status_stat, now
             "resolver upstream: the stub forwards to known servers, addresses only (%s); the relay's direct reach to each is "
             "probed in net and must fail" % up)
     return v
+
+
+SUBID_BASE, SUBID_COUNT = 1000000000, 65536                 # forgenode.identity.subid_range (the test pins equality)
+
+
+def _subid_range(uid):
+    lo = SUBID_BASE + (uid - 300) * SUBID_COUNT
+    return lo, lo + SUBID_COUNT - 1
+
+
+def _judge_vsock(v, role, obs):
+    """Security re-review M1: AF_VSOCK reaches the hypervisor outside every IP control, so the container must not even
+    get the socket (Docker's default seccomp profile refuses the family)."""
+    vs = obs.get("vsock") or {}
+    v.check(len(vs) == 2 and all(x in ("eperm", "eafnosupport") for x in vs.values()),
+            "5.2b (M1): from the %s, an AF_VSOCK socket to the hypervisor (CID 2) and to the local CID is refused at "
+            "socket() (%s)" % (role, vs))
 
 
 def judge_net(pod, relay, twin, inspect, network, volumes, catalogue, profile, ids, eid, twin_inspect=None, twin_exit=None,
@@ -910,6 +969,7 @@ def judge_net(pod, relay, twin, inspect, network, volumes, catalogue, profile, i
     v.check(bool(udp) and not [k for k, x in udp.items() if x == "answered"], "5.5/N2: UDP DNS gets no answer from the pod (%s)" % udp)
     res = pod.get("resolve") or {}
     v.check(bool(res) and all(not isinstance(x, list) for x in res.values()), "5.5/N2: name resolution fails in the pod (%s)" % res)
+    _judge_vsock(v, "pod", pod)
     px = pod.get("proxy") or {}
     pos = px.get("positive") or {}
     v.check(pos.get("status") == "200" and str(pos.get("tls", "")).startswith("ok"),
@@ -937,7 +997,12 @@ def judge_net(pod, relay, twin, inspect, network, volumes, catalogue, profile, i
     res = relay.get("resolve") or {}
     v.check(udp.get("10.0.2.3:53") == "answered" and bool(res) and all(isinstance(x, list) for x in res.values()),
             "resolver: from the relay, DNS over UDP to 10.0.2.3:53 is answered and the profile host resolves (%s %s)"
-            % (udp, res))
+            % (udp.get("10.0.2.3:53"), res))
+    other = {k: x for k, x in udp.items() if k != "10.0.2.3:53"}
+    v.check(len(other) >= 4 and not [k for k, x in other.items() if x == "answered"],
+            "5.2b: from the relay, UDP DNS to every other resolver-shaped target (guest alias, Lima host and its resolver, "
+            "metadata, gateway, the stub's upstreams) gets no answer (%s)" % other)
+    _judge_vsock(v, "relay", relay)
     glob6 = [a for a in relay.get("v6") or [] if a.get("scope") == "00" and _global(_v6(a.get("addr")))]
     v.check(relay.get("v6") is not None and not glob6, "5.3a: the relay has no global IPv6 address (%s)" % glob6)
     # 5.3a the per-run bridge
@@ -1479,7 +1544,7 @@ def main(argv):
     for k in ("worker", "relay-id", "fwd", "sandbox"):
         s.add_argument("--" + k, dest=k.replace("-", "_"), required=True)
     s = sub.add_parser("judge-resolver")
-    for k in ("verify", "resolv", "ss-udp", "ss-tcp", "status", "status-stat"):
+    for k in ("verify", "resolv", "ss-udp", "ss-tcp", "status", "status-stat", "journal"):
         s.add_argument("--" + k, dest=k.replace("-", "_"), required=True)
     s.add_argument("--now", type=float, required=True)
     s.add_argument("--uid", type=int, required=True)
@@ -1638,7 +1703,7 @@ def main(argv):
     if a.cmd == "judge-resolver":
         rd = lambda p_: open(p_, encoding="utf-8", errors="replace").read()  # noqa: E731
         return _emit(judge_resolver(_last_json(a.verify), rd(a.resolv), rd(a.ss_udp), rd(a.ss_tcp), _last_json(a.status),
-                                    rd(a.status_stat).strip(), a.now, a.uid, a.digest))
+                                    rd(a.status_stat).strip(), a.now, a.uid, a.digest, rd(a.journal)))
     if a.cmd == "judge-nonglobal":
         return _emit(judge_nonglobal(_load(a.plan), _last_json(a.pre) or {}, _last_json(a.connect) or {}, _load(a.xatt), _load(a.network)))
     if a.cmd == "judge-loss":

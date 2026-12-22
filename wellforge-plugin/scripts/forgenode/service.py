@@ -605,7 +605,7 @@ def _start(args, run, cfg, stop):
         verify_identity = None
         if lay.platform == "linux":
             def verify_identity():
-                _check_egress_guard(sx, cfg, run)
+                _check_egress_guard(sx, cfg, run, stop)
                 _check_runtime(sx, cfg, run, stop)
                 _check_image_store(sx, rt, run, stop)
             try:
@@ -675,11 +675,20 @@ def _check_runtime(sx, cfg, run, stop):
         raise Refusal("identity_conflict", "runtime_identity")
 
 
-def _check_egress_guard(sx, cfg, run):
+GUARD_RECHECK_S = 6                              # longer than one check interval: a late tick is re-read, not fatal
+GUARD_RECHECK_REASONS = ("status_missing", "status_stale")
+
+
+def _check_egress_guard(sx, cfg, run, stop=None):
     """WF-008C D1 amendment (2026-12-22): the guest-local egress guard (forgenode/egressguard.py) must be proven enforced
     for this service uid, with this policy, by a root-owned status fresher than STATUS_MAX_AGE_S. Before `ready` and before
-    every dispatch; never waited for, never assumed: a missing, stale or foreign status refuses."""
+    every dispatch; never assumed. A missing or stale status is re-read once after GUARD_RECHECK_S (a late timer tick or a
+    status being replaced, security re-review L3); it, and any other reason (foreign, other policy, not enforced), then
+    refuses."""
     reason = sx.egress_guard(cfg["service"]["uid"])
+    if reason in GUARD_RECHECK_REASONS and stop is not None:
+        stop.wait(GUARD_RECHECK_S)
+        reason = sx.egress_guard(cfg["service"]["uid"])
     if reason is not None:
         run.line("refused", "egress_guard_unverified", "%s -> see forge-node doctor (egress_guard)" % reason)
         raise Refusal("egress_guard_unverified", reason)

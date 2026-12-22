@@ -557,6 +557,20 @@ for reason in ("status_missing", "status_unsafe", "status_unreadable", "status_n
     rec, verdict = doctor_view(wl)
     C.check("egress guard: %s -> doctor reads the refusal with its code" % reason, (verdict["outcome"], verdict.get("code")),
             ("fail", "egress_guard_unverified"))
+# a missing or stale status is re-read once after GUARD_RECHECK_S (a late timer tick, security re-review L3); any other
+# reason is never re-read. Negative control: at 3e88ceb a single stale read refuses at once.
+for reason in ("status_stale", "status_missing"):
+    code, sx = run(wl, env=LENV, guard=[reason, None])
+    C.true("egress guard: one %s read, then a fresh one after the bounded wait -> ready (not refused)" % reason,
+           wl.status()["phase"] == "stopping" and sum(1 for c in sx.calls if c == ("egress_guard", UID)) >= 2
+           and sx.stop.waits >= 1 and any("ready" in ln for ln in sx.lines))
+for reason in ("policy_mismatch", "status_other_uid", "status_not_enforced", "status_unsafe"):
+    code, sx = run(wl, env=LENV, guard=[reason, None])
+    C.check("egress guard: %s is never re-read: refused on the first answer" % reason,
+            (wl.status()["phase"], sum(1 for c in sx.calls if c == ("egress_guard", UID))), ("refused", 1))
+C.true("egress guard: the re-read waits longer than one check interval, less than the status's whole age",
+       SV.GUARD_RECHECK_S > __import__("forgenode.egressguard", fromlist=["x"]).CHECK_INTERVAL_S
+       and SV.GUARD_RECHECK_S < __import__("forgenode.egressguard", fromlist=["x"]).STATUS_MAX_AGE_S)
 w = World()
 fd = payload_fd({SLOT: VAL})
 try:

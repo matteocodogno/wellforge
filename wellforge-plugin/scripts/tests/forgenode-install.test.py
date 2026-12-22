@@ -561,6 +561,24 @@ _k = [s_.kind + (":" + s_.args.get("key") if s_.args.get("key") else "") for s_ 
 C.true("linux uninstall removes the egress guard last: after linger ends, timer then unit, then its table (D1 amendment)",
        _k.index("disable_linger") < _k.index("unload_service:egress_guard_timer") < _k.index("unload_service:egress_guard_unit")
        < _k.index("remove_egress_guard") and _k.index("unload_service:node_unit") < _k.index("disable_linger"))
+_rroot = T.make_tmp()
+_rx = I.StagingExecutor(_rroot)
+_di = _rroot + "/etc/systemd/resolved.conf.d/90-wellforge-egress-guard.conf"
+os.makedirs(os.path.dirname(_di), exist_ok=True)
+with open(_di, "w") as _f:
+    _f.write("[Resolve]\nLLMNR=no\n")
+_rx._do_remove_egress_guard(uid=401)
+_cm = [c[0] for c in _rx.commands]
+C.true("remove_egress_guard: stops the user manager once more, THEN deletes the table (a lingering session, review I2)",
+       _cm.index([I.SYSTEMCTL, "stop", "user@401.service"]) < _cm.index(["/usr/sbin/nft", "delete", "table", "inet",
+                                                                          "wellforge_egress_guard"]))
+C.true("remove_egress_guard: removes the guard's resolved drop-in and restarts systemd-resolved (inside the root only)",
+       not os.path.exists(_di) and [I.SYSTEMCTL, "restart", "systemd-resolved.service"] in _cm)
+_rx = I.StagingExecutor(_rroot)
+_rx._do_remove_egress_guard(uid=401)
+T.cleanup(_rroot)
+C.true("remove_egress_guard: no drop-in -> resolved is not restarted",
+       [I.SYSTEMCTL, "restart", "systemd-resolved.service"] not in [c[0] for c in _rx.commands])
 C.true("linux uninstall removes the tmpfiles-created IPC dir (it is not in any installed tree)",
        any(x.kind == "remove_path" and x.args["path"] == lin.ipc_dir for x in _us))
 C.true("linux uninstall ends the user manager before removing the account (disable_linger precedes remove_user)",

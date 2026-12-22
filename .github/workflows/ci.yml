@@ -1747,6 +1747,8 @@ jobs:
         env:
           TMPDIR: /usr/local/wf-tmp
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-egress.test.py
+        env:
+          TMPDIR: /usr/local/wf-tmp
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-egressguard.test.py
         env:
           TMPDIR: /usr/local/wf-tmp
@@ -2321,9 +2323,10 @@ jobs:
           # the runner's own rootful dockerd is left alone: the node has its own rootless one, and the canary fixture is pulled into that one
           systemctl is-active docker || true
       # WF-008C D1 amendment (2026-12-22): the egress guard's ruleset in the REAL kernel, before the install loads its own:
-      # the real `nft -j` listing must pass the structure judge, the canary is refused locally, a matched uid gets EPERM
+      # the real `nft -j` listing must pass the structure judge, the UDP canaries are refused and counted by their own rules,
+      # the matched uid and both ends of its subordinate range get EPERM (the next uid and root do not), the full verify passes
       - name: forgenode-egressguard.test.py (real nft, root)
-        run: sudo env WF_EGRESS_GUARD_REAL=1 python3 -I wellforge-plugin/scripts/tests/forgenode-egressguard.test.py
+        run: sudo env WF_EGRESS_GUARD_REAL=1 python3 -I -B wellforge-plugin/scripts/tests/forgenode-egressguard.test.py
       - name: forgenode-linux-e2e.sh
         run: scripts/tests/forgenode-linux-e2e.sh 2>&1 | tee "$RUNNER_TEMP/e2e.log"; exit "${PIPESTATUS[0]}"
       - name: Evidence lines

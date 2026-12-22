@@ -9,7 +9,11 @@
     guest-local network enforcement control managed by the WellForge installer is permitted: the Linux egress guard
     (`forgenode/egressguard.py`, nftables table `inet wellforge_egress_guard`, root). It drops every non-global
     destination of the service identity's sockets (its uid and subordinate uids) and every local address of the node,
-    independently of the relay, with one verified exception (the guest's stub resolver 127.0.0.53:53, UDP only). It is verified at start, every 5 s and after restart, and fails closed. The
+    independently of the relay, with one verified exception (the guest's stub resolver 127.0.0.53:53, UDP only, with
+    LLMNR and mDNS off through the guard's own systemd-resolved drop-in). It is verified at start, every 5 s and after
+    restart, by refusals each counted by its own rule (and at apply by probes sent as the service uid and its
+    subordinate range), and fails closed. AF_VSOCK is outside IP: containers are kept from it by Docker's default seccomp
+    profile, probed in G1; service-identity processes outside a container are an accepted residual. The
     host firewall (the Mac's) is still never modified. Lima `networkOpts.hostLoopback: false` is defense in depth only,
     not the fix. The relay's own address policy is unchanged, and every original finding is kept.
   - Proxy variables are never the boundary.

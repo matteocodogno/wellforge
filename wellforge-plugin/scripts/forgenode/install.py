@@ -562,7 +562,7 @@ def uninstall_plan(layout, cfg, *, purge_state=False):
                        platform=plat),
                   Step("unload_service", key="egress_guard_unit", label=LINUX_UNITS["egress_guard_unit"], scope="system",
                        platform=plat),
-                  Step("remove_egress_guard")]
+                  Step("remove_egress_guard", uid=svc["uid"])]
     for key in sorted(d):
         steps.append(Step("remove_path", path=d[key]))
     if plat == "linux":
@@ -928,10 +928,17 @@ class _Executor:
             self._cmd([SYSTEMCTL, "disable", "--now", label], ok=None)
         return "unloaded"
 
-    def _do_remove_egress_guard(self):
-        """The guard's table, after its units and the whole service identity are stopped (uninstall only)."""
+    def _do_remove_egress_guard(self, uid):
+        """The guard's table, after its units and the whole service identity are stopped (uninstall only). The user
+        manager is stopped once more first: a login session can keep it alive after linger is off (security re-review I2).
+        The guard's systemd-resolved drop-in goes with it."""
         from . import egressguard as EG
+        self._cmd([SYSTEMCTL, "stop", "user@%d.service" % uid], ok=None)
         rc = self._cmd([EG.NFT, "delete", "table", EG.FAMILY, EG.TABLE], ok=None)
+        dropin = self._guard((self.root + EG.RESOLVED_DROPIN) if self.root else EG.RESOLVED_DROPIN)
+        if os.path.lexists(dropin):
+            os.unlink(dropin)
+            self._cmd([SYSTEMCTL, "restart", "systemd-resolved.service"], ok=None)
         return "removed" if rc == 0 else "absent"
 
     # the runtime's image store (WF-008C amendment; forgenode/imagestore.py)

@@ -3087,6 +3087,41 @@ the guest stub 127.0.0.53.
 - The `net` probe again makes a bare TCP connect from the relay to 192.168.5.2:22. It sends no data, and it runs only
   after the guard is verified.
 
+**Second independent reviews of 3e88ceb and their disposition (2026-12-22).**
+- **Security (REVIEW REQUIRED, 0 critical/high).**
+  - M1, AF_VSOCK to the hypervisor is outside nftables: verified on a throwaway Linux VM (Ubuntu 24.04 cloud image,
+    kernel 6.8, Docker 29.1, no credentials, destroyed afterwards) that Docker's default seccomp profile refuses
+    `socket(AF_VSOCK)` with EPERM for a non-root, cap-drop-ALL, no-new-privileges container, while the same container
+    with `seccomp=unconfined` creates it (control; the VM has a live vsock device). G1 `net` now probes AF_VSOCK from the
+    relay and the worker and requires the socket itself to be refused. Service-identity processes outside a container are
+    recorded as a residual (D1 amendment).
+  - M2, the canary did not exercise the real dispatch: apply now sends one unmarked UDP datagram as the service uid and as
+    both ends of its subordinate range (forked, setresuid), only with the node stopped (a service-identity process beside
+    a running node would trip A20). Each must get EPERM and be counted by `service_identity`. The result is logged as
+    `uid_probe` and judged in G1 `resolver`. The configured uid itself remains checked by doctor's runtime identity.
+  - L1: LLMNR and mDNS must be off (resolvectl, global and per link); the guard writes its own resolved drop-in and
+    uninstall removes it. The upstream is still recorded, not allow-listed: DNS tunnelling stays a documented residual.
+  - L2: fail_closed re-loads the ruleset first and logs a refused stop. L3: a missing or stale status is re-read once
+    after 6 s before the node refuses. L5: the status holds the number of upstreams, no addresses. L6: documented. L7:
+    the CI `env` fixed. I1 comment fixed. I2: uninstall stops `user@<uid>` once more before removing the table.
+- **QE (NOT READY).**
+  - B-A (the egress suite lost its TMPDIR in CI): fixed.
+  - B-B (a dropped TCP connect may not return EPERM): confirmed on the VM, Linux 6.8 reports a timeout. The behaviour
+    proof is now UDP (EPERM) and every refusal must be counted by the rule that should refuse it in the `canary` chain;
+    TCP to the stub must only not connect, and is counted. The real-kernel section, rewritten to this design, passed in
+    full as root on the VM (209 checks: the ruleset loads, the real listing passes the structure judge, counted canaries,
+    uid and both range ends refused and counted, uid past the range and root not matched, IPv6 loopback and mapped
+    refused, the module's full verify passes).
+  - The VM run also found that `str()` of the IPv4-mapped network differs between Python 3.12 and 3.13, which changed
+    the rendered ruleset and so the policy digest: IPv6 elements are now rendered exploded (interpreter-independent).
+  - Should-fix: one re-check before failing (1); IPv6 behaviour now proven on `::1` and the mapped target (2); the
+    wording is "used", the counters are not attributed per target (3); UDP must-fail resolver targets added to the
+    relay probe (4); the public-upstream note (5) and the dead TCP fallback (8) documented; `-I -B` (6); the e2e checks
+    the guard's units, runtime directory, table and drop-in are gone after uninstall (7); no `Restart=` is a
+    deliberate fail-closed choice (9).
+  - CI `forgenode-installed-acceptance` does not run `resolver`, `guard` or `net`: those are proven only in the G1
+    window.
+
 **Evidence invalidation and reuse.**
 - Invalidated:
   - every installed-node G1 result, since the bundle changed: all of §7.25 to §7.55, including 5.2a, 5.3 and N6;
@@ -3094,14 +3129,15 @@ the guest stub 127.0.0.53.
     bundle is an operator decision;
   - the CI installed jobs (`forgenode-linux-e2e`, which needs a green `egress_guard` doctor row on a runner, and
     `forgenode-installed-acceptance`);
-  - the QE, security and evaluation verdicts made at earlier heads.
+  - the QE, security and evaluation verdicts made at earlier heads;
+  - the darwin Lima template evidence (the node template changed: `networkOpts.hostLoopback`, `minimumLimaVersion`).
 - Still valid, rerun anyway in CI:
   - the deterministic suites of unchanged code;
   - the relay address-policy tests (the relay is unchanged).
 - Kept as the record: every earlier failure, including §7.54 (5.2b FAIL) and §7.55.
 
 **Plan.**
-1. Full local checks on the candidate.
+1. Full local checks on the candidate, and a third independent QE and security review of it.
 2. One CI run on the candidate (beyond the 19 authorized). It must show green: the real-nft step, `forgenode-egressguard`,
    `forgenode-linux-e2e` and `forgenode-installed-acceptance`.
 3. A fresh 8-hour G1 window with all post phases.

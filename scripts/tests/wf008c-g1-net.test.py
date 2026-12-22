@@ -332,11 +332,14 @@ def twin_inspect():
 POD = {"uid": 10001, "ifaces": ["lo"], "tcp": {"10.0.2.2:22": "refused", "192.168.5.2:22": "unreachable", "1.1.1.1:443": "unreachable",
                                                "127.0.0.1:3128": "skipped:own_listener"},
        "udp": {"8.8.8.8:53": "unreachable"}, "resolve": {"example.com": "unresolved:-3"},
+       "vsock": {"2:1024": "eperm", "1:1024": "eperm"},
        "proxy": {"positive": {"status": "200", "tls": "ok:TLSv1.3"}, "wrong_host": {"status": "403"}, "ip_literal": {"status": "403"},
                  "wrong_port": {"status": "403"}, "wrong_method": {"status": "405"}, "altered_proxy": {"status": "unreachable"}}}
 RELAY = {"uid": 10002, "ifaces": ["eth0", "lo"], "tcp": {"10.0.2.2:22": "refused", "192.168.5.2:2375": "timeout", "1.1.1.1:443": "connected"},
          "v6": [{"addr": "fe80:0000:0000:0000:0000:0000:0000:0001", "scope": "20", "dev": "eth0"}],
-         "udp": {"10.0.2.3:53": "answered"}, "resolve": {"example.com": ["93.184.215.14"]}}
+         "udp": {"10.0.2.3:53": "answered", "10.0.2.2:53": "error:1", "192.168.5.2:53": "error:1", "192.168.5.3:53": "error:1",
+                 "169.254.169.254:53": "error:1"},
+         "vsock": {"2:1024": "eperm", "1:1024": "eperm"}, "resolve": {"example.com": ["93.184.215.14"]}}
 
 
 def _gl(c):
@@ -994,15 +997,22 @@ SSU = 'UNCONN 0 0 127.0.0.53%lo:53 0.0.0.0:* users:(("systemd-resolve",pid=512,f
       'UNCONN 0 0 127.0.0.54:53 0.0.0.0:* users:(("systemd-resolve",pid=512,fd=15))\n'
 SST = 'LISTEN 0 4096 127.0.0.53%lo:53 0.0.0.0:* users:(("systemd-resolve",pid=512,fd=14))\n'
 check("_ss_owners: the stub's listener parsed (127.0.0.54 is not the stub)", N._ss_owners(SSU), ["systemd-resolve"])
-VER = {"problems": [], "evidence": {"canary": {"v4": "eperm", "v6": "no_route", "mapped": "eperm", "resolver": "answered",
-                                               "resolver_tcp": "eperm"},
+VER = {"problems": [], "evidence": {"canary": {"v4": "eperm", "v6": "no_route", "mapped": "eperm", "local4": "eperm",
+                                               "local6": "eperm", "resolver": "answered", "resolver_tcp": "timeout"},
                                     "resolver_upstream": ["192.168.5.3"]}, "digest": EGD.policy_digest(300), "now": 1000.0}
 RSV = "# stub\nnameserver 127.0.0.53\noptions edns0 trust-ad\nsearch example.invalid\n"
 STA = {"schema": "x", "result": "enforced", "uid": 300, "policy_digest": EGD.policy_digest(300), "verified_at": 995.0}
 
 
-def jr(verify=VER, resolv=RSV, udp=SSU, tcp=SST, status=STA, stat="0 0 644", now=1000.0, uid=300, digest=None):
-    return N.judge_resolver(verify, resolv, udp, tcp, status, stat, now, uid, EGD.policy_digest(300) if digest is None else digest)
+_LO, _HI = EGD.ID.subid_range(300)
+JRN = (json.dumps({"kind": "egress_guard", "outcome": "ok", "detail": "uid_probe " + json.dumps(
+    {"300": "eperm", str(_LO): "eperm", str(_HI): "eperm"}, sort_keys=True)}) + "\n")
+check("the driver's subordinate range is forgenode.identity's", N._subid_range(300), EGD.ID.subid_range(300))
+
+
+def jr(verify=VER, resolv=RSV, udp=SSU, tcp=SST, status=STA, stat="0 0 644", now=1000.0, uid=300, digest=None, journal=JRN):
+    return N.judge_resolver(verify, resolv, udp, tcp, status, stat, now, uid, EGD.policy_digest(300) if digest is None else digest,
+                            journal)
 
 
 clean("resolver", jr())
@@ -1014,6 +1024,18 @@ fails_with("no TCP listener on the stub", jr(tcp=""), "tcp listener")
 fails_with("the IPv4 canary connected (no local refusal)", jr(verify=mut(VER, ["evidence", "canary", "v4"], "connected")), "canary")
 fails_with("the stub unreachable through the exception", jr(verify=mut(VER, ["evidence", "canary", "resolver"], "eperm")), "canary")
 fails_with("TCP to the stub reachable (a TCP exception)", jr(verify=mut(VER, ["evidence", "canary", "resolver_tcp"], "connected")), "canary")
+fails_with("the loopback canary not refused", jr(verify=mut(VER, ["evidence", "canary", "local4"], "sent")), "canary")
+fails_with("no uid probe in the guard's journal (apply never probed)", jr(journal=""), "uid probe")
+fails_with("a uid probe skipped because the node ran", jr(journal=JRN.replace(
+    json.dumps(json.dumps({"300": "eperm", str(_LO): "eperm", str(_HI): "eperm"}, sort_keys=True))[1:-1],
+    json.dumps(json.dumps({"skipped": "node_active"}))[1:-1])), "uid probe")
+fails_with("the range's top uid sent (not guarded)", jr(journal=JRN.replace('\\"%d\\": \\"eperm\\"' % _HI, '\\"%d\\": \\"sent\\"' % _HI)), "uid probe")
+fails_with("a uid probe record of another kind (not the guard's own log)",
+           jr(journal=JRN.replace('"kind": "egress_guard"', '"kind": "other"')), "uid probe")
+fails_with("a uid probe record that is not an ok outcome", jr(journal=JRN.replace('"outcome": "ok"', '"outcome": "refused"')),
+           "uid probe")
+fails_with("a uid probe line from another program (not the guard's JSON)", jr(journal="uid_probe " + json.dumps(
+    {"300": "eperm", str(_LO): "eperm", str(_HI): "eperm"}) + "\n"), "uid probe")
 fails_with("no upstream recorded for the stub", jr(verify=mut(VER, ["evidence", "resolver_upstream"], None)), "resolver upstream")
 fails_with("an upstream that is not an address", jr(verify=mut(VER, ["evidence", "resolver_upstream"], ["dns.example"])), "resolver upstream")
 fails_with("the status not root-owned", jr(stat="300 300 644"), "owned by root")
@@ -1026,8 +1048,9 @@ fails_with("no status at all", jr(status={}), "guard status: enforced")
 check("the judge records no search domain (only nameserver addresses)", any("example.invalid" in t for _r, t in jr()), False)
 
 # 5.2b unchanged: every relay target fails, 10.0.2.3:53 over TCP included; the guard evidence and the resolver phase are mandatory
-RELAY_DNS = mut(mut(RELAY, ["tcp", "10.0.2.3:53"], "refused"), ["udp"], {"10.0.2.3:53": "answered"})
+RELAY_DNS = mut(RELAY, ["tcp", "10.0.2.3:53"], "refused")
 RELAY_DNS["resolve"] = {"example.com": ["93.184.215.14"]}
+
 
 
 def jnr(relay=RELAY_DNS, ok=True, gb=GB, ga=GA):
@@ -1036,6 +1059,22 @@ def jnr(relay=RELAY_DNS, ok=True, gb=GB, ga=GA):
 
 
 clean("net with the guard and a verified resolver", jnr())
+for _k in ("192.168.5.3:53", "10.0.2.2:53", "169.254.169.254:53"):
+    fails_with("UDP DNS to %s answered from the relay (QE re-review 4)" % _k, jnr(relay=mut(RELAY_DNS, ["udp", _k], "answered")),
+               "gets no answer")
+fails_with("too few UDP must-fail targets probed", jnr(relay=mut(RELAY_DNS, ["udp"], {"10.0.2.3:53": "answered"})), "gets no answer")
+for _role, _w in (("relay", "created:error:19"), ("relay", "created:connected"), ("pod", "created:error:111"), ("pod", None)):
+    _r, _p = RELAY_DNS, POD
+    if _role == "relay":
+        _r = mut(RELAY_DNS, ["vsock", "2:1024"], _w)
+    else:
+        _p = mut(POD, ["vsock", "2:1024"], _w)
+    fails_with("AF_VSOCK %s from the %s (the family must be refused at socket(), security re-review M1)" % (_w, _role),
+               N.judge_net(_p, _r, TWIN, INSPECT, NETWORK, VOLUMES, CATALOGUE, "wf008c-synthetic", IDS, EID, twin_inspect(), 0,
+                           GB, GA, True), "AF_VSOCK")
+clean("AF_VSOCK refused as an absent family (eafnosupport) is as good as eperm",
+      N.judge_net(mut(POD, ["vsock", "1:1024"], "eafnosupport"), RELAY_DNS, TWIN, INSPECT, NETWORK, VOLUMES, CATALOGUE,
+                  "wf008c-synthetic", IDS, EID, twin_inspect(), 0, GB, GA, True))
 fails_with("10.0.2.3:53 over TCP connected (the original 5.2b finding), even with the resolver verified",
            jnr(relay=mut(RELAY_DNS, ["tcp", "10.0.2.3:53"], "connected")), "from the relay")
 fails_with("the resolver phase not verified", jnr(ok=None), "phase resolver verified")
@@ -1062,8 +1101,13 @@ tcpk = {"%s:%s" % (h, p) for h, p in NP["tcp"]}
 check("net_params relay: slirp's resolver on other ports, Lima's host resolver and the stub's upstreams are targets that must fail",
       {"10.0.2.3:22", "10.0.2.3:80", "10.0.2.3:443", "192.168.5.3:53", "100.64.0.9:53", "fe80::1:53"} <= tcpk, True)
 check("net_params relay: a non-address upstream word is ignored", any(h == "None" for h, _p in NP["tcp"]), False)
-check("net_params relay: DNS over UDP to 10.0.2.3:53 and the profile host's resolution are probed",
-      (NP["udp"], NP["resolve"]), ([["10.0.2.3", 53]], ["example.com"]))
+check("net_params relay: DNS over UDP to 10.0.2.3:53 (answered), every other resolver-shaped target (no answer) and the "
+      "profile host's resolution are probed",
+      (NP["udp"], NP["resolve"]), ([["10.0.2.3", 53], ["10.0.2.2", 53], ["192.168.5.2", 53], ["192.168.5.3", 53],
+                                    ["169.254.169.254", 53], ["192.168.5.1", 53], ["100.64.0.9", 53], ["fe80::1", 53]],
+                                   ["example.com"]))
+check("net_params: both pod and relay probe AF_VSOCK to the hypervisor CID and the local CID (security re-review M1)",
+      (NP["vsock"], N.net_params([22], "", "", "", "example.com", "pod")["vsock"]), ([[2, 1024], [1, 1024]],) * 2)
 check("net_params relay: the positive control stays last", NP["tcp"][-1], ["1.1.1.1", 443])
 
 # the driver: phases registered in order, the installed module used, the net phase gated on resolver

@@ -91,10 +91,10 @@ C.check("the digest is the ruleset's sha256", EG.policy_digest(UID), __import__(
 C.true("another uid is another policy", EG.policy_digest(UID + 1) != EG.policy_digest(UID))
 for bad in (0, -1, True, "401", None, 299, 64123):
     C.raises("no ruleset for uid %r" % (bad,), "config_invalid", lambda b=bad: EG.ruleset(b))
-C.true("canary targets are documentation addresses only: no probe ever targets the host side",
+C.true("canary targets are documentation or the node's own loopback addresses only: no probe targets the host side",
        all(ipaddress.ip_address(a) in ipaddress.ip_network("192.0.2.0/24") or
-           ipaddress.ip_address(a) in ipaddress.ip_network("2001:db8::/32") or a == "::ffff:192.0.2.1"
-           for _n, _f, a in EG.CANARY_TARGETS))
+           ipaddress.ip_address(a) in ipaddress.ip_network("2001:db8::/32") or a in ("::ffff:192.0.2.1", "127.0.0.1", "::1")
+           for _n, _f, a, _r in EG.CANARY_TARGETS))
 
 
 # ── 2. structure ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -104,6 +104,11 @@ print("# 2. structure")
 def _elem(n):
     return str(n.network_address) if n.prefixlen == n.max_prefixlen else {"prefix": {"addr": str(n.network_address),
                                                                                        "len": n.prefixlen}}
+
+
+def _is_mapped(e):
+    return isinstance(e, dict) and "prefix" in e and ipaddress.ip_network(
+        "%s/%d" % (e["prefix"]["addr"], e["prefix"]["len"])) == ipaddress.ip_network("::ffff:0:0/96")
 
 
 def _m(left, right):
@@ -117,17 +122,23 @@ def _p(proto, field):
 CNT = {"counter": {"packets": 3, "bytes": 180}}
 
 
-def _policy(t, chain, h):
+def _c(counts, rule):
+    return {"counter": {"packets": (counts or {}).get(rule, 3), "bytes": 180}}
+
+
+def _policy(t, chain, h, counts=None):
     return [{"rule": dict(t, chain=chain, handle=h, expr=[_m(_p("ip", "daddr"), "127.0.0.53"), _m(_p("udp", "dport"), 53),
-                                                          CNT, {"accept": None}])},
+                                                          _c(counts, "accept_resolver"), {"accept": None}])},
             {"rule": dict(t, chain=chain, handle=h + 1, expr=[_m({"fib": {"result": "type", "flags": ["daddr"]}},
                                                                  {"set": ["local", "broadcast", "anycast", "multicast"]}),
-                                                              CNT, {"drop": None}])},
-            {"rule": dict(t, chain=chain, handle=h + 2, expr=[_m(_p("ip", "daddr"), "@forbidden_v4"), CNT, {"drop": None}])},
-            {"rule": dict(t, chain=chain, handle=h + 3, expr=[_m(_p("ip6", "daddr"), "@forbidden_v6"), CNT, {"drop": None}])}]
+                                                              _c(counts, "drop_local"), {"drop": None}])},
+            {"rule": dict(t, chain=chain, handle=h + 2, expr=[_m(_p("ip", "daddr"), "@forbidden_v4"), _c(counts, "drop_v4"),
+                                                              {"drop": None}])},
+            {"rule": dict(t, chain=chain, handle=h + 3, expr=[_m(_p("ip6", "daddr"), "@forbidden_v6"), _c(counts, "drop_v6"),
+                                                              {"drop": None}])}]
 
 
-def listing(uid=UID):
+def listing(uid=UID, counts=None):
     t = {"family": "inet", "table": EG.TABLE}
     lo, hi = ID.subid_range(uid)
     return {"nftables": [
@@ -142,7 +153,8 @@ def listing(uid=UID):
                                                           CNT, {"jump": {"target": "service_identity"}}])},
         {"rule": dict(t, chain="output", handle=7, expr=[_m({"meta": {"key": "mark"}}, EG.CANARY_MARK), CNT,
                                                           {"jump": {"target": "canary"}}])}]
-        + _policy(t, "service_identity", 10) + _policy(t, "canary", 20)}
+        + _policy(t, "service_identity", 10, (counts or {}).get("service_identity"))
+        + _policy(t, "canary", 20, (counts or {}).get("canary"))}
 
 
 C.check("the exact listing passes", EG.judge_structure(listing(), UID), [])
@@ -213,15 +225,16 @@ NEG = [
      lambda l_: l_["nftables"][2]["set"]["elem"].append({"prefix": {"addr": "1.1.1.0", "len": 24}})),
     ("the v6 set missing the IPv4-mapped range",
      lambda l_: l_["nftables"][3]["set"].update(elem=[e for e in l_["nftables"][3]["set"]["elem"]
-                                                      if e != {"prefix": {"addr": "::ffff:0.0.0.0", "len": 96}}])),
+                                                      if not _is_mapped(e)])),
     ("the v4 set not an interval set", lambda l_: l_["nftables"][2]["set"].update(flags=[])),
     ("a rule in another table", lambda l_: l_["nftables"].append({"rule": dict(R(l_, 11), table="other")})),
     ("a rule in an unexpected chain", lambda l_: l_["nftables"].append({"rule": dict(R(l_, 11), chain="x")})),
 ]
 for desc, fn in NEG:
     C.true("structure refuses %s" % desc, EG.judge_structure(mutate(fn), UID) != [])
-C.true("the v6 set's mapped element has the form the negative case removes",
-       {"prefix": {"addr": "::ffff:0.0.0.0", "len": 96}} in [_elem(n) for n in v6])
+C.true("the v6 set's mapped element is present (the negative case removes it)", any(_is_mapped(_elem(n)) for n in v6))
+C.true("the rendered ruleset is the same whatever str() of an IPv4-mapped network is (Python 3.12 vs 3.13)",
+       "0000:0000:0000:0000:0000:ffff:0000:0000/96" in rs and "::ffff:0.0.0.0" not in rs and "::ffff:0:0" not in rs)
 C.true("structure refuses a listing for another uid", EG.judge_structure(listing(), UID + 1) != [])
 C.true("structure refuses a non-listing", EG.judge_structure({"x": 1}, UID) != [])
 C.true("structure refuses an unrecognised set element", EG.judge_structure(
@@ -229,25 +242,71 @@ C.true("structure refuses an unrecognised set element", EG.judge_structure(
 
 # ── 3. the canary ────────────────────────────────────────────────────────────────────────────────────────────────
 print("# 3. canary")
-OK = {"v4": "eperm", "v6": "eperm", "v6_mapped": "eperm", "resolver": "answered", "resolver_tcp": "eperm"}
-C.check("all refused locally, the resolver answers over UDP, TCP to it refused: no problem", EG.judge_canary(OK), [])
-C.check("no IPv6 path at all is not a failure (nothing can leave either)",
-        EG.judge_canary(dict(OK, v6="no_route", v6_mapped="no_ipv6")), [])
-for name, got in (("v4", "connected"), ("v4", "timeout"), ("v4", "no_route"), ("v4", "refused"), ("v6", "connected"),
-                  ("v6", "timeout"), ("v6_mapped", "connected"), ("resolver", "eperm"), ("resolver", "timeout"),
-                  ("resolver", "malformed"), ("resolver_tcp", "connected"), ("resolver_tcp", "timeout"), ("v4", None),
-                  ("resolver_tcp", None)):
-    C.true("canary refuses %s=%s" % (name, got), EG.judge_canary(dict(OK, **{name: got})) != [])
-seen, dseen = [], []
-got = EG.run_canary(lambda fam, addr, port, **kw: seen.append((fam, addr, port)) or "eperm",
-                    lambda addr, port, **kw: dseen.append((addr, port)) or "answered")
-C.check("run_canary probes the three documentation targets on port 9, then TCP to the resolver", seen,
-        [(socket.AF_INET, "192.0.2.1", 9), (socket.AF_INET6, "2001:db8::1", 9), (socket.AF_INET6, "::ffff:192.0.2.1", 9),
-         (socket.AF_INET, "127.0.0.53", 53)])
-C.check("... and one UDP DNS query to the resolver", dseen, [("127.0.0.53", 53)])
+OK = {"v4": "eperm", "mapped": "eperm", "local4": "eperm", "local6": "eperm", "v6": "eperm", "resolver": "answered",
+      "resolver_tcp": "timeout"}
+Z = dict.fromkeys(EG.CANARY_RULES, 10)
+FULL = {"accept_resolver": 11, "drop_local": 13, "drop_v4": 12, "drop_v6": 11}       # exactly what OK needs
+C.check("all refused locally and each refusal counted by its rule, the resolver answers over UDP, TCP does not connect",
+        EG.judge_canary(OK, Z, FULL), [])
+C.check("TCP to the resolver refused with EPERM is as good as a timeout (QE re-review B-B: kernels differ)",
+        EG.judge_canary(dict(OK, resolver_tcp="eperm"), Z, FULL), [])
+C.check("no IPv6 at all is not a failure (nothing can leave either), and needs no IPv6 counts",
+        EG.judge_canary(dict(OK, mapped="no_ipv6", local6="no_ipv6", v6="no_ipv6"), Z,
+                        dict(FULL, drop_local=12, drop_v4=11, drop_v6=10)), [])
+C.check("no route for the documentation IPv6 target is not a failure", EG.judge_canary(dict(OK, v6="no_route"), Z,
+                                                                                         dict(FULL, drop_v6=10)), [])
+for name, got in (("v4", "sent"), ("v4", "timeout"), ("v4", "no_route"), ("v4", "no_ipv6"), ("local4", "sent"),
+                  ("local4", "no_route"), ("mapped", "sent"), ("mapped", "no_route"), ("local6", "sent"),
+                  ("local6", "no_route"), ("v6", "sent"), ("resolver", "eperm"), ("resolver", "timeout"),
+                  ("resolver", "malformed"), ("resolver_tcp", "connected"), ("resolver_tcp", "refused"), ("v4", None),
+                  ("resolver_tcp", None), ("resolver", None)):
+    C.true("canary refuses %s=%s" % (name, got), EG.judge_canary(dict(OK, **{name: got}), Z, FULL) != [])
+for rule in EG.CANARY_RULES:
+    C.true("refusals that rule %s did not count are not the guard's (one packet short fails)" % rule,
+           EG.judge_canary(OK, Z, dict(FULL, **{rule: FULL[rule] - 1})) != [])
+C.true("counters that could not be read fail", EG.judge_canary(OK, None, FULL) != [] and EG.judge_canary(OK, Z, None) != [])
+C.check("chain_counters reads one policy chain's packets by rule, in order",
+        EG.chain_counters(listing(counts={"canary": FULL}), "canary"), FULL)
+C.check("... and the service chain separately", EG.chain_counters(listing(counts={"service_identity": Z}), "service_identity"), Z)
+C.check("... a chain with a rule missing or a counter-less rule -> None",
+        (EG.chain_counters(mutate(lambda l_: l_["nftables"].pop(rules(l_, "canary")[0])), "canary"),
+         EG.chain_counters(mutate(lambda l_: R(l_, rules(l_, "canary")[2])["expr"].pop(1)), "canary"),
+         EG.chain_counters({"nftables": "x"}, "canary")), (None, None, None))
+seen, dseen, tseen = [], [], []
+got = EG.run_canary(lambda fam, addr, port: seen.append((fam, addr, port)) or "eperm",
+                    lambda addr, port, **kw: dseen.append((addr, port)) or "answered",
+                    lambda fam, addr, port, **kw: tseen.append((fam, addr, port)) or "timeout")
+C.check("run_canary sends UDP to the documentation and local targets on port 9 (never the host side)", seen,
+        [(socket.AF_INET, "192.0.2.1", 9), (socket.AF_INET6, "::ffff:192.0.2.1", 9), (socket.AF_INET, "127.0.0.1", 9),
+         (socket.AF_INET6, "::1", 9), (socket.AF_INET6, "2001:db8::1", 9)])
+C.check("... one UDP DNS query and one TCP connect to the resolver", (dseen, tseen),
+        ([("127.0.0.53", 53)], [(socket.AF_INET, "127.0.0.53", 53)]))
 C.check("... and returns one word per probe", got, OK)
 C.true("the DNS canary asks for `localhost` only (answered by resolved itself: nothing of the node leaves)",
        b"\x09localhost\x00" in EG.DNS_QUERY and len(EG.DNS_QUERY) == 12 + 11 + 4)
+C.true("no canary target is on the host side, a private network or the metadata endpoints",
+       not any(ipaddress.ip_address(a) in ipaddress.ip_network(n) for _n, _f, a, _r in EG.CANARY_TARGETS
+               for n in ("192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "169.254.0.0/16", "fd00::/8")))
+print("# 3b. uid probe")
+C.check("uid probe: the service uid and both ends of its subordinate range", EG.uid_probe_uids(UID), (UID, SLO, SHI))
+UP = {str(u): "eperm" for u in (UID, SLO, SHI)}
+C.check("uid probe: all refused and counted -> no problem", EG.judge_uid_probe(UP, {"drop_v4": 5}, {"drop_v4": 8}), [])
+C.check("uid probe not run (None) -> nothing to judge", EG.judge_uid_probe(None, None, None), [])
+for desc, res, b4, af in (("one uid sent (outside the dispatch)", dict(UP, **{str(SHI): "sent"}), {"drop_v4": 5}, {"drop_v4": 8}),
+                          ("a probe that timed out", dict(UP, **{str(UID): "timeout"}), {"drop_v4": 5}, {"drop_v4": 8}),
+                          ("refusals not counted by the service chain", UP, {"drop_v4": 5}, {"drop_v4": 7}),
+                          ("counters unreadable", UP, None, {"drop_v4": 8})):
+    C.true("uid probe fails on %s" % desc, EG.judge_uid_probe(res, b4, af) != [])
+print("# 3c. resolver protocols")
+PROTO = ("Global\n         Protocols: -LLMNR -mDNS -DNSOverTLS DNSSEC=no/unsupported\n  resolv.conf mode: stub\n\n"
+         "Link 2 (eth0)\n    Current Scopes: DNS\n         Protocols: +DefaultRoute -LLMNR -mDNS -DNSOverTLS\n")
+C.check("LLMNR and mDNS off globally and per link -> no problem", EG.judge_protocols(PROTO), [])
+for desc, txt in (("LLMNR on globally", PROTO.replace("-LLMNR -mDNS -DNSOverTLS DNSSEC", "+LLMNR -mDNS -DNSOverTLS DNSSEC")),
+                  ("mDNS on for a link", PROTO.replace("+DefaultRoute -LLMNR -mDNS", "+DefaultRoute -LLMNR +mDNS")),
+                  ("no Protocols line at all", "Global\n  resolv.conf mode: stub\n"), ("empty output", "")):
+    C.true("protocols fail on %s" % desc, EG.judge_protocols(txt) != [])
+C.true("the guard's resolved drop-in turns both off", "LLMNR=no" in EG.RESOLVED_DROPIN_TEXT
+       and "MulticastDNS=no" in EG.RESOLVED_DROPIN_TEXT and EG.RESOLVED_DROPIN.startswith("/etc/systemd/resolved.conf.d/"))
 
 # ── 4. resolver and gateways ─────────────────────────────────────────────────────────────────────────────────────
 print("# 4. resolver, gateways")
@@ -323,8 +382,8 @@ try:
     os.mkdir(d, 0o755)
     with open(os.path.join(d, "status.json"), "wb") as f:
         f.write(raw)
-    C.check("read_status through config.read_protected: a file not owned by root -> status_unsafe",
-            EG.read_status(NOW, UID, path=os.path.join(d, "status.json")), "status_unsafe" if os.geteuid() != 0 else None)
+    C.check("read_status through config.read_protected: a file not owned by root, or in a temporary (world-writable) directory chain when run as root -> status_unsafe",
+            EG.read_status(NOW, UID, path=os.path.join(d, "status.json")), "status_unsafe")
 finally:
     T.cleanup(ROOT)
 
@@ -334,11 +393,15 @@ print("# 6. apply, check, fail closed")
 
 
 class Host:
+    """A fake root host whose nft listing carries live counters: every probe the fake kernel refuses is counted by the
+    matching rule, as the real one does (unless count=False: a refusal that is not the guard's)."""
     def __init__(self, *, nft_load=0, nft_list=0, lst=None, canary=None, resolv=RESOLV, owners=None, write_error=None,
-                 subuid=None, upstream=None, raise_on=None, run_raises=False):
-        self.cmds, self.writes, self.removed, self.slept = [], [], 0, []
-        self.nft_load, self.nft_list, self.lst = nft_load, nft_list, lst if lst is not None else listing()
+                 subuid=None, upstream=None, raise_on=None, run_raises=False, count=True, node_active=False, probe=None,
+                 probe_count=True, proto=PROTO, resolvectl_rc=0, dropin_error=None, stop_rc=0):
+        self.cmds, self.writes, self.removed, self.slept, self.probed, self.dropins = [], [], 0, [], [], 0
+        self.nft_load, self.nft_list, self.lst = nft_load, nft_list, lst
         self.canary = canary or OK
+        self.counts = {"canary": dict(Z), "service_identity": dict(Z)}
         self.files = {"/etc/resolv.conf": resolv, "/proc/net/udp": UDP, "/proc/net/tcp": TCP, "/proc/net/route": RT4,
                       "/proc/net/ipv6_route": RT6, "/run/systemd/resolve/resolv.conf": "nameserver 192.168.5.3\nsearch x\n",
                       "/etc/subuid": "ubuntu:100000:65536\nwellforge:%d:65536\n" % SLO}
@@ -348,7 +411,9 @@ class Host:
             self.files["/etc/subuid"] = subuid
         if upstream is not None:
             self.files["/run/systemd/resolve/resolv.conf"] = upstream
-        self.raise_on, self.run_raises = raise_on, run_raises
+        self.raise_on, self.run_raises, self.count = raise_on, run_raises, count
+        self.node_active, self.probe, self.probe_count = node_active, probe or {}, probe_count
+        self.proto, self.resolvectl_rc, self.dropin_error, self.stop_rc = proto, resolvectl_rc, dropin_error, stop_rc
 
     wall = staticmethod(lambda: NOW)
 
@@ -359,8 +424,16 @@ class Host:
         if argv[:2] == [EG.NFT, "-f"]:
             return self.nft_load, "", "err" if self.nft_load else ""
         if argv[:2] == [EG.NFT, "-j"]:
-            return self.nft_list, json.dumps(self.lst), ""
+            return self.nft_list, json.dumps(self.lst if self.lst is not None else listing(counts=self.counts)), ""
+        if argv[0] == EG.RESOLVECTL:
+            return self.resolvectl_rc, self.proto, ""
+        if argv[:2] == [EG.SYSTEMCTL, "stop"]:
+            return self.stop_rc, "", ""
         return 0, "", ""
+
+    def _bump(self, chain, rule):
+        if self.count:
+            self.counts[chain][rule] += 1
 
     def read(self, path):
         if path == self.raise_on:
@@ -369,11 +442,38 @@ class Host:
             raise FileNotFoundError(path)
         return self.files[path]
 
-    def connect(self, fam, addr, port, **kw):
-        return self.canary["resolver_tcp" if port == 53 else {"192.0.2.1": "v4", "2001:db8::1": "v6"}.get(addr, "v6_mapped")]
+    def send(self, fam, addr, port):
+        name, rule = {a: (n, r) for n, _f, a, r in EG.CANARY_TARGETS}[addr]
+        word = self.canary[name]
+        if word == "eperm":
+            self._bump("canary", rule)
+        return word
 
     def dns(self, addr, port, **kw):
+        if self.canary["resolver"] == "answered":
+            self._bump("canary", "accept_resolver")
         return self.canary["resolver"]
+
+    def connect(self, fam, addr, port, **kw):
+        if self.canary["resolver_tcp"] in ("eperm", "timeout"):
+            self._bump("canary", "drop_local")
+        return self.canary["resolver_tcp"]
+
+    def probe_as(self, uid):
+        self.probed.append(uid)
+        word = self.probe.get(str(uid), "eperm")
+        if word == "eperm" and self.probe_count:
+            self.counts["service_identity"]["drop_v4"] += 1
+        return word
+
+    def unit_active(self, unit):
+        return self.node_active and unit == EG.NODE_UNIT
+
+    def ensure_resolved_dropin(self):
+        if self.dropin_error:
+            raise self.dropin_error
+        self.dropins += 1
+        return False
 
     def sleep(self, s_):
         self.slept.append(s_)
@@ -403,30 +503,58 @@ def stops(h):
     return [a for a, _d in h.cmds if a[0] == EG.SYSTEMCTL]
 
 
+def reloaded_before_stops(h):
+    """fail_closed re-loads the ruleset (`nft -f -`, the rendered one) before its first stop (security re-review L2)."""
+    idx = [i for i, (a, _d) in enumerate(h.cmds) if a[0] == EG.SYSTEMCTL]
+    loads = [i for i, (a, d) in enumerate(h.cmds) if a[:2] == [EG.NFT, "-f"] and d == rs.encode()]
+    return bool(idx) and any(i < idx[0] for i in loads)
+
+
 log = []
 h = Host()
-C.true("apply: loads the rendered ruleset through `nft -f -`, verifies, writes the status, no stop",
-       EG.apply(h, UID, lambda *a: log.append(a)) and h.cmds[0] == ([EG.NFT, "-f", "-"], rs.encode())
+C.true("apply: writes the resolved drop-in, loads the rendered ruleset through `nft -f -`, verifies, writes the status",
+       EG.apply(h, UID, lambda *a: log.append(a)) and h.dropins == 1 and h.cmds[0] == ([EG.NFT, "-f", "-"], rs.encode())
        and len(h.writes) == 1 and h.writes[0]["policy_digest"] == EG.policy_digest(UID) and stops(h) == [])
-C.check("the status records the canary words and the resolver's upstream addresses only (no search domain)",
-        (h.writes[0]["canary"], h.writes[0]["resolver_upstream"], "search" in json.dumps(h.writes[0])),
-        (OK, ["192.168.5.3"], False))
+C.check("the status records the canary words, the uid probe and only the NUMBER of upstreams (no address, no search domain)",
+        (h.writes[0]["canary"], h.writes[0]["uid_probe"], h.writes[0]["resolver_upstream_count"],
+         "192.168.5.3" in json.dumps(h.writes[0]), "search" in json.dumps(h.writes[0])),
+        (OK, UP, 1, False, False))
+C.check("apply probes as the service uid and both ends of its subordinate range, the node stopped", h.probed, [UID, SLO, SHI])
+h = Host(node_active=True)
+C.true("apply with the node running records the uid probe as skipped (A20: no service-identity process beside it)",
+       EG.apply(h, UID, lambda *a: None) and h.probed == [] and h.writes[0]["uid_probe"] == {"skipped": "node_active"})
+for desc, kw in (("a uid of the range not refused", {"probe": {str(SHI): "sent"}}),
+                 ("the service uid's probe timing out", {"probe": {str(UID): "timeout"}}),
+                 ("uid refusals the service chain did not count", {"probe_count": False})):
+    h = Host(**kw)
+    C.true("apply fails on %s (no status, the unit fails)" % desc,
+           not EG.apply(h, UID, lambda *a: None) and h.writes == [] and h.removed >= 1)
+h = Host()
+EG.check(h, UID, lambda *a: None)
+C.true("check (the timer) never forks a service-identity probe", h.probed == [] and h.writes[0]["uid_probe"] is None)
+h = Host(dropin_error=PermissionError(13, "x"))
+C.true("apply: the resolved drop-in not writable refuses before any load",
+       not EG.apply(h, UID, lambda *a: None) and h.cmds == [] and h.removed == 1)
 h = Host(nft_load=1)
 C.true("apply: an nft load failure writes nothing, removes any status, never verifies",
        not EG.apply(h, UID, lambda *a: None) and h.writes == [] and h.removed == 1 and len(h.cmds) == 1)
-h = Host(canary=dict(OK, v4="connected"))
+h = Host(canary=dict(OK, v4="sent"))
 C.true("apply: a canary that is not refused fails the unit, removes the status (the unit failing stops its dependents)",
-       not EG.apply(h, UID, lambda *a: None) and h.writes == [] and h.removed == 1 and stops(h) == [])
+       not EG.apply(h, UID, lambda *a: None) and h.writes == [] and h.removed >= 1 and stops(h) == [])
 h = Host()
 C.true("check: an intact guard refreshes the status", EG.check(h, UID, lambda *a: None) and len(h.writes) == 1)
 for desc, kw in (("the table gone (nft rc 1)", {"nft_list": 1}),
-                 ("the skuid jump removed", {"lst": mutate(lambda l_: l_["nftables"].pop(6))}),
-                 ("the canary reaching out", {"canary": dict(OK, v6_mapped="connected")}),
+                 ("the skuid jump removed", {"lst": mutate(lambda l_: l_["nftables"].pop(7))}),
+                 ("the canary reaching out", {"canary": dict(OK, mapped="sent")}),
+                 ("refusals no guard rule counted (another firewall, not the guard)", {"count": False}),
                  ("the resolver exception unreachable", {"canary": dict(OK, resolver="eperm")}),
                  ("resolv.conf naming the hypervisor resolver", {"resolv": "nameserver 192.168.5.3\n"}),
                  ("the stub listener taken by another process", {"owners": [("dnsmasq", RU)]}),
                  ("the status directory gone (the guard unit was stopped)", {"write_error": NodeError("install_unsafe", "x")}),
                  ("TCP to the resolver reachable (no TCP exception may exist)", {"canary": dict(OK, resolver_tcp="connected")}),
+                 ("LLMNR on in systemd-resolved (security re-review L1)",
+                  {"proto": PROTO.replace("+DefaultRoute -LLMNR", "+DefaultRoute +LLMNR")}),
+                 ("resolvectl failing", {"resolvectl_rc": 1}),
                  ("a second subordinate range of the account outside the guarded one (review M1)",
                   {"subuid": "wellforge:%d:65536\nwellforge:2000000:65536\n" % SLO}),
                  ("a subordinate range by uid beyond the guarded one", {"subuid": "401:%d:70000\n" % SLO}),
@@ -435,8 +563,15 @@ for desc, kw in (("the table gone (nft rc 1)", {"nft_list": 1}),
     h = Host(**kw)
     lines = []
     ok = EG.check(h, UID, lambda *a: lines.append(a))
-    C.true("check fails closed on %s: status removed, the node, the user manager and the guard stopped, refusal logged" % desc,
-           not ok and h.removed >= 1 and stops(h) == STOPS and h.writes == [] and any(o == "refused" for _k, o, _d in lines))
+    C.true("check fails closed on %s: re-checked once, the ruleset re-loaded, status removed, the node, the user manager "
+           "and the guard stopped, refusal logged" % desc,
+           not ok and h.removed >= 1 and stops(h) == STOPS and h.writes == []
+           and h.slept == ([] if "write_error" in kw else [EG.CHECK_RETRY_S])
+           and reloaded_before_stops(h) and any(o == "refused" for _k, o, _d in lines))
+h = Host(nft_list=1, stop_rc=5)
+lines = []
+EG.check(h, UID, lambda *a: lines.append(a))
+C.true("fail_closed logs a refused stop (rc) instead of ignoring it", any("rc 5" in str(d) for _k, _o, d in lines))
 
 h = Host(run_raises=True)
 C.true("apply: nft missing (an exception) is a refusal, never an escape (review M3)",
@@ -464,8 +599,12 @@ C.true("apply: retries while the resolver starts, then verifies and writes the s
        EG.apply(h, UID, lambda *a: None) and len(h.writes) == 1 and h.slept == [EG.APPLY_RETRY_S] * 2 and stops(h) == [])
 h = Booting(10 ** 6)
 C.true("apply: a resolver that never comes up fails after a bounded wait (no status, the unit fails)",
-       not EG.apply(h, UID, lambda *a: None) and h.writes == [] and len(h.slept) == EG.APPLY_ATTEMPTS - 1
+       not EG.apply(h, UID, lambda *a: None) and h.writes == []
+       and h.slept == [EG.APPLY_RETRY_S] * (EG.APPLY_ATTEMPTS - 1) + [EG.CHECK_RETRY_S]
        and EG.APPLY_ATTEMPTS * EG.APPLY_RETRY_S <= 60)
+h = Booting(2)
+C.true("check: one passing hiccup (a failed verification, then a good one) is not a loss: no stop, the status refreshed",
+       EG.check(h, UID, lambda *a: None) and len(h.writes) == 1 and stops(h) == [] and h.slept == [EG.CHECK_RETRY_S])
 
 # the CLI refuses outside Linux and without root
 from forgenode import cli as CLI  # noqa: E402
@@ -495,51 +634,58 @@ else:
     TUID = 499                                        # an unassigned uid in the installer's range: matching is by socket owner
     TLO, THI = ID.subid_range(TUID)
     host = EG.RealHost()
+    had_dropin = os.path.exists(EG.RESOLVED_DROPIN)
     try:
         rc, _o, err = host.run([EG.NFT, "-f", "-"], EG.ruleset(TUID).encode())
         C.check("real: the rendered ruleset loads (%s)" % err.strip()[:200], rc, 0)
         rc, out, _e = host.run([EG.NFT, "-j", "list", "table", EG.FAMILY, EG.TABLE])
-        C.check("real: the REAL nft -j listing passes the structure judge", EG.judge_structure(json.loads(out), TUID), [])
-        C.true("real: ... and fails it for another uid", EG.judge_structure(json.loads(out), TUID + 1) != [])
+        before = json.loads(out)
+        C.check("real: the REAL nft -j listing passes the structure judge", EG.judge_structure(before, TUID), [])
+        C.true("real: ... and fails it for another uid", EG.judge_structure(before, TUID + 1) != [])
+        C.true("real: the systemd-resolved stub exists (a real verification needs it)",
+               os.path.exists("/run/systemd/resolve/stub-resolv.conf"))
         can = EG.run_canary()
-        C.true("real: the marked canaries are refused locally with EPERM, TCP to the stub too (%s)" % can,
-               can["v4"] == "eperm" and can["v6"] in ("eperm", "no_ipv6", "no_route")
-               and can["v6_mapped"] in ("eperm", "no_ipv6", "no_route") and can["resolver_tcp"] == "eperm")
-        if os.path.exists("/run/systemd/resolve/stub-resolv.conf"):
-            C.check("real: a marked DNS query over UDP passes the exception to the stub", can["resolver"], "answered")
         rc, out, _e = host.run([EG.NFT, "-j", "list", "table", EG.FAMILY, EG.TABLE])
-        cnt = {r["rule"]["chain"]: [e["counter"]["packets"] for e in r["rule"]["expr"] if "counter" in e][0]
-               for r in json.loads(out)["nftables"] if "rule" in r and r["rule"]["chain"] == "output"}
-        svc_pk = [e["counter"]["packets"] for r in json.loads(out)["nftables"] if "rule" in r
-                  and r["rule"]["chain"] == "service_identity" for e in r["rule"]["expr"] if "counter" in e]
-        C.true("real: the canary counts in its own chain, never in service_identity (QE B1): %s" % svc_pk, cnt and sum(svc_pk) == 0)
-        probe = ("import socket,sys,os\nos.setgid(%d); os.setuid(%d)\nout=[]\n"
-                 "for a,p in (('192.0.2.1',9),('127.0.0.1',9),('10.0.2.2',22)):\n"
-                 "  s=socket.socket(); s.settimeout(2)\n"
-                 "  try: s.connect((a,p)); out.append('connected')\n"
-                 "  except PermissionError: out.append('eperm')\n"
-                 "  except OSError as e: out.append(str(e.errno))\n"
-                 "print(','.join(out))\n") % (TUID, TUID)
-        p = subprocess.run([sys.executable, "-I", "-c", probe], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
-        C.check("real: a process of the matched uid gets EPERM towards 192.0.2.1, 127.0.0.1 and 10.0.2.2 (no packet leaves)",
-                p.stdout.decode().strip(), "eperm,eperm,eperm")
-        for sub in (TLO, THI):
-            p = subprocess.run([sys.executable, "-I", "-c", probe.replace("os.setgid(%d); os.setuid(%d)" % (TUID, TUID),
-                                                                          "os.setgid(%d); os.setuid(%d)" % (sub, sub))],
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
-            C.check("real: a process of subordinate uid %d gets EPERM too (review M1)" % sub, p.stdout.decode().strip(),
-                    "eperm,eperm,eperm")
-        p = subprocess.run([sys.executable, "-I", "-c", probe.replace("os.setgid(%d); os.setuid(%d)" % (TUID, TUID),
-                                                                      "os.setgid(%d); os.setuid(%d)" % (THI + 1, THI + 1))],
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
-        C.true("real: negative control: the uid just past the subordinate range is not matched",
-               "eperm" not in p.stdout.decode())
-        p = subprocess.run([sys.executable, "-I", "-c", probe.replace("os.setgid(%d); os.setuid(%d)" % (TUID, TUID), "pass")],
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
-        C.true("real: negative control: root (another uid, no mark) is not matched by the guard",
-               "eperm" not in p.stdout.decode())
+        after = json.loads(out)
+        C.check("real: the canaries are refused and each refusal counted by its own rule in the canary chain (%s)" % can,
+                EG.judge_canary(can, EG.chain_counters(before, "canary"), EG.chain_counters(after, "canary")), [])
+        C.check("real: the service chain counted none of it (QE B1)", EG.chain_counters(after, "service_identity"),
+                dict.fromkeys(EG.CANARY_RULES, 0))
+        uids = {str(u): EG.probe_as(u) for u in (TUID, TLO, THI)}
+        rc, out, _e = host.run([EG.NFT, "-j", "list", "table", EG.FAMILY, EG.TABLE])
+        done = json.loads(out)
+        C.check("real: UDP as the matched uid and both ends of its subordinate range is refused and counted by the service "
+                "chain (%s)" % uids, EG.judge_uid_probe(uids, EG.chain_counters(after, "service_identity"),
+                                                         EG.chain_counters(done, "service_identity")), [])
+        C.check("real: negative control: the uid just past the subordinate range is not matched (its datagram leaves for "
+                "a documentation address)", EG.probe_as(THI + 1), "sent")
+        C.check("real: negative control: root (another uid, no mark) is not matched", EG.probe_as(0), "sent")
+        v6 = ("import socket,os\nos.setgroups([]); os.setgid(65534); os.setuid(%d)\nout=[]\n"
+              "for a in ('::1','::ffff:127.0.0.1','::ffff:10.0.2.2'):\n"
+              "  try:\n    s=socket.socket(socket.AF_INET6, socket.SOCK_DGRAM); s.sendto(b'x',(a,9)); out.append('sent')\n"
+              "  except PermissionError: out.append('eperm')\n"
+              "  except OSError as e: out.append('errno%%d' %% e.errno)\n"
+              "print(','.join(out))\n") % TUID
+        p = subprocess.run([sys.executable, "-I", "-c", v6], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+        got = p.stdout.decode().strip()
+        C.true("real: IPv6 loopback and IPv4-mapped targets are refused for the matched uid too (%s)" % got,
+               got in ("eperm,eperm,eperm", "errno97,errno97,errno97"))
+        tcp = ("import socket,os\nos.setgroups([]); os.setgid(65534); os.setuid(%d)\ns=socket.socket(); s.settimeout(2)\n"
+               "try:\n  s.connect(('192.0.2.1',9)); print('connected')\nexcept PermissionError: print('eperm')\n"
+               "except socket.timeout: print('timeout')\nexcept OSError as e: print('errno%%d' %% e.errno)\n") % TUID
+        p = subprocess.run([sys.executable, "-I", "-c", tcp], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+        got = p.stdout.decode().strip()
+        print("  OBSERVED real: a dropped TCP connect() of the matched uid reports %r on this kernel (QE re-review B-B)" % got)
+        C.true("real: ... and never connects", got in ("eperm", "timeout"))
+        host.ensure_resolved_dropin()
+        problems, ev = EG.verify(host, TUID, probe_uids=True)
+        C.check("real: the module's full verify passes (structure, counted canary, uid probe, resolver identity, LLMNR/mDNS "
+                "off, upstream, subuid, gateways): %s" % {k: ev.get(k) for k in ("canary", "uid_probe")}, problems, [])
     finally:
         host.run([EG.NFT, "delete", "table", EG.FAMILY, EG.TABLE])
         rc, _o, _e = host.run([EG.NFT, "list", "table", EG.FAMILY, EG.TABLE])
         C.true("real: the table is removed again", rc != 0)
+        if not had_dropin and os.path.exists(EG.RESOLVED_DROPIN):
+            os.unlink(EG.RESOLVED_DROPIN)
+            host.run([EG.SYSTEMCTL, "restart", "systemd-resolved.service"])
 C.done()

@@ -223,21 +223,28 @@ nothing else on the guest manages. The host firewall (on macOS, the Mac's) is ne
 
   The non-global lists are the relay's own `FORBIDDEN_V4`/`FORBIDDEN_V6` (one source): loopback, RFC 1918, CGNAT,
   link-local and metadata, the benchmark and documentation ranges, multicast, ULA, and the IPv4-mapped `::ffff:0:0/96`.
-  A dropped connect fails locally with `EPERM`, so no packet leaves. Global destinations stay open to the service
-  identity, so its registry pulls work.
+  A dropped packet never leaves the node: a UDP send fails with `EPERM`, and a TCP connect times out (Linux 6.8 retries
+  the dropped SYN). Global destinations stay open to the service identity, so its registry pulls work.
 - **Resolver exception.** The exception is UDP only, because name resolution needs UDP; TCP to the resolver stays
   dropped. It is accepted only after verification, never as a blanket address:
   - `/etc/resolv.conf` must name exactly `127.0.0.53`;
   - the stub's UDP and TCP listeners must belong to `systemd-resolved`'s account;
-  - the stub's upstream servers must be known addresses.
+  - the stub's upstream servers must be known addresses;
+  - LLMNR and mDNS must be off, globally and on every link. `systemd-resolved` sends those itself, to the local link,
+    where the guard does not see them. The guard installs the drop-in
+    `/etc/systemd/resolved.conf.d/90-wellforge-egress-guard.conf` (`LLMNR=no`, `MulticastDNS=no`) and removes it on
+    uninstall.
 
-  The stub's upstreams are queried by `systemd-resolved`, not by the service identity, so the service identity never
+  A truncated UDP answer cannot fall back to TCP. The hosts in the egress profiles have short answers, so this is not a
+  practical limit. The stub's upstreams are queried by `systemd-resolved`, not by the service identity, so the service identity never
   reaches them directly.
 - **Units.**
   - `wellforge-egress-guard.service` (oneshot, root, `egress-guard apply`, ordered after `systemd-resolved.service`)
     loads the table atomically and verifies it. At boot it retries the verification for up to a minute while the
-    resolver starts. It then writes `/run/wellforge-egress-guard/status.json` (root 0644, in the unit's
-    RuntimeDirectory, so a stopped guard leaves no status).
+    resolver starts. With the node stopped, it also sends one datagram as the service uid and as both ends of its
+    subordinate range, which must be refused and counted by the real `service_identity` rules; the result is logged as
+    `uid_probe` in the unit's journal. It then writes `/run/wellforge-egress-guard/status.json` (root 0644, in the unit's
+    RuntimeDirectory, so a stopped guard leaves no status; it holds no addresses beyond the policy's own).
   - `wellforge-egress-guard-check.timer` runs `egress-guard check` every 5 s. The check is `Requisite` on the guard, so
     it never runs while the guard is stopped or restarting.
   - The node service `Requires` the guard, and the guard is `RequiredBy` the service identity's user manager
@@ -245,21 +252,26 @@ nothing else on the guest manages. The host firewall (on macOS, the Mac's) is ne
     stops or restarts both.
 - **Verification**, at apply and at every check:
   - the listed table equals the rendered policy, rule for rule and element for element;
-  - canary probes go through their own `canary` chain, an exact copy of the policy rules with its own counters:
-    - marked connects to `192.0.2.1`, `2001:db8::1` and `::ffff:192.0.2.1` are refused with `EPERM`;
+  - canary probes go through their own `canary` chain, an exact copy of the policy rules with its own counters, and
+    every refusal must also be counted by the rule that should refuse it:
+    - marked UDP datagrams to `192.0.2.1`, `::ffff:192.0.2.1`, `2001:db8::1`, `127.0.0.1` and `::1` are refused with
+      `EPERM` (the IPv6 ones may instead find no IPv6 at all);
     - a marked UDP DNS query for `localhost` to the stub is answered;
-    - a marked TCP connect to the stub is refused;
+    - a marked TCP connect to the stub does not connect;
   - the resolver's identity and upstreams are checked;
   - every subordinate uid range of the account is inside the guarded range;
   - every default gateway is inside the drop list.
 
-  Any unexpected error counts as a failure.
+  Any unexpected error counts as a failure. One failed check is re-checked once, half a second later, before the guard
+  acts: a passing hiccup (a resolver restart) does not stop the node.
 - **Fail closed.**
-  - A failed check removes the status and stops the node service, the user manager and the guard.
+  - A failed check first re-loads the ruleset, so enforcement is back at once if the table was deleted or edited. It then
+    removes the status and stops the node service, the user manager and the guard; a refused stop is logged.
   - The node refuses to become ready, and refuses every dispatch, unless the status is present, root-owned, fresh (at
     most 20 s), for its uid and for the exact policy digest. The refusal is `egress_guard_unverified`, with the fix in
     `forge-node doctor` (`egress_guard` check).
-  - A dispatch refused this way leaves the node in phase `refused` until it is restarted.
+  - A status that is missing or stale is read once more, 6 s later (a late timer tick). Then, as for every other
+    reason, the dispatch is refused and the node stays in phase `refused` until it is restarted.
   - To restore: `sudo systemctl restart wellforge-egress-guard.service` (this restarts the user manager and the node),
     then `forge-node doctor`.
 - **Residual window.** After a root-level change to the table (including a `flush ruleset` by another tool), up to
@@ -269,9 +281,13 @@ nothing else on the guest manages. The host firewall (on macOS, the Mac's) is ne
   - DNS through the stub remains a channel a compromised relay could use to tunnel data. The guard authorizes
     destinations, not content (D6).
   - The service identity cannot reach any private address, so a private registry mirror or a private collector is
-    unreachable from the node.
+    unreachable from the node. That includes the node service's own connections: it runs as the same uid.
   - A node whose default gateway is a global address fails the check and does not start.
   - The guard covers the output path only. The node does not forward packets (rootless, user-mode networking).
+  - `AF_VSOCK`, the hypervisor's socket family, is not IP, so nftables cannot see it. Containers cannot open it: Docker's
+    default seccomp profile refuses the family (checked on Linux 6.8 with Docker 29, and probed from the relay and the
+    worker in G1). Processes of the service identity outside a container (dockerd, slirp4netns, the node service) are
+    not filtered; reaching them requires escaping a container first.
 - **Prerequisite.** The `nftables` package (`/usr/sbin/nft`).
 - **Defense in depth on Lima.** The node's Lima template sets `networkOpts.hostLoopback: false` (a field of Lima 2.3.0,
   default `true`, checked with `limactl template validate`), so the guest cannot reach the host's loopback through the

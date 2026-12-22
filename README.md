@@ -237,9 +237,11 @@ domain fronting are not prevented. The node side is integrated:
 - a root-owned profile catalogue (`/etc/wellforge/egress.json`), with a doctor `egress` check;
 - on Linux, a root-owned egress guard (nftables, installed with the node): the service identity's sockets, which carry
   every container's traffic (including its subordinate uids), cannot reach the node's own addresses or any non-global
-  address (the hypervisor's gateway, private networks, metadata), except the verified local stub resolver over UDP. It
-  is independent of the relay, verified every 5 s, and fails closed: the node refuses to dispatch
-  (`egress_guard_unverified`) without a fresh status;
+  address (the hypervisor's gateway, private networks, metadata), except the verified local stub resolver over UDP
+  (with LLMNR and mDNS off). It is independent of the relay, proven every 5 s by refusals each counted by its own rule
+  (and at apply by probes as the service uid itself), and fails closed: the node refuses to dispatch
+  (`egress_guard_unverified`) without a fresh status. Containers cannot open `AF_VSOCK` to the hypervisor (Docker's
+  default seccomp profile);
 - one root-owned, single-use authorization per credential-bearing attempt (`forge-node authorize-attempt`), consumed
   once in the run store;
 - delivery of an authorized credential into the isolated worker, with an in-worker digest check;
