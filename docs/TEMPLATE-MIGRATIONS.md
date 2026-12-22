@@ -23,6 +23,14 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## v1.1.4 — spring-kotlin-react: Spring Boot 4.0.11 (Tomcat advisory GHSA-hjgg-fgrg-v37h)
+
+**Action: `spring-kotlin-react` projects, take the update (or bump the parent yourself).** Spring
+Boot 4.0.10 manages `tomcat-embed-core` 11.0.27, affected by GHSA-hjgg-fgrg-v37h (CVSS 9.1,
+fixed in 11.0.29). The JVM gate's dependency audit (osv-scanner, part of the security floor)
+fails on a project left on it. 4.0.11 manages Tomcat 11.0.30. No other dependency or preset
+changes. If you already moved the parent past 4.0.11, keep yours.
+
 ## v1.1.3 — go-service on Go 1.27.5 (standard-library advisories GO-2026-7052, GO-2026-7038)
 
 **Action: none beyond the update.** After `copier update`, `mise install` fetches Go 1.27.5,
