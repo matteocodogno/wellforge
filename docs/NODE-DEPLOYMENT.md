@@ -168,6 +168,16 @@ in-worker digest check are WF-008C (its AC-6.2, transferred on 2026-12-13), as i
   (`Restart=on-failure`, `RestartPreventExitStatus=3 243`; 243 is now only an undecryptable credential file, never a
   missing one) restarts. A transient failure exits **75** and is retried every
   30 s (`ThrottleInterval` / `RestartSec`). An internal error exits 70.
+- **A restarted runtime gets a new epoch (WF-008C, integration.md §7.58).** When the node's Docker daemon restarts with the
+  same identity (a restart of the egress guard restarts the user manager and with it the rootless daemon; a host reboot),
+  the WF-008A epoch canary has exited and no container may be created until a new epoch exists. The node starts it itself
+  before `ready` and again before any dispatch that finds the canary gone, through the WF-008A primitive (under the
+  runtime lock, with continuity verified, the old canary kept and the change journaled `epoch.changed`). Nothing created
+  in an earlier epoch can start in the new one, and the recovery barriers are unchanged. A daemon that is not back yet, or
+  an epoch that cannot be started yet, is exit 75 (`runtime_unavailable`); a definite failure (another daemon on the
+  socket, a look-alike canary, a missing canary image, a retired runtime) refuses `runtime_unavailable`. While the node is
+  idle its status can still say `ready` after the daemon restarted: the epoch is checked at the next dispatch, before any
+  container is created.
 - **Capability gate.** Only `none` and `run-local` are granted; `unrestricted` is never written or accepted by
   `forge-node`. Controlled egress (WF-008C) is available only when its catalogue is installed and valid and the pinned
   enforcement image is provisioned (doctor's `egress` check is ok, reason `ready`); `cloud_connected` stays

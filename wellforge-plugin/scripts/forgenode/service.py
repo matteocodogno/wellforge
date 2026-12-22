@@ -20,7 +20,11 @@ CLI's first stage. In order:
 4. The bounded runtime wait: the runtime recorded in `node.json` for the configured socket, opened through the WF-008A ledger
    (`runtime.Runtime.open`), probed with `check_continuity` (endpoint policy and peer, daemon ID, sentinel, data-root
    evidence) until `continuous` or `runtime.wait_s` passes. `waiting_runtime` first; on timeout `runtime_unavailable` with
-   the consecutive-failure count kept in the status file (N4), exit 75.
+   the consecutive-failure count kept in the status file (N4), exit 75. WF-008C §7.58: a continuous runtime whose epoch
+   canary no longer runs (the daemon restarted with the same identity: a guard restart, a host reboot) gets its next
+   epoch here (`Runtime.rotate_epoch`, under rt.lock with continuity) before `ready`; a transient failure keeps waiting, a
+   definite one refuses `runtime_unavailable`. The same check runs before every dispatch: a daemon not back yet, or an
+   epoch that cannot be started yet, is exit 75 (`runtime_unavailable`), never a dispatch.
 4b. Linux (A20): the KERNEL credentials of the node, not its configuration. At start, before the release is read, this
    process's own `/proc/self/status` must be exactly the service uid/gid, no supplementary group but the service gid, no
    capability, initial user namespace (`identity_conflict` `service_credential`). Once the runtime is continuous and before
@@ -254,11 +258,15 @@ TRANSIENT_SCHED = frozenset({"scheduler_active"})
 
 
 class Transient(Exception):
-    """The target cannot serve yet; the service exits 75 so the service manager retries (bounded by its own limits)."""
+    """The target cannot serve yet; the service exits 75 so the service manager retries (bounded by its own limits).
+    `phase`/`code` are what the status file records (default: the scheduler's `scheduler_unavailable`/`not_quiescent`;
+    the runtime's epoch check before a dispatch records `runtime_unavailable`)."""
 
-    def __init__(self, reason):
+    def __init__(self, reason, phase="scheduler_unavailable", code="not_quiescent"):
         super().__init__(reason)
         self.reason = reason
+        self.phase = phase
+        self.code = code
 
 
 def runtime_id_of(ctx):
@@ -295,7 +303,7 @@ def target_scheduler(ctx, *, read_protected=None, serve=None, owners=(0,), state
         (serve or AU.serve)(ctx.node, cfg, ctx.stop, verify_identity=ctx.verify_identity, refused=dict(w.refused))
     except SV.DispatchRefused as e:
         cause = e.cause
-        if isinstance(cause, Refusal):
+        if isinstance(cause, (Refusal, Transient)):     # a Transient: the runtime's epoch check (§7.58), exit 75
             raise cause from None
         raise Refusal("identity_unverifiable", "runtime_identity") from None
     except SchedError as e:
@@ -439,6 +447,10 @@ class RealSeams:
     @staticmethod
     def probe_runtime(runtime):
         return runtime.check_continuity()
+
+    @staticmethod
+    def rotate_epoch(runtime):
+        return runtime.rotate_epoch()
 
     @staticmethod
     def stderr(text):
@@ -608,10 +620,16 @@ def _start(args, run, cfg, stop):
                 _check_egress_guard(sx, cfg, run, stop)
                 _check_runtime(sx, cfg, run, stop)
                 _check_image_store(sx, rt, run, stop)
+                _check_epoch(sx, rt, run)
             try:
                 verify_identity()
             except Refusal as r:
                 return run.refuse(r)
+            except Transient as t:
+                run.status.failures += 1
+                run.status.write(t.phase, t.code, t.reason)
+                run.line("transient", t.code, t.reason)
+                return EXIT_TRANSIENT
             run.status.capabilities = dict(run.status.capabilities or {}, runtime_image_store="ok")
 
         # 5./6. ready, then the target
@@ -625,8 +643,8 @@ def _start(args, run, cfg, stop):
         except Refusal as r:
             return run.refuse(r)
         except Transient as t:
-            run.status.write("scheduler_unavailable", "not_quiescent", t.reason)
-            run.line("transient", "not_quiescent", t.reason)
+            run.status.write(t.phase, t.code, t.reason)
+            run.line("transient", t.code, t.reason)
             return EXIT_TRANSIENT
         return _stopping(run)
     except NodeError as e:                         # a status write failed mid-way: the IPC directory is not ours
@@ -811,7 +829,9 @@ def _wait_runtime(sx, rt, wait_s, stop, run):
                 raise Refusal("runtime_unavailable", "retired") from None
             cont = None                            # any other probe failure: not available yet
         if cont is not None and cont.state == "continuous":
-            return True
+            if _ensure_epoch(sx, rt, cont, run):
+                return True
+            cont = None                            # the epoch could not be started yet: keep waiting (bounded)
         if cont is not None and set(cont.reasons) - TRANSIENT_REASONS:
             run.line("refused", "runtime_unavailable", "continuity_" + "_".join(sorted(set(cont.reasons) - TRANSIENT_REASONS)))
             raise Refusal("runtime_unavailable", "continuity_lost")
@@ -820,3 +840,64 @@ def _wait_runtime(sx, rt, wait_s, stop, run):
             return False
         stop.wait(min(POLL_S, left))
     return False
+
+
+# WF-008C §7.58: a daemon restarted with the same identity (the guard's restart restarts the user manager; a host reboot)
+# is `continuous` with its epoch canary exited, and nothing on the idle path ever started a new epoch: every later
+# create was refused `epoch_changed` while the node reported ready. The node now starts the next epoch itself, through the
+# WF-008A primitive (`Runtime.rotate_epoch`: under rt.lock, continuity required, the old canary kept, `epoch.changed`
+# journaled). Nothing created in an earlier epoch can start in the new one (`guard_start` compares the creation epoch),
+# and the quiesce barriers are unchanged (barrier (b) only counts canaries journaled `barrier.canary`).
+EPOCH_TRANSIENT = frozenset({"continuity_lost", "timeout", "daemon_unavailable", "unavailable", "connection_failed"})
+
+
+def _ensure_epoch(sx, rt, cont, run):
+    """True when the continuous runtime has a running epoch canary (started now if it had none); False when one cannot be
+    started yet (a transient daemon or lock answer: the caller keeps waiting); a definite failure refuses."""
+    from forgeworker import dockerapi
+    if cont.epoch is not None:
+        return True
+    try:
+        sx.rotate_epoch(rt)
+    except dockerapi.DockerApiError as e:
+        if isinstance(e.status, int) and e.status >= 500:
+            run.line("transient", "runtime_unavailable", "epoch_daemon_%d" % e.status)
+            return False
+        run.line("refused", "runtime_unavailable", "epoch_start_refused_%s" % e.status)
+        raise Refusal("runtime_unavailable", "epoch_start_refused") from None
+    except OSError:
+        run.line("transient", "runtime_unavailable", "epoch_daemon_unreachable")
+        return False
+    except Exception as e:  # noqa: BLE001 - WorkerError and anything else: only the known transient codes wait
+        code = getattr(e, "code", None)
+        if code == "runtime_retired":
+            raise Refusal("runtime_unavailable", "retired") from None
+        if code in EPOCH_TRANSIENT:
+            run.line("transient", "runtime_unavailable", "epoch_%s" % code)
+            return False
+        word = code if isinstance(code, str) and code.replace("_", "").isalnum() else "error"
+        run.line("refused", "runtime_unavailable", "epoch_%s" % word)
+        raise Refusal("runtime_unavailable", "epoch_unavailable") from None
+    run.line("epoch", "ok", "new_epoch_started")
+    return True
+
+
+def _check_epoch(sx, rt, run):
+    """Before every dispatch (and before `ready`): the runtime is continuous and an epoch canary runs, started now if the
+    daemon restarted. A runtime that is not continuous for a transient reason, or an epoch that cannot be started yet, is
+    `Transient` (exit 75: the service manager restarts the node, which waits for the runtime again); a definite
+    continuity loss refuses as at start."""
+    try:
+        cont = sx.probe_runtime(rt)
+    except Exception as e:  # noqa: BLE001
+        if getattr(e, "code", None) == "runtime_retired":
+            raise Refusal("runtime_unavailable", "retired") from None
+        raise Transient("runtime_unverified", "runtime_unavailable", "runtime_unavailable") from None
+    if cont.state != "continuous":
+        lost = set(cont.reasons) - TRANSIENT_REASONS
+        if lost:
+            run.line("refused", "runtime_unavailable", "continuity_" + "_".join(sorted(lost)))
+            raise Refusal("runtime_unavailable", "continuity_lost")
+        raise Transient("runtime_waiting", "runtime_unavailable", "runtime_unavailable")
+    if not _ensure_epoch(sx, rt, cont, run):
+        raise Transient("epoch_unavailable", "runtime_unavailable", "runtime_unavailable")

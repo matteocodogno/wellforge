@@ -138,8 +138,10 @@ class FakeRuntime:
         self.closed = True
 
 
-def cont(state="continuous", *reasons):
-    return Continuity(state, tuple(reasons))
+def cont(state="continuous", *reasons, epoch="canary-epoch-1"):
+    """A continuity answer; a continuous one has a running epoch canary unless `epoch=None` (WF-008C §7.58)."""
+    return Continuity(state, tuple(reasons), epoch=epoch if state == "continuous" else None,
+                      epoch_changed=(epoch is None) if state == "continuous" else None)
 
 
 class World:
@@ -202,8 +204,10 @@ STORE_DOWN = {"reachable": False, "error": "connect_failed"}
 class FakeSeams(SV.RealSeams):
     def __init__(self, world, *, env=None, findings=(), node=None, node_error=None, invocation_error=None,
                  binding_error=None, probes=None, stop_after=1, on_wait=None, closure_error=None, reopen_error=None,
-                 runtime_error=None, self_cred=None, runtime_id=None, target_fn=None, store=None, guard=None):
+                 runtime_error=None, self_cred=None, runtime_id=None, target_fn=None, store=None, guard=None,
+                 rotations=None):
         self.w = world
+        self.rotations = list(rotations) if rotations is not None else None   # WF-008C §7.58: rotate_epoch results
         # WF-008C D1 amendment: what egressguard.read_status answers (None = proven); a list is consumed in order, last kept
         self.guard = guard
         # the runtime's /info as forgenode.imagestore.observe returns it; a list is consumed in order, its last entry kept
@@ -318,6 +322,15 @@ class FakeSeams(SV.RealSeams):
     def probe_runtime(self, runtime):
         self.probe_times.append(self.clock())
         return self.probes.pop(0) if len(self.probes) > 1 else self.probes[0]
+
+    def rotate_epoch(self, runtime):
+        """WF-008C §7.58: `rotations` is a list of results (an exception is raised); default: a new epoch id."""
+        self.calls.append(("rotate_epoch", runtime is self.runtime))
+        rot = self.rotations or ["canary-epoch-2"]
+        cur = rot.pop(0) if len(rot) > 1 else rot[0]
+        if isinstance(cur, BaseException):
+            raise cur
+        return cur
 
     def stderr(self, text):
         self.lines.append(text)
@@ -664,6 +677,50 @@ code, sx = started(w, probes=[cont("unknown", "daemon_unavailable")], stop_after
 C.check("SIGTERM during the runtime wait: stopping, exit 0", (code, w.status()["phase"]), (EXIT_STOPPED, "stopping"))
 C.check("the fake runtime ledger is closed on every exit", sx.runtime.closed, True)
 
+# WF-008C §7.58: a daemon restarted with the same identity is continuous with its epoch canary exited; the node starts the
+# next epoch itself before `ready` (through Runtime.rotate_epoch) instead of reporting ready and refusing every create.
+# Negative control: before this fix no test rotated, and a continuous probe without an epoch reached `ready` unchanged.
+print("# step 4: the epoch after a same-identity daemon restart (WF-008C §7.58)")
+from forgeworker import dockerapi as DA
+
+
+def rotations(sx):
+    return [c for c in sx.calls if isinstance(c, tuple) and c[0] == "rotate_epoch"]
+
+
+w = World(wait_s=7)
+code, sx = started(w)
+C.check("an epoch canary runs: no rotation (negative control)", (code, rotations(sx)), (EXIT_STOPPED, []))
+phases = []
+code, sx = started(w, probes=[cont(epoch=None)], on_wait=lambda stop: phases.append(w.status()["phase"]))
+C.check("continuous without a running epoch canary: the node starts one (once, on its own runtime), then ready",
+        (code, w.status()["phase"], rotations(sx)), (EXIT_STOPPED, "stopping", [("rotate_epoch", True)]))
+C.check("... the rotation comes before the target (ready is never written without an epoch)",
+        sx.calls.index(("rotate_epoch", True)) < sx.calls.index(("target", "none")), True)
+phases = []
+code, sx = started(w, probes=[cont(epoch=None)], stop_after=4,     # 3 waits in the runtime wait, the 4th in the target
+                   rotations=[WorkerError("continuity_lost", "lost", {}), WorkerError("timeout", "rt.lock held", {}),
+                              DA.DockerApiError(503, "busy"), "canary-epoch-3"],
+                   on_wait=lambda stop: phases.append(w.status()["phase"]))
+C.check("a transient rotation failure (continuity_lost, lock timeout, daemon 5xx) keeps waiting; the next one succeeds -> ready",
+        (code, w.status()["phase"], len(rotations(sx))), (EXIT_STOPPED, "stopping", 4))
+C.check("... waiting_runtime while the epoch is being started, ready only after it runs", phases,
+        ["waiting_runtime"] * 3 + ["ready"])
+code, sx = started(w, probes=[cont(epoch=None)], stop_after=None, rotations=[WorkerError("timeout", "rt.lock held", {})])
+C.check("an epoch that can never be started within runtime.wait_s: exit 75 runtime_unavailable/timeout (bounded, no ready)",
+        (code, w.status()["phase"], w.status()["code"], w.status()["reason"]),
+        (EXIT_TRANSIENT, "runtime_unavailable", "runtime_unavailable", "timeout"))
+C.check("... the rotations are bounded by the poll interval", len(rotations(sx)) <= int(7 / SV.POLL_S) + 2, True)
+for desc, err, want in (("ownership_mismatch (a look-alike canary)", WorkerError("ownership_mismatch", "nonce", {}), "epoch_unavailable"),
+                        ("fs_unsafe_path (the ledger replaced)", WorkerError("fs_unsafe_path", "lock", {}), "epoch_unavailable"),
+                        ("runtime_retired", WorkerError("runtime_retired", "retired", {}), "retired"),
+                        ("a daemon 404 (the canary image is gone)", DA.DockerApiError(404, "no such image"), "epoch_start_refused")):
+    code, sx = started(w, probes=[cont(epoch=None)], stop_after=None, rotations=[err])
+    C.check("a definite rotation failure, %s: a permanent refusal (exit 0), never ready" % desc,
+            (code, w.status()["phase"], w.status()["code"], w.status()["reason"], len(rotations(sx))),
+            (EXIT_STOPPED, "refused", "runtime_unavailable", want, 1))
+    C.check("... %s: the target never runs" % desc, called(sx, "target"), False)
+
 # ── 5./6. ready, target none, SIGTERM; status contents ───────────────────────────────────────────────
 print("# steps 5-6: ready, target none, stopping")
 w = World(slots=(SLOT,))
@@ -981,6 +1038,61 @@ C.check("egress guard: a guard lost after ready -> the next dispatch is refused 
         (EXIT_STOPPED, "refused", "egress_guard_unverified", "status_missing"))
 C.check("egress guard: ... before A20 is asked again (one A20 call, at ready)",
         sum(1 for c in sx.calls if isinstance(c, tuple) and c[0] == "runtime_identity"), 1)
+# WF-008C §7.58: the daemon restarted while the node serves. Before every dispatch the runtime must be continuous with a
+# running epoch canary: a restarted daemon with the same identity gets its new epoch there and the dispatch proceeds; one
+# that is not back yet is Transient (exit 75, the service manager restarts the node into its runtime wait); a definite
+# continuity loss refuses. Probes: the startup wait, the check at ready, then the one before the dispatch.
+w = sched_world()
+code, sx = sched_run(w, stop_after=2, target_fn=target_with(fake_serve), probes=[cont(), cont(), cont(epoch=None)])
+C.check("dispatch after a same-identity daemon restart: one new epoch, then the dispatch proceeds (served until SIGTERM)",
+        (code, w.status()["phase"], rotations(sx)), (EXIT_STOPPED, "stopping", [("rotate_epoch", True)]))
+w = sched_world()
+code, sx = sched_run(w, stop_after=2, target_fn=target_with(fake_serve), probes=[cont(), cont()])
+C.check("dispatch with the epoch canary running: the runtime is probed, nothing rotated (negative control)",
+        (code, rotations(sx), len(sx.probe_times)), (EXIT_STOPPED, [], 3))
+for desc, probe, rot, want in (
+        ("the daemon not back yet", cont("unknown", "daemon_unavailable"), None,
+         (EXIT_TRANSIENT, "runtime_unavailable", "runtime_unavailable", "runtime_waiting")),
+        ("the epoch cannot be started yet", cont(epoch=None), [WorkerError("timeout", "rt.lock held", {})],
+         (EXIT_TRANSIENT, "runtime_unavailable", "runtime_unavailable", "epoch_unavailable")),
+        ("another daemon on the socket", cont("unknown", "daemon_id_changed"), None,
+         (EXIT_STOPPED, "refused", "runtime_unavailable", "continuity_lost")),
+        ("a look-alike canary", cont(epoch=None), [WorkerError("ownership_mismatch", "nonce", {})],
+         (EXIT_STOPPED, "refused", "runtime_unavailable", "epoch_unavailable"))):
+    w = sched_world()
+    served = []
+
+    def serving(node, cfg, stop, *, verify_identity, **kw):
+        verify_identity()
+        served.append(1)                     # reached only when the check passed: the dispatch would proceed
+    code, sx = sched_run(w, stop_after=None, target_fn=target_with(serving), probes=[cont(), cont(), probe], rotations=rot)
+    st = w.status()
+    C.check("dispatch, %s: %s" % (desc, "/".join(map(str, want[1:]))), (code, st["phase"], st["code"], st["reason"]), want)
+    C.check("dispatch, %s: nothing dispatched" % desc, served, [])
+# ... through the real dispatch wrapper (forgesched.serve.guarded -> DispatchRefused), as production calls it: the epoch's
+# Transient stays transient (exit 75), it is not turned into a permanent identity refusal.
+from forgesched import serve as FSV
+
+
+def guarded_serve(node, cfg, stop, *, verify_identity, **kw):
+    import threading
+    dispatch, refused = FSV.guarded(lambda task: True, verify_identity, threading.Event(), lambda: None)
+    dispatch("task-1")
+    if refused:
+        raise FSV.DispatchRefused(refused[0])
+
+
+w = sched_world()
+code, sx = sched_run(w, stop_after=None, target_fn=target_with(guarded_serve),
+                     probes=[cont(), cont(), cont("unknown", "daemon_unavailable")])
+st = w.status()
+C.check("through forgesched.serve.guarded: a daemon not back yet before a dispatch is exit 75 runtime_unavailable "
+        "(not refused identity_unverifiable)", (code, st["phase"], st["code"], st["reason"]),
+        (EXIT_TRANSIENT, "runtime_unavailable", "runtime_unavailable", "runtime_waiting"))
+w = sched_world()
+code, sx = sched_run(w, stop_after=None, target_fn=target_with(guarded_serve), probes=[cont(), cont(), cont(epoch=None)])
+C.check("through forgesched.serve.guarded: a restarted daemon gets its epoch and the dispatch passes",
+        (code, rotations(sx)), (EXIT_STOPPED, [("rotate_epoch", True)]))
 # the store changes after ready (e.g. the runtime restarted with another configuration): the next dispatch is refused
 w = sched_world()
 code, sx = sched_run(w, stop_after=2, target_fn=target_with(fake_serve), store=[STORE_CLASSIC, STORE_CONTAINERD])
