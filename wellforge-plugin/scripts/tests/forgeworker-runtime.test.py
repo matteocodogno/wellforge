@@ -979,6 +979,36 @@ def _():
     C.true("the unrecorded object is untouched", f2 in w2.fake.containers)
 
 
+@case("C-seq3b a stale pending held by a canary in the retained history (not the current one) is discarded the same way")
+def _():
+    w = W()
+    for _ in range(4):
+        rotate_after_restart(w)
+    w.fake.restart("graceful")
+    rec = w.record()
+    hist = rec["epochs"][1]
+    assert hist["id"] != rec["canary"]["id"]
+    top = rec["canary_seq"]
+    del rec["canary_seq"]
+    rec["pending_canary"] = {"name": hist["name"], "nonce": "7" * 32, "seq": hist["seq"], "image": rec["canary_image"]}
+    put_record(w, rec)
+    before = set(w.fake.containers)
+    cid = w.open().rotate_epoch()
+    rec = w.record()
+    C.check("discarded, naming the history holder", [(e["name"], e["held_by"]) for e in evs(w.journal(), "canary.pending_discarded")],
+            [(hist["name"], hist["id"])])
+    C.check("a fresh sequence above every recorded one", rec["canary"]["seq"], top + 1)
+    C.check("exactly one new container", set(w.fake.containers) - before, {cid})
+
+
+@case("C-seq7b sequences inside the record's entries are validated by the same rule (a bool or negative seq is no sequence)")
+def _():
+    C.check("a bool is no sequence", R._seq_of(True), None)
+    C.check("a negative is no sequence", R._seq_of(-1), None)
+    C.check("the bound itself is a sequence", R._seq_of(R.MAX_CANARY_SEQ), R.MAX_CANARY_SEQ)
+    C.check("a bool seq in the history does not count", R._max_canary_seq({"epochs": [{"seq": True}], "canary": {"seq": 0}}), 0)
+
+
 @case("C-seq4b a discard whose replacement collides with a recorded canary again is refused; the recorded canaries untouched")
 def _():
     w = W()
