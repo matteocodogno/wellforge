@@ -176,7 +176,8 @@ def _linux(prod, cfg, python_version):
              ] if CF.slot_names(cfg) else []
     # WF-008C D1 amendment (2026-12-22): the guest-local egress guard (forgenode/egressguard.py). The node service requires it
     # and starts after it; the service identity's user manager (dockerd, slirp4netns, every container) requires it through
-    # the guard's RequiredBy (an `enable` symlink, checked by doctor), so neither ever runs without it, and stopping the guard
+    # the guard's RequiredBy (an `enable` symlink; the guard's own verify, at apply and on every check, requires it enabled and
+    # both units requiring it, else it fails closed), so neither ever runs without it, and stopping the guard
     # (its own check does on any failure) stops both.
     node = _unit([
         ("Unit", [("Description", "WellForge node service (WF-008B)"),

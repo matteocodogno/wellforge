@@ -254,6 +254,7 @@ class FakeSeams(SV.RealSeams):
 
     def egress_guard(self, uid):
         self.calls.append(("egress_guard", uid))
+        self.guard_times = getattr(self, "guard_times", []) + [self.stop.clock.t]
         cur = self.guard
         if isinstance(cur, list):
             cur = cur.pop(0) if len(cur) > 1 else cur[0]
@@ -564,6 +565,8 @@ for reason in ("status_stale", "status_missing"):
     C.true("egress guard: one %s read, then a fresh one after the bounded wait -> ready (not refused)" % reason,
            wl.status()["phase"] == "stopping" and sum(1 for c in sx.calls if c == ("egress_guard", UID)) >= 2
            and sx.stop.waits >= 1 and any("ready" in ln for ln in sx.lines))
+    C.true("egress guard: %s: the re-read comes GUARD_RECHECK_S (%ss) after the first read, not at once (QE re-review S-3)"
+           % (reason, SV.GUARD_RECHECK_S), sx.guard_times[1] - sx.guard_times[0] >= SV.GUARD_RECHECK_S)
 for reason in ("policy_mismatch", "status_other_uid", "status_not_enforced", "status_unsafe"):
     code, sx = run(wl, env=LENV, guard=[reason, None])
     C.check("egress guard: %s is never re-read: refused on the first answer" % reason,

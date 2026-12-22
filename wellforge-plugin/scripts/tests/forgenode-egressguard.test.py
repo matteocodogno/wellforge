@@ -24,6 +24,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -42,8 +43,11 @@ print("# 1. policy")
 v4, v6 = EG.forbidden()
 C.check("the v4 set is the relay's FORBIDDEN_V4, collapsed (one source of truth)", v4,
         sorted(ipaddress.collapse_addresses(ER.FORBIDDEN_V4), key=lambda n: (int(n.network_address), n.prefixlen)))
-C.check("the v6 set is the relay's FORBIDDEN_V6, collapsed", v6,
-        sorted(ipaddress.collapse_addresses(ER.FORBIDDEN_V6), key=lambda n: (int(n.network_address), n.prefixlen)))
+C.check("the v6 set is the relay's FORBIDDEN_V6 plus the guard-only 2001::/23 remainder, collapsed", v6,
+        sorted(ipaddress.collapse_addresses(ER.FORBIDDEN_V6 + EG._guard_extra_v6()),
+               key=lambda n: (int(n.network_address), n.prefixlen)))
+C.true("every relay FORBIDDEN_V6 range is inside the guard's v6 set (the relay table is never narrowed)",
+       all(any(r.subnet_of(g) for g in v6) for r in ER.FORBIDDEN_V6))
 C.true("no element overlaps another (nft interval sets refuse overlaps)",
        all(not a.overlaps(b) for i, a in enumerate(v4 + v6) for b in (v4 + v6)[i + 1:] if a.version == b.version))
 
@@ -51,6 +55,44 @@ C.true("no element overlaps another (nft interval sets refuse overlaps)",
 def blocked(addr):
     a = ipaddress.ip_address(addr)
     return any(a in n for n in (v4 if a.version == 4 else v6))
+
+
+# Coverage against the relay's effective policy (explicit tables + `not is_global`): every non-global sample of every
+# special-purpose network the running interpreter knows must be dropped by the guard; the IANA globally-reachable
+# exceptions must not be (the guard never refuses what the relay may splice). Negative control: without the guard-only
+# extras, 2001::/23 samples are missed.
+def _samples():
+    for cls in (ipaddress._IPv4Constants, ipaddress._IPv6Constants):
+        nets = list(getattr(cls, "_private_networks", [])) + [getattr(cls, x, None) for x in (
+            "_reserved_network", "_multicast_network", "_linklocal_network", "_sitelocal_network", "_loopback_network")]
+        for n in (ipaddress.ip_network(n) for n in nets if n is not None):
+            lo, hi = int(n.network_address), int(n.broadcast_address)
+            for i in sorted({lo, hi, (lo + hi) // 2, min(lo + 1, hi), max(hi - 1, lo)}):
+                yield n, (ipaddress.IPv4Address(i) if n.version == 4 else ipaddress.IPv6Address(i))
+
+
+def _missed(nets4, nets6):
+    return sorted({str(n) for n, a in _samples()
+                   if not a.is_global and not any(a in m for m in (nets4 if a.version == 4 else nets6))})
+
+
+C.check("coverage: every non-global special-purpose sample is dropped by the guard", _missed(v4, v6), [])
+C.check("coverage negative control: the relay table alone misses 2001::/23 samples",
+        "2001::/23" in _missed(v4, list(ipaddress.collapse_addresses(ER.FORBIDDEN_V6))), True)
+for addr in ("2001:2::1", "2001:10::1", "2001:1::3", "2001:40::1", "2001:1ff:ffff::1"):
+    C.true("guard-only extra dropped: %s (non-global, inside 2001::/23)" % addr,
+           any(ipaddress.ip_address(addr) in n for n in v6))
+for addr in ("2001:1::1", "2001:1::2", "2001:3::1", "2001:4:112::1", "2001:20::1", "2001:2f::1", "2001:30::1",
+             "2001:200::1"):
+    C.true("IANA globally reachable, not dropped by the guard: %s" % addr,
+           not any(ipaddress.ip_address(addr) in n for n in v6))
+
+
+C.check("wiring: enabled and required by both", EG.judge_wiring("enabled", "a %s b" % EG.GUARD_UNIT, EG.GUARD_UNIT, UID), [])
+C.check("wiring: enabled-runtime is not enabled (a runtime link does not survive a reboot)",
+        len(EG.judge_wiring("enabled-runtime", EG.GUARD_UNIT, EG.GUARD_UNIT, UID)), 1)
+C.check("wiring: static is not enabled", len(EG.judge_wiring("static", EG.GUARD_UNIT, EG.GUARD_UNIT, UID)), 1)
+C.check("wiring: an unreadable unit is a problem", len(EG.judge_wiring("enabled", None, EG.GUARD_UNIT, UID)), 1)
 
 
 for addr, why in (("192.168.5.2", "the Lima host gateway (5.2b)"), ("192.168.5.3", "Lima's host resolver"),
@@ -397,7 +439,9 @@ class Host:
     matching rule, as the real one does (unless count=False: a refusal that is not the guard's)."""
     def __init__(self, *, nft_load=0, nft_list=0, lst=None, canary=None, resolv=RESOLV, owners=None, write_error=None,
                  subuid=None, upstream=None, raise_on=None, run_raises=False, count=True, node_active=False, probe=None,
-                 probe_count=True, proto=PROTO, resolvectl_rc=0, dropin_error=None, stop_rc=0):
+                 probe_count=True, proto=PROTO, resolvectl_rc=0, dropin_error=None, stop_rc=0, enabled="enabled\n",
+                 user_requires=None, node_requires=None, show_rc=0, states=None,
+                 remove_raises=False):
         self.cmds, self.writes, self.removed, self.slept, self.probed, self.dropins = [], [], 0, [], [], 0
         self.nft_load, self.nft_list, self.lst = nft_load, nft_list, lst
         self.canary = canary or OK
@@ -414,6 +458,11 @@ class Host:
         self.raise_on, self.run_raises, self.count = raise_on, run_raises, count
         self.node_active, self.probe, self.probe_count = node_active, probe or {}, probe_count
         self.proto, self.resolvectl_rc, self.dropin_error, self.stop_rc = proto, resolvectl_rc, dropin_error, stop_rc
+        self.enabled, self.show_rc, self.states = enabled, show_rc, states
+        self.remove_raises = remove_raises
+        self.requires = {"user@%d.service" % UID: user_requires if user_requires is not None else
+                         "basic.target %s\n" % EG.GUARD_UNIT,
+                         EG.NODE_UNIT: node_requires if node_requires is not None else "sysinit.target %s\n" % EG.GUARD_UNIT}
 
     wall = staticmethod(lambda: NOW)
 
@@ -429,6 +478,10 @@ class Host:
             return self.resolvectl_rc, self.proto, ""
         if argv[:2] == [EG.SYSTEMCTL, "stop"]:
             return self.stop_rc, "", ""
+        if argv[:3] == [EG.SYSTEMCTL, "is-enabled", EG.GUARD_UNIT]:
+            return (0 if self.enabled.strip() == "enabled" else 1), self.enabled, ""
+        if argv[:5] == [EG.SYSTEMCTL, "show", "-p", "Requires", "--value"]:
+            return self.show_rc, self.requires.get(argv[5], ""), ""
         return 0, "", ""
 
     def _bump(self, chain, rule):
@@ -466,8 +519,10 @@ class Host:
             self.counts["service_identity"]["drop_v4"] += 1
         return word
 
-    def unit_active(self, unit):
-        return self.node_active and unit == EG.NODE_UNIT
+    def unit_state(self, unit):
+        if self.states and unit in self.states:
+            return self.states[unit]
+        return "active" if self.node_active and unit == EG.NODE_UNIT else "inactive"
 
     def ensure_resolved_dropin(self):
         if self.dropin_error:
@@ -493,6 +548,8 @@ class Host:
 
     def remove_status(self):
         self.removed += 1
+        if self.remove_raises:
+            raise PermissionError("status")
 
 
 STOPS = [[EG.SYSTEMCTL, "stop", "--no-block", u] for u in ("wellforge-node.service", "user@401.service",
@@ -500,12 +557,12 @@ STOPS = [[EG.SYSTEMCTL, "stop", "--no-block", u] for u in ("wellforge-node.servi
 
 
 def stops(h):
-    return [a for a, _d in h.cmds if a[0] == EG.SYSTEMCTL]
+    return [a for a, _d in h.cmds if a[:2] == [EG.SYSTEMCTL, "stop"]]
 
 
 def reloaded_before_stops(h):
     """fail_closed re-loads the ruleset (`nft -f -`, the rendered one) before its first stop (security re-review L2)."""
-    idx = [i for i, (a, _d) in enumerate(h.cmds) if a[0] == EG.SYSTEMCTL]
+    idx = [i for i, (a, _d) in enumerate(h.cmds) if a[:2] == [EG.SYSTEMCTL, "stop"]]
     loads = [i for i, (a, d) in enumerate(h.cmds) if a[:2] == [EG.NFT, "-f"] and d == rs.encode()]
     return bool(idx) and any(i < idx[0] for i in loads)
 
@@ -555,6 +612,12 @@ for desc, kw in (("the table gone (nft rc 1)", {"nft_list": 1}),
                  ("LLMNR on in systemd-resolved (security re-review L1)",
                   {"proto": PROTO.replace("+DefaultRoute -LLMNR", "+DefaultRoute +LLMNR")}),
                  ("resolvectl failing", {"resolvectl_rc": 1}),
+                 ("the guard unit disabled (its RequiredBy symlink gone, security re-review M1)", {"enabled": "disabled\n"}),
+                 ("is-enabled giving no answer", {"enabled": ""}),
+                 ("the user manager no longer requiring the guard", {"user_requires": "basic.target\n"}),
+                 ("the node service no longer requiring the guard", {"node_requires": "sysinit.target\n"}),
+                 ("a near-miss unit name in Requires", {"user_requires": "wellforge-egress-guard.service.bak\n"}),
+                 ("systemctl show failing", {"show_rc": 1}),
                  ("a second subordinate range of the account outside the guarded one (review M1)",
                   {"subuid": "wellforge:%d:65536\nwellforge:2000000:65536\n" % SLO}),
                  ("a subordinate range by uid beyond the guarded one", {"subuid": "401:%d:70000\n" % SLO}),
@@ -568,6 +631,21 @@ for desc, kw in (("the table gone (nft rc 1)", {"nft_list": 1}),
            not ok and h.removed >= 1 and stops(h) == STOPS and h.writes == []
            and h.slept == ([] if "write_error" in kw else [EG.CHECK_RETRY_S])
            and reloaded_before_stops(h) and any(o == "refused" for _k, o, _d in lines))
+for desc, st in (("the user manager active (containers may run)", {"user@%d.service" % UID: "active"}),
+                 ("the node activating", {EG.NODE_UNIT: "activating"}),
+                 ("is-active giving no word", {EG.NODE_UNIT: ""}),
+                 ("the user manager deactivating", {"user@%d.service" % UID: "deactivating"})):
+    h = Host(states=st)
+    _pr, ev = EG.verify(h, UID, probe_uids=True)
+    C.true("uid probe skipped (fail-safe, re-review L1) on %s: no probe sent" % desc,
+           ev["uid_probe"] == {"skipped": "node_active"} and h.probed == [])
+h = Host(states={EG.NODE_UNIT: "failed", "user@%d.service" % UID: "inactive"})
+_pr, ev = EG.verify(h, UID, probe_uids=True)
+C.true("uid probe runs when both are plainly down (failed / inactive)", len(h.probed) == 3)
+h = Host(nft_list=1, remove_raises=True)
+EG.check(h, UID, lambda *a: None)
+C.check("fail_closed: a failing status removal never skips the stops (re-review L2)", stops(h), STOPS)
+
 h = Host(nft_list=1, stop_rc=5)
 lines = []
 EG.check(h, UID, lambda *a: lines.append(a))
@@ -614,6 +692,31 @@ C.raises("cli: egress-guard is refused for a non-root caller", "not_root",
          lambda: CLI._egress_guard(Layout("linux"), cfg, "check", host=Host(), euid=1000))
 C.raises("cli: egress-guard is refused on macOS", "unsupported_platform",
          lambda: CLI._egress_guard(Layout("darwin"), cfg, "check", host=Host(), euid=0))
+
+# producer -> judge (QE re-review S-1): the CLI's real stderr lines at apply, fed to the G1 resolver judge's own parser
+import contextlib  # noqa: E402
+import importlib.util  # noqa: E402
+import io  # noqa: E402
+_NETP = os.path.join(HERE, "..", "..", "..", "scripts", "tests", "wf008c-g1-net.py")
+if os.path.exists(_NETP):
+    _spec = importlib.util.spec_from_file_location("wf008c_g1_net", _NETP)
+    NETJ = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(NETJ)
+    pcfg = copy.deepcopy(cfg)
+    pcfg["service"]["uid"] = UID
+    err_, out_ = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stderr(err_), contextlib.redirect_stdout(out_):
+        rc_ = CLI._egress_guard(Layout("linux"), pcfg, "apply", host=Host(), euid=0)
+    C.check("producer -> judge: the CLI's apply stderr carries the uid probe the G1 judge reads, as eperm for the uid and "
+            "both subordinate ends", (rc_, NETJ.last_uid_probe(err_.getvalue())),
+            (CLI.EXIT_OK, {str(UID): "eperm", str(SLO): "eperm", str(SHI): "eperm"}))
+    err_ = io.StringIO()
+    with contextlib.redirect_stderr(err_), contextlib.redirect_stdout(io.StringIO()):
+        CLI._egress_guard(Layout("linux"), pcfg, "apply", host=Host(node_active=True), euid=0)
+    C.check("producer -> judge: apply beside a running node logs a skipped probe, which the judge sees as such",
+            NETJ.last_uid_probe(err_.getvalue()), {"skipped": "node_active"})
+else:
+    print("  producer -> judge: SKIPPED: the G1 driver is not in this checkout")
 
 # ── Lima defence in depth (the macOS node's template) ────────────────────────────────────────────────────────────
 TPL = os.path.join(HERE, "..", "..", "config", "node", "lima", "wellforge-node.yaml")
@@ -678,9 +781,21 @@ else:
         print("  OBSERVED real: a dropped TCP connect() of the matched uid reports %r on this kernel (QE re-review B-B)" % got)
         C.true("real: ... and never connects", got in ("eperm", "timeout"))
         host.ensure_resolved_dropin()
-        problems, ev = EG.verify(host, TUID, probe_uids=True)
-        C.check("real: the module's full verify passes (structure, counted canary, uid probe, resolver identity, LLMNR/mDNS "
-                "off, upstream, subuid, gateways): %s" % {k: ev.get(k) for k in ("canary", "uid_probe")}, problems, [])
+        # This host does not install the units, so the boot-wiring problems are expected here (and only those); the
+        # installed-node e2e (forgenode-linux-e2e.sh) and G1 judge the wiring with the units in place. systemd-resolved may
+        # still be restarting after the drop-in: poll up to 30 s (QE re-review S-5).
+        wiring = EG._wiring(host, TUID)
+        C.true("real: without installed units the wiring judge reports the guard not enabled (a negative control)",
+               any("not enabled" in w for w in wiring))
+        for _i in range(30):
+            problems, ev = EG.verify(host, TUID, probe_uids=True)
+            rest = [p_ for p_ in problems if p_ not in wiring]
+            if not rest:
+                break
+            time.sleep(1)
+        C.check("real: the module's full verify passes apart from the uninstalled units' wiring (structure, counted canary, "
+                "uid probe, resolver identity, LLMNR/mDNS off, upstream, subuid, gateways): %s"
+                % {k: ev.get(k) for k in ("canary", "uid_probe")}, rest, [])
     finally:
         host.run([EG.NFT, "delete", "table", EG.FAMILY, EG.TABLE])
         rc, _o, _e = host.run([EG.NFT, "list", "table", EG.FAMILY, EG.TABLE])

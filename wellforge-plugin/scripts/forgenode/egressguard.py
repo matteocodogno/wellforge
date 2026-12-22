@@ -91,9 +91,29 @@ def _collapsed(nets):
     return sorted(ipaddress.collapse_addresses(nets), key=lambda n: (int(n.network_address), n.prefixlen))
 
 
+# The relay refuses `not is_global` on top of its explicit tables; the guard cannot ask Python at packet time, so it carries
+# the one non-global block the explicit tables miss: IANA's 2001::/23 special-purpose block, minus the sub-ranges IANA marks
+# globally reachable (RFC 6890 registry: TEREDO is already 2001::/32 in the relay's table; 2001:1::1, 2001:1::2, 2001:3::/32,
+# 2001:4:112::/48, 2001:20::/28, 2001:30::/28 stay reachable, as on the relay). Literal, so the policy digest does not depend
+# on the interpreter's own is_global table. The relay's FORBIDDEN_V6 is not changed.
+GUARD_SPECIAL_V6 = "2001::/23"
+GUARD_SPECIAL_V6_GLOBAL = ("2001:1::1/128", "2001:1::2/128", "2001:3::/32", "2001:4:112::/48", "2001:20::/28", "2001:30::/28")
+
+
+def _guard_extra_v6():
+    rest = [ipaddress.ip_network(GUARD_SPECIAL_V6)]
+    for keep in map(ipaddress.ip_network, GUARD_SPECIAL_V6_GLOBAL):
+        nxt = []
+        for net in rest:
+            nxt.extend(net.address_exclude(keep) if keep.subnet_of(net) else [net])
+        rest = nxt
+    return tuple(rest)
+
+
 def forbidden():
-    """(v4, v6): the relay's own forbidden sets, collapsed (nft interval sets refuse overlapping elements). One source."""
-    return _collapsed(ER.FORBIDDEN_V4), _collapsed(ER.FORBIDDEN_V6)
+    """(v4, v6): the relay's own forbidden sets (one source), plus the guard-only non-global 2001::/23 remainder, collapsed
+    (nft interval sets refuse overlapping elements)."""
+    return _collapsed(ER.FORBIDDEN_V4), _collapsed(ER.FORBIDDEN_V6 + _guard_extra_v6())
 
 
 def _uid(uid):
@@ -646,24 +666,37 @@ class RealHost:
     probe_as = staticmethod(probe_as)
 
     @staticmethod
-    def unit_active(unit):
-        return RealHost.run([SYSTEMCTL, "is-active", "--quiet", unit])[0] == 0
+    def unit_state(unit):
+        """systemctl is-active's word ("active", "inactive", "failed", ...), or "" when it gave none."""
+        return RealHost.run([SYSTEMCTL, "is-active", unit])[1].strip()
 
     @staticmethod
     def ensure_resolved_dropin():
-        """True when the drop-in had to be (re)written and systemd-resolved restarted."""
+        """True when the drop-in had to be (re)written, or resolved still reported LLMNR/mDNS on, and systemd-resolved was
+        restarted. The file is written without following links, exclusively, fsynced, then renamed (re-review L4)."""
+        same = False
         try:
-            with open(RESOLVED_DROPIN, "r", encoding="utf-8") as f:
-                if f.read() == RESOLVED_DROPIN_TEXT:
-                    return False
+            fd = os.open(RESOLVED_DROPIN, os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(fd, "r", encoding="utf-8") as f:
+                same = f.read(4096) == RESOLVED_DROPIN_TEXT
         except OSError:
             pass
-        os.makedirs(os.path.dirname(RESOLVED_DROPIN), mode=0o755, exist_ok=True)
-        tmp = RESOLVED_DROPIN + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(RESOLVED_DROPIN_TEXT)
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, RESOLVED_DROPIN)
+        if same:
+            rc, out, _e = RealHost.run([RESOLVECTL, "status", "--no-pager"])
+            if rc == 0 and not judge_protocols(out):
+                return False
+        else:
+            os.makedirs(os.path.dirname(RESOLVED_DROPIN), mode=0o755, exist_ok=True)
+            tmp = RESOLVED_DROPIN + ".tmp"
+            if os.path.lexists(tmp):
+                os.unlink(tmp)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(RESOLVED_DROPIN_TEXT)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(tmp, 0o644)                 # the umask may have narrowed the create mode
+            os.replace(tmp, RESOLVED_DROPIN)
         RealHost.run([SYSTEMCTL, "restart", "systemd-resolved.service"])
         return True
 
@@ -754,7 +787,9 @@ def verify(host, uid, *, probe_uids=False):
                              chain_counters(after, CHAIN_CANARY) if after else None)
     evidence["uid_probe"] = None
     if probe_uids:
-        if host.unit_active(NODE_UNIT):
+        # Probe only when systemd plainly says the node AND the user manager are down (fail-safe: any other word, or no
+        # word, skips, since a probe beside a live node or container would trip A20; security re-review L1).
+        if not all(host.unit_state(u) in ("inactive", "failed") for u in (NODE_UNIT, "user@%d.service" % uid)):
             evidence["uid_probe"] = {"skipped": "node_active"}
         else:
             s_before = chain_counters(after, CHAIN_SVC) if after else None
@@ -769,6 +804,7 @@ def verify(host, uid, *, probe_uids=False):
         problems += judge_resolver(ns, udp, tcp, host.user_uid(RESOLVER_USER))
     except OSError as e:
         problems.append("the resolver could not be verified (%s)" % (errno.errorcode.get(e.errno) or "error"))
+    problems += _wiring(host, uid)
     rc, out, _e = host.run([RESOLVECTL, "status", "--no-pager"])
     problems += judge_protocols(out) if rc == 0 else ["resolvectl status failed (rc %d)" % rc]
     try:
@@ -789,6 +825,31 @@ def verify(host, uid, *, probe_uids=False):
     except (OSError, ValueError):
         problems.append("the default gateways could not be read")
     return problems, evidence
+
+
+def judge_wiring(enabled, user_requires, node_requires, uid):
+    """The guard's boot wiring (security re-review M1): enabled (its RequiredBy symlink on the service identity's user
+    manager exists), and both the user manager and the node service require it in the loaded configuration. Without it a
+    reboot could start dockerd/slirp4netns, or the node, before (or without) the guard."""
+    out = []
+    if enabled != "enabled":
+        out.append("the guard unit is not enabled (is-enabled: %s)" % (enabled or "no answer"))
+    for unit, reqs in (("user@%d.service" % uid, user_requires), (NODE_UNIT, node_requires)):
+        if reqs is None:
+            out.append("%s could not be read" % unit)
+        elif GUARD_UNIT not in reqs.split():
+            out.append("%s does not require %s" % (unit, GUARD_UNIT))
+    return out
+
+
+def _wiring(host, uid):
+    rc, out, _e = host.run([SYSTEMCTL, "is-enabled", GUARD_UNIT])
+    enabled = out.strip()
+    reqs = []
+    for unit in ("user@%d.service" % uid, NODE_UNIT):
+        rc2, out2, _e2 = host.run([SYSTEMCTL, "show", "-p", "Requires", "--value", unit])
+        reqs.append(out2 if rc2 == 0 else None)
+    return judge_wiring(enabled, reqs[0], reqs[1], uid)
 
 
 def subid_ranges(text, name, uid):
@@ -838,9 +899,15 @@ def fail_closed(host, uid, log=None):
         rc = 1
     if rc != 0:
         log("egress_guard", "refused", "fail_closed: the ruleset could not be re-loaded (rc %d)" % rc)
-    host.remove_status()
+    try:                                         # each step on its own: one failing never skips the stops (re-review L2)
+        host.remove_status()
+    except Exception as e:                       # noqa: BLE001
+        log("egress_guard", "refused", "fail_closed: the status could not be removed (%s)" % type(e).__name__)
     for unit in (NODE_UNIT, "user@%d.service" % uid, GUARD_UNIT):
-        rc = host.run([SYSTEMCTL, "stop", "--no-block", unit])[0]
+        try:
+            rc = host.run([SYSTEMCTL, "stop", "--no-block", unit])[0]
+        except Exception:                        # noqa: BLE001
+            rc = 1
         if rc != 0:
             log("egress_guard", "refused", "fail_closed: systemctl stop %s rc %d" % (unit, rc))
 

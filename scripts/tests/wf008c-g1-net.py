@@ -880,6 +880,21 @@ def _ss_owners(text, addr="127.0.0.53", port=53):
     return out
 
 
+def last_uid_probe(journal):
+    """The LAST `uid_probe` record of the guard CLI's JSON lines on stderr (journald): {uid: word} or {"skipped": ...};
+    None when there is none. A later skipped probe replaces an earlier passing one (QE re-review S-2)."""
+    last = None
+    for ln in journal.splitlines():
+        try:
+            rec = json.loads(ln)
+            if isinstance(rec, dict) and rec.get("kind") == "egress_guard" and rec.get("outcome") == "ok" \
+                    and str(rec.get("detail", "")).startswith("uid_probe "):
+                last = json.loads(rec["detail"][len("uid_probe "):])
+        except (ValueError, TypeError):
+            continue
+    return last
+
+
 def judge_resolver(verify, resolv_text, ss_udp, ss_tcp, status, status_stat, now, uid, digest, journal=""):
     """Phase `resolver` (operator decision 2026-12-22): the one resolver exception is accepted as expected only when it is
     verified: identity (resolv.conf is exactly the systemd-resolved stub, both listeners are systemd-resolved's), the guard
@@ -903,15 +918,7 @@ def judge_resolver(verify, resolv_text, ss_udp, ss_tcp, status, status_stat, now
             "resolver/guard: the marked UDP canary probes to 192.0.2.1 and 127.0.0.1 are refused locally (EPERM, each counted by "
             "its rule), a marked DNS query over UDP to the stub is answered, and TCP to the stub does not connect (only UDP "
             "is excepted) (%s)" % can)
-    last = None
-    for ln in journal.splitlines():                # the guard CLI's JSON lines on stderr (journald)
-        try:
-            rec = json.loads(ln)
-            if isinstance(rec, dict) and rec.get("kind") == "egress_guard" and rec.get("outcome") == "ok" \
-                    and str(rec.get("detail", "")).startswith("uid_probe "):
-                last = json.loads(rec["detail"][len("uid_probe "):])
-        except (ValueError, TypeError):
-            continue
+    last = last_uid_probe(journal)
     lo, hi = _subid_range(uid)
     v.check(isinstance(last, dict) and last == {str(uid): "eperm", str(lo): "eperm", str(hi): "eperm"},
             "guard uid probe: at apply, UDP as the service uid %d and as %d and %d (its subordinate range's ends) was "

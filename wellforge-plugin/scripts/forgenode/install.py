@@ -934,7 +934,10 @@ class _Executor:
         The guard's systemd-resolved drop-in goes with it."""
         from . import egressguard as EG
         self._cmd([SYSTEMCTL, "stop", "user@%d.service" % uid], ok=None)
-        rc = self._cmd([EG.NFT, "delete", "table", EG.FAMILY, EG.TABLE], ok=None)
+        if os.path.exists(EG.NFT) or self.root:  # nft absent (never installed / removed): no table to delete (re-review L4)
+            rc = self._cmd([EG.NFT, "delete", "table", EG.FAMILY, EG.TABLE], ok=None)
+        else:
+            rc = 1
         dropin = self._guard((self.root + EG.RESOLVED_DROPIN) if self.root else EG.RESOLVED_DROPIN)
         if os.path.lexists(dropin):
             os.unlink(dropin)

@@ -561,6 +561,9 @@ _k = [s_.kind + (":" + s_.args.get("key") if s_.args.get("key") else "") for s_ 
 C.true("linux uninstall removes the egress guard last: after linger ends, timer then unit, then its table (D1 amendment)",
        _k.index("disable_linger") < _k.index("unload_service:egress_guard_timer") < _k.index("unload_service:egress_guard_unit")
        < _k.index("remove_egress_guard") and _k.index("unload_service:node_unit") < _k.index("disable_linger"))
+_rg = [s_ for s_ in _us if s_.kind == "remove_egress_guard"]
+C.check("remove_egress_guard: one step, for the service identity's uid (QE re-review S-4)",
+        [s_.args.get("uid") for s_ in _rg], [lcfg["service"]["uid"]])
 _rroot = T.make_tmp()
 _rx = I.StagingExecutor(_rroot)
 _di = _rroot + "/etc/systemd/resolved.conf.d/90-wellforge-egress-guard.conf"

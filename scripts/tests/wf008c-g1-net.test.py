@@ -1036,6 +1036,14 @@ fails_with("a uid probe record that is not an ok outcome", jr(journal=JRN.replac
            "uid probe")
 fails_with("a uid probe line from another program (not the guard's JSON)", jr(journal="uid_probe " + json.dumps(
     {"300": "eperm", str(_LO): "eperm", str(_HI): "eperm"}) + "\n"), "uid probe")
+_SK = json.dumps({"kind": "egress_guard", "outcome": "ok", "detail": "uid_probe " + json.dumps({"skipped": "node_active"})})
+_RF = json.dumps({"kind": "egress_guard", "outcome": "refused", "detail": "the table is absent"})
+fails_with("last-line semantics: a passing probe, then a later skipped one (QE re-review S-2)", jr(journal=JRN + _SK + "\n"),
+           "uid probe")
+clean("resolver", jr(journal=_SK + "\n" + JRN))
+check("last-line semantics: a skipped probe, then a passing one, is the passing one", N.last_uid_probe(_SK + "\n" + JRN),
+      {"300": "eperm", str(_LO): "eperm", str(_HI): "eperm"})
+check("last-line semantics: a refusal between does not hide the passing probe", N.last_uid_probe(_RF + "\n" + JRN)["300"], "eperm")
 fails_with("no upstream recorded for the stub", jr(verify=mut(VER, ["evidence", "resolver_upstream"], None)), "resolver upstream")
 fails_with("an upstream that is not an address", jr(verify=mut(VER, ["evidence", "resolver_upstream"], ["dns.example"])), "resolver upstream")
 fails_with("the status not root-owned", jr(stat="300 300 644"), "owned by root")

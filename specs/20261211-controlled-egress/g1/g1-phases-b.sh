@@ -121,7 +121,7 @@ phase_resolver() {
   ss -Hltnp 'sport = :53' > "$G1/work/resolver-ss-tcp.txt" 2>&1 || true
   cat "$guard_status_file" > "$G1/work/resolver-status.json" 2>/dev/null || printf '{}' > "$G1/work/resolver-status.json"
   st="$(stat -c '%u %g %a' "$guard_status_file" 2>/dev/null || echo missing)"; printf '%s\n' "$st" > "$G1/work/resolver-status-stat.txt"
-  journalctl -u wellforge-egress-guard.service -o cat --no-pager 2>/dev/null | grep -E 'uid_probe ' | tail -n 5 \
+  journalctl -b -u wellforge-egress-guard.service -o cat --no-pager 2>/dev/null | grep -E 'uid_probe ' | tail -n 5 \
     > "$G1/work/resolver-guard-journal.txt" || true
   now="$(date +%s.%N)"
   njudge resolver judge-resolver --journal "$G1/work/resolver-guard-journal.txt" --verify "$G1/work/resolver-verify.json" --resolv "$G1/work/resolver-resolv.conf" \

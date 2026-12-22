@@ -2428,7 +2428,7 @@ jobs:
             sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_RUN_ID bash "$G" "$p"
           done
           rc=0
-          for p in harness restart cancel enforcement tamper wiring k7 final revoke; do
+          for p in harness restart cancel enforcement resolver guard tamper wiring k7 final revoke; do
             sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_RUN_ID bash "$G" "$p" || { echo "::error::phase $p failed"; rc=1; }
           done
           exit "$rc"

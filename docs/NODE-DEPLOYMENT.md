@@ -223,6 +223,10 @@ nothing else on the guest manages. The host firewall (on macOS, the Mac's) is ne
 
   The non-global lists are the relay's own `FORBIDDEN_V4`/`FORBIDDEN_V6` (one source): loopback, RFC 1918, CGNAT,
   link-local and metadata, the benchmark and documentation ranges, multicast, ULA, and the IPv4-mapped `::ffff:0:0/96`.
+  The relay also refuses any answer Python does not call global; the guard cannot ask Python per packet, so it adds the
+  one block the tables miss: IANA's `2001::/23`, except the parts IANA marks globally reachable (`2001:1::1`,
+  `2001:1::2`, `2001:3::/32`, `2001:4:112::/48`, `2001:20::/28`, `2001:30::/28`). A test checks every special-purpose
+  network of the running interpreter against the guard. The relay's own tables are unchanged.
   A dropped packet never leaves the node: a UDP send fails with `EPERM`, and a TCP connect times out (Linux 6.8 retries
   the dropped SYN). Global destinations stay open to the service identity, so its registry pulls work.
 - **Resolver exception.** The exception is UDP only, because name resolution needs UDP; TCP to the resolver stays
@@ -233,17 +237,22 @@ nothing else on the guest manages. The host firewall (on macOS, the Mac's) is ne
   - LLMNR and mDNS must be off, globally and on every link. `systemd-resolved` sends those itself, to the local link,
     where the guard does not see them. The guard installs the drop-in
     `/etc/systemd/resolved.conf.d/90-wellforge-egress-guard.conf` (`LLMNR=no`, `MulticastDNS=no`) and removes it on
-    uninstall.
+    uninstall. It writes it without following links and syncs it before the rename, and restarts `systemd-resolved`
+    when the file changed or when resolved still reports LLMNR or mDNS on.
 
   A truncated UDP answer cannot fall back to TCP. The hosts in the egress profiles have short answers, so this is not a
   practical limit. The stub's upstreams are queried by `systemd-resolved`, not by the service identity, so the service identity never
   reaches them directly.
 - **Units.**
-  - `wellforge-egress-guard.service` (oneshot, root, `egress-guard apply`, ordered after `systemd-resolved.service`)
+  - `wellforge-egress-guard.service` (oneshot, root, `egress-guard apply`, ordered after `systemd-resolved.service`;
+    not after `network-online.target`, which it does not need: an upstream still missing at boot is covered by the
+    minute of retries below, and without one the guard fails closed)
     loads the table atomically and verifies it. At boot it retries the verification for up to a minute while the
     resolver starts. With the node stopped, it also sends one datagram as the service uid and as both ends of its
     subordinate range, which must be refused and counted by the real `service_identity` rules; the result is logged as
-    `uid_probe` in the unit's journal. It then writes `/run/wellforge-egress-guard/status.json` (root 0644, in the unit's
+    `uid_probe` in the unit's journal. The probe runs only when systemd plainly reports both the node and the user
+    manager `inactive` or `failed`; any other answer, or none, skips it (a probe beside a live container would trip the
+    runtime-identity guard). It then writes `/run/wellforge-egress-guard/status.json` (root 0644, in the unit's
     RuntimeDirectory, so a stopped guard leaves no status; it holds no addresses beyond the policy's own).
   - `wellforge-egress-guard-check.timer` runs `egress-guard check` every 5 s. The check is `Requisite` on the guard, so
     it never runs while the guard is stopped or restarting.
@@ -260,13 +269,16 @@ nothing else on the guest manages. The host firewall (on macOS, the Mac's) is ne
     - a marked TCP connect to the stub does not connect;
   - the resolver's identity and upstreams are checked;
   - every subordinate uid range of the account is inside the guarded range;
-  - every default gateway is inside the drop list.
+  - every default gateway is inside the drop list;
+  - the boot wiring: the guard unit is `enabled` (a runtime-only link would not survive a reboot), and both the user
+    manager and the node service list it in their loaded `Requires`.
 
   Any unexpected error counts as a failure. One failed check is re-checked once, half a second later, before the guard
   acts: a passing hiccup (a resolver restart) does not stop the node.
 - **Fail closed.**
   - A failed check first re-loads the ruleset, so enforcement is back at once if the table was deleted or edited. It then
-    removes the status and stops the node service, the user manager and the guard; a refused stop is logged.
+    removes the status and stops the node service, the user manager and the guard; a refused stop is logged. Each step
+    runs on its own: one failing never skips the others.
   - The node refuses to become ready, and refuses every dispatch, unless the status is present, root-owned, fresh (at
     most 20 s), for its uid and for the exact policy digest. The refusal is `egress_guard_unverified`, with the fix in
     `forge-node doctor` (`egress_guard` check).
@@ -286,8 +298,9 @@ nothing else on the guest manages. The host firewall (on macOS, the Mac's) is ne
   - The guard covers the output path only. The node does not forward packets (rootless, user-mode networking).
   - `AF_VSOCK`, the hypervisor's socket family, is not IP, so nftables cannot see it. Containers cannot open it: Docker's
     default seccomp profile refuses the family (checked on Linux 6.8 with Docker 29, and probed from the relay and the
-    worker in G1). Processes of the service identity outside a container (dockerd, slirp4netns, the node service) are
-    not filtered; reaching them requires escaping a container first.
+    worker in G1). The node service cannot either (`RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, see S-3).
+    The service identity's other processes outside a container (dockerd, slirp4netns) are not filtered; reaching them
+    requires escaping a container first.
 - **Prerequisite.** The `nftables` package (`/usr/sbin/nft`).
 - **Defense in depth on Lima.** The node's Lima template sets `networkOpts.hostLoopback: false` (a field of Lima 2.3.0,
   default `true`, checked with `limactl template validate`), so the guest cannot reach the host's loopback through the

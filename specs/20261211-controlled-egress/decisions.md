@@ -12,8 +12,11 @@
     independently of the relay, with one verified exception (the guest's stub resolver 127.0.0.53:53, UDP only, with
     LLMNR and mDNS off through the guard's own systemd-resolved drop-in). It is verified at start, every 5 s and after
     restart, by refusals each counted by its own rule (and at apply by probes sent as the service uid and its
-    subordinate range), and fails closed. AF_VSOCK is outside IP: containers are kept from it by Docker's default seccomp
-    profile, probed in G1; service-identity processes outside a container are an accepted residual. The
+    subordinate range), including its own boot wiring (enabled, required by the user manager and the node), and fails
+    closed. The non-global set is the relay's tables plus a guard-only remainder of IANA's `2001::/23` (what the relay
+    refuses through `is_global`). AF_VSOCK is outside IP: containers are kept from it by Docker's default seccomp
+    profile, probed in G1; the node service is address-family restricted, and dockerd and slirp4netns (outside a
+    container) are an accepted residual. The
     host firewall (the Mac's) is still never modified. Lima `networkOpts.hostLoopback: false` is defense in depth only,
     not the fix. The relay's own address policy is unchanged, and every original finding is kept.
   - Proxy variables are never the boundary.

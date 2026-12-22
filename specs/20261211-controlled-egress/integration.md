@@ -3119,8 +3119,44 @@ the guest stub 127.0.0.53.
     relay probe (4); the public-upstream note (5) and the dead TCP fallback (8) documented; `-I -B` (6); the e2e checks
     the guard's units, runtime directory, table and drop-in are gone after uninstall (7); no `Restart=` is a
     deliberate fail-closed choice (9).
-  - CI `forgenode-installed-acceptance` does not run `resolver`, `guard` or `net`: those are proven only in the G1
-    window.
+  - CI `forgenode-installed-acceptance` did not run `resolver`, `guard` or `net`: since the third review it runs
+    `resolver` and `guard` (QE S-6); `net` stays G1-only (it needs the Lima gateway and resolver).
+
+**Third independent reviews (of `3e084c0`).**
+- **Security (REVIEW REQUIRED, no critical or high).**
+  - M1: a comment in `services.py` claimed doctor checked the guard's boot wiring; nothing did. Fixed: `verify` (apply
+    and every check) now requires the guard unit `enabled` (not `enabled-runtime`, which does not survive a reboot) and
+    the guard in the loaded `Requires` of both `user@<uid>` and the node service, else it fails closed. Tests: six
+    fail-closed cases (disabled, no answer, each unit not requiring it, a near-miss name, `systemctl show` failing),
+    and the real-kernel section's negative control (no units installed: the wiring is reported).
+  - M2: the guard's IPv6 list was narrower than the relay's effective policy, which also refuses `not is_global`: the
+    non-global parts of IANA's `2001::/23` were not dropped. Fixed with a guard-only, literal remainder of `2001::/23`
+    minus the six globally reachable sub-ranges; the relay's `FORBIDDEN_V6` is unchanged. Tests: a coverage check of
+    every special-purpose network the interpreter knows (3.12 on the VM, 3.13, 3.14), its negative control (the relay
+    table alone misses `2001::/23`), five dropped and eight not-dropped samples.
+  - L1: the uid probe ran unless `is-active` said active (fail-open on an unknown word). Now it runs only when both
+    the node and `user@<uid>` are plainly `inactive` or `failed`. L2: each fail-closed step is isolated. L3: the
+    G1 journal read is bound to the current boot (`journalctl -b`); the vsock judge keeps `eafnosupport` (it means
+    the family is absent, which is the safe case); the relay UDP must-fail targets are recorded as weak evidence
+    (UDP has no handshake), with the TCP targets as the strong one. L4: the drop-in is written with `O_NOFOLLOW`,
+    `O_EXCL` and `fsync`, resolved is restarted when it still reports LLMNR or mDNS on, and uninstall no longer runs a
+    missing `nft`.
+  - Infos: the service identity's processes outside containers (dockerd, slirp4netns) are not address-family
+    restricted; the node service already is (`RestrictAddressFamilies`, S-3), so the deployment guide's residual is
+    corrected. A disabled IPv6 stack makes the IPv6 canaries `no_route`, which the judge accepts (fail closed is not
+    at risk: the IPv6 drop rules still load). The upstream is not classified (global or private): recorded.
+- **QE (READY, should-fix).** S-1: a producer-to-judge test feeds the CLI's real apply stderr to the G1 judge's own
+  parser (now `last_uid_probe`). S-2: last-line semantics tested both ways. S-3: the re-read is shown to come 6 s
+  after the first read. S-4: the uninstall step runs for the service uid. S-5: the real-kernel section polls the
+  verify for up to 30 s after the drop-in. S-6: `resolver` and `guard` added to the CI installed acceptance. S-7: the
+  darwin Lima template's `networkOpts.hostLoopback: false` is defence in depth only, not verified on a live macOS node;
+  it is deferred with the macOS node itself and is not part of this acceptance. S-8: the guard is not ordered after
+  `network-online.target`; documented why (a missing upstream at boot is retried for a minute, then fails closed).
+- **Mutation spot checks** (each killed): the `2001::/23` remainder removed (7 failures); the wiring check removed (6);
+  a substring match on `Requires` (1); the probe gated on the node alone (2); a fail-open `is-active` word (3); the
+  6 s wait removed (2).
+- **Real kernel.** The real-nft section passed as root on a fresh throwaway VM (Ubuntu 24.04, Linux 6.8.0-147, nft
+  1.0.9, Python 3.12.3): 244 checks, 0 failures. The VM was then deleted.
 
 **Evidence invalidation and reuse.**
 - Invalidated:
