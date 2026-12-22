@@ -274,8 +274,11 @@ nothing else on the guest manages. The host firewall (on macOS, the Mac's) is ne
   - the boot wiring: the guard unit is `enabled` (a runtime-only link would not survive a reboot); both the user
     manager and the node service list it in their loaded `Requires`; the guard is ordered `Before` both and the node
     `After` it (`Requires` alone would start them in parallel); and none of the three needs a daemon-reload, so the
-    loaded wiring is the one on disk. An edited unit left unreloaded therefore fails the check: run
-    `sudo systemctl daemon-reload`, then restart the guard.
+    loaded wiring is the one on disk. That last rule is strict at apply, which runs at every boot (where the loaded
+    configuration always is the one on disk); on the 5 s check a pending reload is only logged (`observed`), so an
+    upgrade rewriting the unit files, or a distro update of the `user@` template, does not stop a healthy node before
+    its reload. The ordering and dependency rules are strict on every check. An edited unit left unreloaded fails the
+    next apply: run `sudo systemctl daemon-reload`, then restart the guard.
 
   Any unexpected error counts as a failure. One failed check is re-checked once, half a second later, before the guard
   acts: a passing hiccup (a resolver restart) does not stop the node.

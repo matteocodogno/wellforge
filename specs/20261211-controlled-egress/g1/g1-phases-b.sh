@@ -138,8 +138,10 @@ phase_resolver() {
 # best effort, never fatal: after a failed guard phase, start the units again so the phases after it see a running node
 # and report their own result, not this phase's leftover (security re-check LOW-3). The phase's own FAIL stands.
 guard_rescue() {
+  [ -n "${WF_UID:-}" ] || return 0          # the phase failed before load_node: nothing of ours was stopped
   systemctl start wellforge-egress-guard.service wellforge-egress-guard-check.timer "user@$WF_UID.service" \
     wellforge-node.service > /dev/null 2>&1 || true
+  wait_for 120 svc_serving || true          # the next phase starts on a serving node, or reports its own cause
   ev guard OBSERVED "rescue after a failed phase: $(systemctl is-active wellforge-egress-guard.service "user@$WF_UID.service" wellforge-node.service | tr '\n' ' ')"
 }
 guard_exit() { local rc="$1"; [ "$rc" = 0 ] || guard_rescue; on_exit "$rc"; }

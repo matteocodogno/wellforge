@@ -644,8 +644,6 @@ for desc, kw in (("the table gone (nft rc 1)", {"nft_list": 1}),
                  ("the guard no longer ordered before the user manager (re-check MEDIUM-1)",
                   {"props": {("Before", EG.GUARD_UNIT): EG.NODE_UNIT + "\n"}}),
                  ("the node no longer ordered after the guard", {"props": {("After", EG.NODE_UNIT): "network.target\n"}}),
-                 ("an edited node unit not yet reloaded (NeedDaemonReload yes)",
-                  {"props": {("NeedDaemonReload", EG.NODE_UNIT): "yes\n"}}),
                  ("a second subordinate range of the account outside the guarded one (review M1)",
                   {"subuid": "wellforge:%d:65536\nwellforge:2000000:65536\n" % SLO}),
                  ("a subordinate range by uid beyond the guarded one", {"subuid": "401:%d:70000\n" % SLO}),
@@ -673,6 +671,24 @@ C.true("uid probe runs when both are plainly down (failed / inactive)", len(h.pr
 h = Host(nft_list=1, remove_raises=True)
 EG.check(h, UID, lambda *a: None)
 C.check("fail_closed: a failing status removal never skips the stops (re-review L2)", stops(h), STOPS)
+
+# a pending daemon-reload (security re-check NEW-1): strict at apply, observed (never a stop) on a tick
+for unit in (EG.GUARD_UNIT, "user@%d.service" % UID, EG.NODE_UNIT):
+    h = Host(props={("NeedDaemonReload", unit): "yes\n"})
+    lines = []
+    C.true("tick: %s needing a daemon-reload (an upgrade between the unit write and its reload) is observed, not a "
+           "stop: the status refreshed" % unit,
+           EG.check(h, UID, lambda *a: lines.append(a)) and stops(h) == [] and len(h.writes) == 1
+           and any(o == "observed" and EG.PENDING_RELOAD in d for _k, o, d in lines))
+    h = Host(props={("NeedDaemonReload", unit): "yes\n"}, states={EG.NODE_UNIT: "inactive"})
+    C.true("apply: %s needing a daemon-reload refuses (every boot loads the on-disk config, so this is strict)" % unit,
+           EG.apply(h, UID, lambda *a: None) is False and h.writes == [])
+h = Host(props={("NeedDaemonReload", EG.NODE_UNIT): ""})
+C.true("tick: NeedDaemonReload not answered is still a failure (unread is not pending)",
+       EG.check(h, UID, lambda *a: None) is False and stops(h) == STOPS)
+h = Host(props={("NeedDaemonReload", EG.NODE_UNIT): "yes\n", ("Before", EG.GUARD_UNIT): EG.NODE_UNIT + "\n"})
+C.true("tick: a pending reload does not excuse a lost ordering (that still fails closed)",
+       EG.check(h, UID, lambda *a: None) is False and stops(h) == STOPS)
 
 h = Host(nft_list=1, stop_raises=1)
 EG.check(h, UID, lambda *a: None)

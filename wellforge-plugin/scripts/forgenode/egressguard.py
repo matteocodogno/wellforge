@@ -813,7 +813,9 @@ def verify(host, uid, *, probe_uids=False):
         problems += judge_resolver(ns, udp, tcp, host.user_uid(RESOLVER_USER))
     except OSError as e:
         problems.append("the resolver could not be verified (%s)" % (errno.errorcode.get(e.errno) or "error"))
-    problems += _wiring(host, uid)
+    hard, pending = split_pending_reload(_wiring(host, uid))
+    problems += hard + (pending if probe_uids else [])     # probe_uids: apply (strict); a tick only observes it
+    evidence["pending_reload"] = [] if probe_uids else pending
     rc, out, _e = host.run([RESOLVECTL, "status", "--no-pager"])
     problems += judge_protocols(out) if rc == 0 else ["resolvectl status failed (rc %d)" % rc]
     try:
@@ -834,6 +836,16 @@ def verify(host, uid, *, probe_uids=False):
     except (OSError, ValueError):
         problems.append("the default gateways could not be read")
     return problems, evidence
+
+
+PENDING_RELOAD = "needs a daemon-reload"
+
+
+def split_pending_reload(problems):
+    """(hard, pending): a pending daemon-reload is judged strictly at apply (every boot, where the loaded configuration is
+    the one on disk) and only observed on the timer's ticks: an upgrade rewriting the unit files, or a distro update of
+    the user@ template, must not fail a healthy node closed between the write and its reload (security re-check NEW-1)."""
+    return ([p for p in problems if PENDING_RELOAD not in p], [p for p in problems if PENDING_RELOAD in p])
 
 
 def judge_wiring(w, uid):
@@ -860,9 +872,11 @@ def judge_wiring(w, uid):
             if n not in val.split():
                 out.append("%s %s does not name %s" % (unit, prop, n))
     for unit, val in sorted((w.get("reload") or {}).items()):
-        if val != "no":
-            out.append("%s needs a daemon-reload (NeedDaemonReload: %s): the loaded wiring may not be the one on disk"
-                       % (unit, val or "no answer"))
+        if not val:
+            out.append("%s NeedDaemonReload could not be read" % unit)
+        elif val != "no":
+            out.append("%s %s (NeedDaemonReload: %s): the loaded wiring may not be the one on disk"
+                       % (unit, PENDING_RELOAD, val))
     if set((w.get("reload") or {})) != {GUARD_UNIT, um, NODE_UNIT}:
         out.append("NeedDaemonReload was not read for every unit")
     return out
@@ -1015,5 +1029,7 @@ def check(host, uid, log, *, stop_on_failure=True, probe_uids=False):
         return False
     if evidence.get("uid_probe") is not None:      # durable evidence: the status is rewritten by every timer check
         log("egress_guard", "ok", "uid_probe %s" % json.dumps(evidence["uid_probe"], sort_keys=True))
+    for p in evidence.get("pending_reload") or []:
+        log("egress_guard", "observed", p)
     log("egress_guard", "ok", "enforced policy %s" % policy_digest(uid)[:16])
     return True

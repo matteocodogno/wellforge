@@ -3181,6 +3181,15 @@ the guest stub 127.0.0.53.
 - **Mutation spot checks** (each killed): stop isolation removed; the safe logger removed; `Before user@` dropped;
   `NeedDaemonReload=yes` accepted; the undecodable read not caught; the `.tmp` link not removed; the read following
   links; no restart while LLMNR is on; `nft` presence forced true.
+- **Security confirmation of `512caa5` (REVIEW REQUIRED, no critical or high).** MEDIUM-1, LOW-1, LOW-2, LOW-3 and
+  the L4 nits confirmed closed. New:
+  - NEW-1 (medium, from the MEDIUM-1 fix): `NeedDaemonReload=yes` on a timer tick would fail a healthy node closed in
+    an upgrade's window between the unit writes and their reload (and on a distro update of the `user@` template).
+    Fixed: a pending reload is strict at apply (every boot, where loaded equals disk) and only logged `observed` on a
+    tick; an unanswered `NeedDaemonReload` stays a failure, and a pending reload never excuses a lost ordering. Tests
+    for each unit both ways; mutations (pending strict on ticks, pending never strict) each killed.
+  - LOW-A: the G1 rescue now waits up to 120 s for the node to serve. INFO-1: it does nothing when the phase failed
+    before loading the node. INFO-2 (directory fsync refused on an exotic filesystem fails apply closed): recorded.
 - **Real kernel, again.** The real-nft section of the fixed tree (the commit after `c0e7e8d`) passed as root on a fresh
   throwaway VM (same image): 263 checks, 0 failures, including the extended wiring negative control and the drop-in
   writer on a real `/etc`. The VM was deleted.
