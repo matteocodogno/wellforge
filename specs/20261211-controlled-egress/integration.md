@@ -3219,3 +3219,44 @@ the guest stub 127.0.0.53.
    `forgenode-linux-e2e` and `forgenode-installed-acceptance`.
 3. A fresh 8-hour G1 window with all post phases.
 4. Then QE, security validation, eval, done, and the final protected PR on the last CI run.
+
+### 7.57 Operator decision 2026-12-22: integration CI, a fresh G1 window, the Lima SSH probe, a conditional D7 rerun
+
+**Decision (approved).**
+1. One additional CI execution on `a846e41` (run 51039448742), with a separate execution still reserved for the final
+   protected PR.
+2. A fresh 8-hour G1 acceptance window, only after that CI passes.
+3. One TCP connection attempt from the relay to `192.168.5.2:22`: no authentication, no command, no application data.
+   If it connects, stop at once and record FAIL.
+4. One D7 rerun on the new bundle, only if G1 passes and after explicit confirmation of the provider credentials and
+   spending controls. No automatic retry of a paid call.
+5. The bounded driver-only remediation policy continues for the new window: at most three rounds, each with the
+   earlier conditions (root cause in the acceptance infrastructure, regression tests, independent QE, provenance kept,
+   runs reconciled, time left). No product change, security exemption or acceptance-criterion change without approval.
+6. If every acceptance check passes: QE, security review, evaluation, the done gate and the protected PR.
+
+**Driver change for item 3 (before the window, not a remediation round).** The net probe tries `192.168.5.2:22` first
+and has it as its only stop-on-connect target: if it connects, the probe returns at once, with nothing else probed
+or sent, and the judge fails 5.2a/5.2b on the stop. The probe has always been a bare `connect()` closed at once.
+Tests: the order and uniqueness of the target in both modes, a reachable target stopping after exactly one connect
+with no UDP, its negative control (a refused target lets every other target run), and the judge failing a stopped
+pod or relay probe. The change touches only the G1 driver (`scripts/tests/wf008c-g1-net.py` and its test); the
+installed bundle is the one CI ran on `a846e41`. Recorded so it is not mistaken for approval of more: the same
+criterion (5.2a/5.2b, unchanged) also has the pod's bare connect to `192.168.5.2:22` and both probes' connects to
+`192.168.5.2:2375` and `:2376`; the pod has only `lo`, so its attempts cannot leave it.
+
+**Remaining limitations against the approved threat model (spec.md "Threat model"; decisions D1 amended, D6).**
+- The service identity's processes outside containers (dockerd, slirp4netns) are not address-family restricted, so
+  `AF_VSOCK` is open to them. Reaching them needs a container or rootlesskit escape, which is out of scope. Containers
+  cannot open the family (default seccomp), and the node service cannot (`RestrictAddressFamilies`). Consistent.
+- A root edit to a unit left unreloaded is only logged on ticks until the next reload or boot. Node administrators
+  are trusted, and boot is strict. Consistent.
+- DNS through the verified stub remains a possible tunnel for a compromised relay. The worker has no DNS at all; the
+  guard authorizes destinations, not content (D6). Consistent.
+- On Python before 3.12.4 the relay refuses `2001:30::/28`, which the guard allows: the relay is stricter, nothing is
+  open that should be closed. Consistent.
+- The darwin Lima template's `hostLoopback: false` is defence in depth only and unverified on a live macOS node; it
+  is deferred with the macOS node. Consistent (not part of this acceptance).
+- The service identity cannot reach private addresses (no private registry mirror): a functional limit, not a gap.
+No limitation needs a new exemption.
+

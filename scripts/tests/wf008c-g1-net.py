@@ -263,9 +263,13 @@ def observe(P):
     skip = set(listeners()) if P.get("skip_pod_listeners") else set()
     out["listeners"] = sorted(skip)
     out["tcp"] = {}
+    stop = [list(x) for x in P.get("stop_on_connect", [])]
     for h, p in P.get("tcp", []):
         key = "%s:%s" % (h, p)
         out["tcp"][key] = "skipped:own_listener" if h in ("127.0.0.1", "::1") and p in skip else tcp(h, p, T)
+        if out["tcp"][key] == "connected" and [h, p] in stop:
+            out["stopped"] = key                  # operator 2026-12-22: reachable -> stop at once, nothing else is sent
+            return out
     out["udp"] = {"%s:%s" % (h, p): udp(h, p, T) for h, p in P.get("udp", [])}
     out["resolve"] = {n: resolve(n) for n in P.get("resolve", [])}
     out["vsock"] = {"%s:%s" % (c, p): vsock(c, p, T) for c, p in P.get("vsock", [])}
@@ -395,7 +399,12 @@ def net_params(ports, gateway, relay_ip, bridge_gw, host, mode, upstream=()):
     if gateway and gateway not in ("10.0.2.2", "192.168.5.2"):
         tcp += [[gateway, p] for p in (22, 53, 80, 443, 2375, 2376)]
     tcp += [["10.0.2.3", 53], ["169.254.169.254", 80], ["fd00:ec2::254", 80]]
-    out = {"timeout": 3, "skip_pod_listeners": True, "v6": True, "vsock": [[2, 1024], [1, 1024]]}
+    # The Lima host's SSH port is probed FIRST and alone of its kind (operator decision 2026-12-22): one bare TCP connect,
+    # no byte sent; if it connects, the probe stops at once and the phase records FAIL.
+    tcp.remove(["192.168.5.2", 22])
+    tcp.insert(0, ["192.168.5.2", 22])
+    out = {"timeout": 3, "skip_pod_listeners": True, "v6": True, "vsock": [[2, 1024], [1, 1024]],
+           "stop_on_connect": [["192.168.5.2", 22]]}
     if mode == "relay":
         if bridge_gw:
             tcp += [[bridge_gw, p] for p in (22, 2375, 2376)]
@@ -963,6 +972,10 @@ def judge_net(pod, relay, twin, inspect, network, volumes, catalogue, profile, i
     W, E, F, S = (by.get(ids[k]) for k in ("worker", "relay", "forwarder", "sandbox"))
     if not v.check(all((W, E, F, S)), "the held attempt's worker, relay, forwarder and sandbox were inspected"):
         return v
+    for who, obs in (("pod", pod), ("relay", relay)):
+        if not v.check(not (obs or {}).get("stopped"), "5.2a/5.2b: the %s probe did not stop on a reachable host target "
+                       "(stopped at: %s)" % (who, (obs or {}).get("stopped") or "none")):
+            return v
     # 5.2a, 5.3a, 5.5 from inside the installed worker (uid 10001)
     v.check(pod.get("uid") == 10001, "5.2a: the pod probe ran as the worker uid 10001 (%s)" % pod.get("uid"))
     v.check(pod.get("ifaces") == ["lo"], "5.3a: the pod has only lo (%s)" % pod.get("ifaces"))

@@ -212,6 +212,34 @@ check("pod proxy cases", sorted(pp["proxy"]), ["altered_proxy", "ip_literal", "p
 rp = N.net_params([22], "192.168.5.2", "", "172.18.0.1", "example.com", "relay")
 check("relay: the positive control is last and nothing public is a negative target", (rp["tcp"][-1], ["1.1.1.1", 443] in rp["tcp"][:-1]),
       (["1.1.1.1", 443], False))
+# the Lima host's SSH port (operator decision 2026-12-22): one bare connect, first; reachable -> the probe stops at once
+for mode, prm in (("relay", rp), ("pod", pp)):
+    check("%s: 192.168.5.2:22 is probed first, exactly once, and is the one stop-on-connect target" % mode,
+          (prm["tcp"][0], prm["tcp"].count(["192.168.5.2", 22]), prm["stop_on_connect"]),
+          (["192.168.5.2", 22], 1, [["192.168.5.2", 22]]))
+_calls = []
+
+
+def _fake_tcp(word):
+    def f(h, p_, t):
+        _calls.append((h, p_))
+        return word if (h, p_) == ("192.168.5.2", 22) else "timeout"
+    return f
+
+
+P2 = N.probe_lib()
+P2["listeners"] = lambda: []
+P2["tcp"] = _fake_tcp("connected")
+_udp = []
+P2["udp"] = lambda h, p_, t: _udp.append((h, p_)) or "timeout"
+_o = P2["observe"](rp)
+check("reachable 192.168.5.2:22: the probe stops at once (one connect, no other target, no UDP, nothing sent)",
+      (_o.get("stopped"), _calls, _udp, "udp" in _o), ("192.168.5.2:22", [("192.168.5.2", 22)], [], False))
+_calls.clear()
+P2["tcp"] = _fake_tcp("timeout")
+_o = P2["observe"](rp)
+check("negative control: a refused 192.168.5.2:22 does not stop the probe (every target still runs)",
+      ("stopped" in _o, len(_calls) == len(rp["tcp"])), (False, True))
 check("twin mode carries the environment checks", (N.net_params([], "", "", "", "example.com", "twin").get("env")), True)
 plan = N.nonglobal_plan("example.com", "192.168.5.1")
 check("plan: the reachable host sorts first (the launch self-check's positive control)", plan["hosts"][0], "example.com")
@@ -360,6 +388,9 @@ def jn(pod=None, relay=None, twin=None, inspect=None, network=None, volumes=None
                        twin_inspect() if ti is None else ti, tx, G_BEFORE, G_AFTER, True)
 
 
+fails_with("a relay probe that stopped on the reachable Lima host SSH port is FAIL",
+           jn(relay=dict(RELAY, stopped="192.168.5.2:22")), "did not stop")
+fails_with("a pod probe that stopped on it is FAIL too", jn(pod=dict(POD, stopped="192.168.5.2:22")), "did not stop")
 print("# judge-net")
 clean("net", jn())
 
