@@ -3294,3 +3294,38 @@ Root cause (read-only diagnosis of the job log and the run's diagnostics):
 Classification: (a) is a product defect, so any fix needs operator approval (a product remediation round); (b) needs more
 evidence, by a diagnostic capture of the user manager's and dockerd's journals across the guard restart, which is
 itself a change to the acceptance driver. Nothing was changed: no product edit, no further CI run, no guest.
+
+### 7.59 Product round (epoch recovery) and the separate Tomcat fix: local evidence on the installed node
+
+Operator authorization 2026-12-22: one bounded product round for Docker runtime continuity and epoch recovery; the Tomcat
+advisory as a separate maintenance fix; local reproduction before any CI.
+
+Changes:
+- `4f2c559` the node starts the next WF-008A epoch (`Runtime.rotate_epoch`) before `ready` and before every dispatch;
+  transient failures wait or exit 75 (`runtime_unavailable`), definite ones refuse. `6b3216a`: racing rotations start one
+  canary (security review L1); tests per QE review (the check at ready, a probe error at dispatch, an end-to-end rotation
+  through the real seams after a graceful daemon restart). Reviews: security CONSISTENT (0 critical/high/medium, L1 fixed,
+  L2 noted: a persistent OSError or 5xx loops at exit 75 without escalating); QE READY WITH NOTES (items 1, 4, 6 done).
+- `82921c0` on branch `fix/spring-tomcat-ghsa-hjgg` from main, cherry-picked as `f5b9ef0`: Spring Boot 4.0.10 -> 4.0.11
+  (Tomcat 11.0.30) in the spring-kotlin-react template. osv-scanner on a fresh render: clean; on 4.0.10: the advisory.
+
+Diagnostic guest (diagnostic window, 8 h, watchdog; one operator GHCR step), installed node:
+- On the old bundle (`e478530`): a guard restart with the node ready recovered the daemon in 13 s, but the next phase
+  (`restart`) failed exactly as CI did: "no daemon_epoch: no container may be created now" (`epoch_changed`). Defect (a)
+  of §7.58 reproduced locally. Runs reconciled (`wrapup`: every run closed, nothing unreconciled), then a controlled
+  `redeploy` to `6b3216a` (bundle digest verified, runtime re-registered).
+- On `6b3216a`: the node's first start logged `epoch new_epoch_started` before `ready`. Phases restart, cancel,
+  enforcement, resolver, tamper, wiring and k7 PASS; guard: startup, doctor, node restart and **guard restart PASS** (the
+  user manager and the node restarted and ready, verify clean). Host reboot (new boot id): `new_epoch_started`, ready, and
+  a dispatch (`tamper` re-run) PASS. Two guard restarts in a row: ready after 13 s and 12 s, a new epoch each, then a
+  dispatch PASS.
+- The four-minute unavailability of CI did not recur (13 s, 12 s, 13 s). Observed on every guard restart: Ubuntu's
+  `user@.service.d/timeout.conf` (`TimeoutStopSec=5`) makes systemd SIGKILL the user manager, dockerd, containerd and
+  running containers 5 s into the stop, and leaves rootlesskit/slirp4netns "remaining running after unit stopped". That is
+  a plausible trigger for the CI gap, not proven.
+- **New defect, guard `loss` step FAIL:** after `nft delete table`, the check detected it and started `fail_closed`
+  (ruleset re-loaded, status removed, `systemctl stop --no-block` of node, user manager, guard), but the check unit was
+  killed by SIGTERM right after queuing the stops, no stop job for the guard ever ran, and the later check ticks found
+  the re-loaded table and rewrote the status. Observed within 30 s: status present, guard active, user manager failed
+  (the 5 s SIGKILL), node inactive. Enforcement was in force and nothing of the service identity ran, but the fail-closed
+  state was not durable as specified. Not fixed: outside this round's authorization.
