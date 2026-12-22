@@ -3409,3 +3409,24 @@ Operator authorization 2026-12-22: one bounded product round for durable epoch a
     restarted mid-attempt, A1 records consumed by their own attempts), cancel 10 PASS;
   - then enforcement 10, resolver 9, guard 37, tamper 9, wiring 22, k7 14 PASS, no FAIL.
 - **Four-minute Docker gap:** still not reproduced; not claimed resolved.
+
+### 7.62 CI run 51125494863 on 002060d: FAILED (the authorized integration run)
+
+62 jobs succeeded, 3 skipped as usual, 1 cancelled (the macOS bundle digest, as a dependent), 2 failed, both WF-008C:
+
+- **forge-node real Linux install, step `forgenode-egressguard.test.py (real nft, root)`: 319 passed, 1 failed.** The
+  module's full verify refused the runner's resolver: `/etc/resolv.conf` named three nameservers (a second loopback
+  address, the stub, and the cloud provider's resolver), not exactly the stub. The same step passed on a846e41 (run
+  51039448742) with the same product rule, so the runner image's resolver configuration changed. The product refusal
+  is correct by its D1 resolver rule; the real-nft section assumed a stub-only runner. Not fixed: needs a decision.
+- **forge-node installed-artifact acceptance: guard phase FAIL, then 5.7 FAIL.**
+  - `guard restart: the node did not come back ready` within 240 s: phase `waiting_runtime` from 17:50:40. The node's
+    rootless Docker daemon did not start again after the guard restart until the phase's rescue started the units at
+    17:53:15; the node then started a new epoch (`new_epoch_started`) and was ready at once. This is the four-minute
+    gap of §7.58, now reproduced in CI (never on the diagnostic guest, where the same step took about 17 s, 20 times).
+    The diagnostics captured the daemon's own log only from that start; the service user's systemd manager journal for
+    17:49 to 17:53 was not collected, so why `wellforge-docker.service` did not start is not established.
+  - `5.7`: the final check requires exactly one canary container in total, but the epoch fix keeps the old canary by
+    design (`wf-canary-wellforge-node-1` exited 137, `-2` running). A driver assumption from before §7.59, never run on
+    the diagnostic guest (no `final` phase there). Not fixed.
+- Budget: this was the one authorized integration run; the final-PR run stays reserved. No further CI without approval.
