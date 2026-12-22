@@ -1064,8 +1064,12 @@ h.cmds.clear()
 C.true("... so a second recover verifies everything again (never 'nothing to recover')",
        EG.recover(h, UID, lambda *a: None) is False and kinds(h)[:2] == ["load", "clear_marker"] and len(h.probed) == 6)
 C.true("the stop-timeout drop-in is for user@<uid>.service alone, never the user@ template (§7.60)",
-       EG.user_stop_dropin(UID) == "/etc/systemd/system/user@%d.service.d/50-wellforge-stop-timeout.conf" % UID
+       EG.user_stop_dropin(UID) == "/etc/systemd/system/user@%d.service.d/zz-wellforge-stop-timeout.conf" % UID
        and "TimeoutStopSec=30s" in EG.USER_STOP_DROPIN_TEXT)
+C.true("the drop-in's name sorts after the distribution's user@.service.d drop-ins (systemd parses them in filename order; "
+       "Ubuntu's timeout.conf sets 5 s), and the former 50- name would not (negative control)",
+       sorted(["10-login-barrier.conf", "timeout.conf", "delegate.conf", EG.USER_STOP_DROPIN_NAME])[-1]
+       == EG.USER_STOP_DROPIN_NAME and sorted(["timeout.conf", "50-wellforge-stop-timeout.conf"])[-1] == "timeout.conf")
 
 
 # the node service refuses a failed-closed guard at once (not a late tick: no 6 s re-read)

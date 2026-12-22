@@ -54,7 +54,7 @@ wiring piece removed and restored, and credential revocation with the service up
 | State (service, 0700) | `/Library/Application Support/WellForge/state` | `/var/lib/wellforge/state` |
 | Gateway IPC (service:ops, 0750) | `/Library/Application Support/WellForge/ipc` | `/run/wellforge` (tmpfiles, setgid 2750) |
 | Container runtime | Lima `vz` VM (4 vCPU, 6 GiB, 20 GiB) with rootless Docker in the guest, run as `_wellforge` | rootless `dockerd` as `wellforge`, a lingering user unit, classic image store from the root-owned `/etc/wellforge/docker-daemon.json` (see "Image store") |
-| Service definitions | LaunchDaemons `dev.wellforge.lima`, `dev.wellforge.node` | `wellforge-node.service` (system), `wellforge-docker.service` (user), the egress guard `wellforge-egress-guard.service`, `wellforge-egress-guard-check.service` and `.timer` (system, root; see "Egress guard"); the user manager's stop-timeout drop-in `user@<uid>.service.d/50-wellforge-stop-timeout.conf` |
+| Service definitions | LaunchDaemons `dev.wellforge.lima`, `dev.wellforge.node` | `wellforge-node.service` (system), `wellforge-docker.service` (user), the egress guard `wellforge-egress-guard.service`, `wellforge-egress-guard-check.service` and `.timer` (system, root; see "Egress guard"); the user manager's stop-timeout drop-in `user@<uid>.service.d/zz-wellforge-stop-timeout.conf` |
 | Credentials | System keychain items, service `dev.wellforge.node`, read by a root bootstrap that drops privileges | `systemd-creds` encrypted files in `/etc/wellforge/credentials`, loaded as one directory (`LoadCredentialEncrypted=wellforge:/etc/wellforge/credentials`) |
 
 The service identity runs the control plane **and** the container runtime: the runtime is the same identity, part of
@@ -324,8 +324,10 @@ nothing else on the guest manages. The host firewall (on macOS, the Mac's) is ne
   - A guard that cannot be established at apply (for example the resolver not ready within its minute at boot)
     writes no marker: nothing ran unenforced, and a later restart may arm it. The marker is for a loss after
     enforcement.
-- **Stop timeout.** The installer writes `/etc/systemd/system/user@<uid>.service.d/50-wellforge-stop-timeout.conf`
-  (`TimeoutStopSec=30s`) for the service identity's user manager only; it never changes the `user@` template. With the
+- **Stop timeout.** The installer writes `/etc/systemd/system/user@<uid>.service.d/zz-wellforge-stop-timeout.conf`
+  (`TimeoutStopSec=30s`) for the service identity's user manager only; it never changes the `user@` template. systemd
+  applies a unit's drop-ins in filename order whatever their directory, so the name sorts after the distribution's
+  `user@.service.d/timeout.conf`. With the
   distribution's 5 s, systemd killed dockerd and containerd mid-shutdown and left rootlesskit and slirp4netns running
   after the unit stopped. Uninstall removes that file, and its directory only if nothing else is in it.
 - **Residual window.** After a root-level change to the table (including a `flush ruleset` by another tool), up to

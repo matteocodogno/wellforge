@@ -217,7 +217,7 @@ phase_guard() {
   # §7.60: the longer stop timeout is the service identity's user manager's alone, through the installer's own drop-in
   local tso dd
   tso="$(systemctl show -p TimeoutStopUSec --value "user@$WF_UID.service")"
-  dd="/etc/systemd/system/user@$WF_UID.service.d/50-wellforge-stop-timeout.conf"
+  dd="/etc/systemd/system/user@$WF_UID.service.d/zz-wellforge-stop-timeout.conf"
   [ "$tso" = 30s ] && [ "$(stat -c '%u %a' "$dd" 2>/dev/null)" = "0 644" ] \
     || die guard "startup: user@$WF_UID TimeoutStopUSec is '$tso' (want 30s from $dd: $(ls -l "$dd" 2>&1 | head -c 160))"
   ! grep -rqs 'TimeoutStopSec' /etc/systemd/system/user@.service.d/ \

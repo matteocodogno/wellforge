@@ -98,7 +98,10 @@ STOP_JOB_MODE = "--job-mode=replace-irreversibly"
 # The service identity's user manager only (never the user@ template): enough for rootless dockerd, containerd and
 # rootlesskit to stop on SIGTERM before systemd kills them (the distro's 5 s left rootlesskit and slirp4netns running).
 USER_STOP_TIMEOUT_S = 30
-USER_STOP_DROPIN_NAME = "50-wellforge-stop-timeout.conf"
+# systemd parses every drop-in of a unit in FILENAME order, whatever its directory (systemd.unit(5)): the name must sort
+# after the distribution's own user@.service.d/timeout.conf (Ubuntu: TimeoutStopSec=5s), or that file wins. "50-..." did
+# not (found on the installed node: TimeoutStopUSec stayed 5s); the G1 guard phase asserts the effective value.
+USER_STOP_DROPIN_NAME = "zz-wellforge-stop-timeout.conf"
 USER_STOP_DROPIN_TEXT = ("# Managed by forge-node install (WF-008C): the WellForge service identity's user manager only.\n"
                          "[Service]\nTimeoutStopSec=%ds\n" % USER_STOP_TIMEOUT_S)
 
