@@ -3190,6 +3190,11 @@ the guest stub 127.0.0.53.
     for each unit both ways; mutations (pending strict on ticks, pending never strict) each killed.
   - LOW-A: the G1 rescue now waits up to 120 s for the node to serve. INFO-1: it does nothing when the phase failed
     before loading the node. INFO-2 (directory fsync refused on an exotic filesystem fails apply closed): recorded.
+- **Security confirmation of `a0619f0` (CONSISTENT).** NEW-1, LOW-A and INFO-1 closed; apply is the only strict
+  caller, and the G1 driver's `guard_verify` and doctor are not strict. INFO-1 applied: strictness is its own
+  `strict_reload` parameter, no longer tied to `probe_uids`. Recorded residual (LOW-1): a root edit to a unit left
+  unreloaded is only logged `observed` on ticks until the next daemon-reload or boot (where apply fails it); the table
+  and every other check stay enforced meanwhile, and root is trusted (D1). No escalation timer was added.
 - **Real kernel, again.** The real-nft section of the fixed tree (the commit after `c0e7e8d`) passed as root on a fresh
   throwaway VM (same image): 263 checks, 0 failures, including the extended wiring negative control and the drop-in
   writer on a real `/etc`. The VM was deleted.

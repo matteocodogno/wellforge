@@ -780,7 +780,7 @@ def _listing(host):
         return None, "nft listing is not JSON"
 
 
-def verify(host, uid, *, probe_uids=False):
+def verify(host, uid, *, probe_uids=False, strict_reload=False):
     """[] when the guard is enforced and every precondition holds; also returns the evidence (canary, upstream, uid probe).
     probe_uids: also send as the service uid and both ends of its subordinate range (apply only, with the node stopped:
     a process of the service identity beside a running node would trip its runtime-identity guard, A20)."""
@@ -814,8 +814,8 @@ def verify(host, uid, *, probe_uids=False):
     except OSError as e:
         problems.append("the resolver could not be verified (%s)" % (errno.errorcode.get(e.errno) or "error"))
     hard, pending = split_pending_reload(_wiring(host, uid))
-    problems += hard + (pending if probe_uids else [])     # probe_uids: apply (strict); a tick only observes it
-    evidence["pending_reload"] = [] if probe_uids else pending
+    problems += hard + (pending if strict_reload else [])  # strict at apply; a tick only observes it
+    evidence["pending_reload"] = [] if strict_reload else pending
     rc, out, _e = host.run([RESOLVECTL, "status", "--no-pager"])
     problems += judge_protocols(out) if rc == 0 else ["resolvectl status failed (rc %d)" % rc]
     try:
@@ -995,22 +995,22 @@ def apply(host, uid, log):
         except Exception:                        # noqa: BLE001 - the final check below decides and logs
             pass
         host.sleep(APPLY_RETRY_S)
-    return check(host, uid, log, stop_on_failure=False, probe_uids=True)
+    return check(host, uid, log, stop_on_failure=False, probe_uids=True, strict_reload=True)
 
 
-def _verify(host, uid, probe_uids):
+def _verify(host, uid, probe_uids, strict_reload=False):
     try:
-        return verify(host, uid, probe_uids=probe_uids)
+        return verify(host, uid, probe_uids=probe_uids, strict_reload=strict_reload)
     except Exception as e:                       # noqa: BLE001 - an unexpected error is not a verification (review M3)
         return ["the verification raised %s" % type(e).__name__], {}
 
 
-def check(host, uid, log, *, stop_on_failure=True, probe_uids=False):
+def check(host, uid, log, *, stop_on_failure=True, probe_uids=False, strict_reload=False):
     log = _safe_log(log)
-    problems, evidence = _verify(host, uid, probe_uids)
+    problems, evidence = _verify(host, uid, probe_uids, strict_reload)
     if problems:                                 # one re-check before failing: a passing hiccup is not a loss (QE re-review)
         host.sleep(CHECK_RETRY_S)
-        problems, evidence = _verify(host, uid, probe_uids)
+        problems, evidence = _verify(host, uid, probe_uids, strict_reload)
     if problems:
         for p in problems[:20]:
             log("egress_guard", "refused", p)
