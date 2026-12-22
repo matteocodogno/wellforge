@@ -671,33 +671,42 @@ class RealHost:
         return RealHost.run([SYSTEMCTL, "is-active", unit])[1].strip()
 
     @staticmethod
-    def ensure_resolved_dropin():
+    def ensure_resolved_dropin(path=None, run=None):
         """True when the drop-in had to be (re)written, or resolved still reported LLMNR/mDNS on, and systemd-resolved was
-        restarted. The file is written without following links, exclusively, fsynced, then renamed (re-review L4)."""
+        restarted. Read and written without following links; the new file is created exclusively, chmod-ed and fsynced
+        through its descriptor, renamed, and the directory fsynced (re-review L4). An unreadable or undecodable file is
+        rewritten (re-check LOW-2). `path`/`run`: tests only."""
+        path, run = path or RESOLVED_DROPIN, run or RealHost.run
         same = False
         try:
-            fd = os.open(RESOLVED_DROPIN, os.O_RDONLY | os.O_NOFOLLOW)
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
             with os.fdopen(fd, "r", encoding="utf-8") as f:
                 same = f.read(4096) == RESOLVED_DROPIN_TEXT
-        except OSError:
+        except (OSError, ValueError):
             pass
         if same:
-            rc, out, _e = RealHost.run([RESOLVECTL, "status", "--no-pager"])
+            rc, out, _e = run([RESOLVECTL, "status", "--no-pager"])
             if rc == 0 and not judge_protocols(out):
                 return False
         else:
-            os.makedirs(os.path.dirname(RESOLVED_DROPIN), mode=0o755, exist_ok=True)
-            tmp = RESOLVED_DROPIN + ".tmp"
+            parent = os.path.dirname(path)
+            os.makedirs(parent, mode=0o755, exist_ok=True)
+            tmp = path + ".tmp"
             if os.path.lexists(tmp):
                 os.unlink(tmp)
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
+                os.fchmod(f.fileno(), 0o644)      # the umask may have narrowed the create mode
                 f.write(RESOLVED_DROPIN_TEXT)
                 f.flush()
                 os.fsync(f.fileno())
-            os.chmod(tmp, 0o644)                 # the umask may have narrowed the create mode
-            os.replace(tmp, RESOLVED_DROPIN)
-        RealHost.run([SYSTEMCTL, "restart", "systemd-resolved.service"])
+            os.replace(tmp, path)
+            dfd = os.open(parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
+        run([SYSTEMCTL, "restart", "systemd-resolved.service"])
         return True
 
     @staticmethod
@@ -827,29 +836,51 @@ def verify(host, uid, *, probe_uids=False):
     return problems, evidence
 
 
-def judge_wiring(enabled, user_requires, node_requires, uid):
-    """The guard's boot wiring (security re-review M1): enabled (its RequiredBy symlink on the service identity's user
-    manager exists), and both the user manager and the node service require it in the loaded configuration. Without it a
-    reboot could start dockerd/slirp4netns, or the node, before (or without) the guard."""
+def judge_wiring(w, uid):
+    """The guard's boot wiring (security re-review M1 and re-check MEDIUM-1), from `systemctl` answers `w`:
+    - `enabled`: is-enabled of the guard, exactly "enabled" (a runtime-only link does not survive a reboot);
+    - `user_requires` / `node_requires`: the loaded Requires of user@<uid> and of the node, each naming the guard;
+    - `guard_before`: the guard's Before, naming user@<uid> and the node; `node_after`: the node's After, naming the guard
+      (Requires alone starts them in parallel);
+    - `reload`: NeedDaemonReload of the guard, user@<uid> and the node, each exactly "no" (the loaded configuration is the
+      one on disk, so the next boot sees the same wiring).
+    A value of None means systemctl gave no answer."""
+    um = "user@%d.service" % uid
     out = []
-    if enabled != "enabled":
-        out.append("the guard unit is not enabled (is-enabled: %s)" % (enabled or "no answer"))
-    for unit, reqs in (("user@%d.service" % uid, user_requires), (NODE_UNIT, node_requires)):
-        if reqs is None:
-            out.append("%s could not be read" % unit)
-        elif GUARD_UNIT not in reqs.split():
-            out.append("%s does not require %s" % (unit, GUARD_UNIT))
+    if w.get("enabled") != "enabled":
+        out.append("the guard unit is not enabled (is-enabled: %s)" % (w.get("enabled") or "no answer"))
+    for key, unit, need in (("user_requires", um, (GUARD_UNIT,)), ("node_requires", NODE_UNIT, (GUARD_UNIT,)),
+                            ("guard_before", GUARD_UNIT, (um, NODE_UNIT)), ("node_after", NODE_UNIT, (GUARD_UNIT,))):
+        val = w.get(key)
+        prop = key.split("_")[1].capitalize()
+        if val is None:
+            out.append("%s %s could not be read" % (unit, prop))
+            continue
+        for n in need:
+            if n not in val.split():
+                out.append("%s %s does not name %s" % (unit, prop, n))
+    for unit, val in sorted((w.get("reload") or {}).items()):
+        if val != "no":
+            out.append("%s needs a daemon-reload (NeedDaemonReload: %s): the loaded wiring may not be the one on disk"
+                       % (unit, val or "no answer"))
+    if set((w.get("reload") or {})) != {GUARD_UNIT, um, NODE_UNIT}:
+        out.append("NeedDaemonReload was not read for every unit")
     return out
 
 
+def _show(host, prop, unit):
+    rc, out, _e = host.run([SYSTEMCTL, "show", "-p", prop, "--value", unit])
+    return out.strip() if rc == 0 else None
+
+
 def _wiring(host, uid):
-    rc, out, _e = host.run([SYSTEMCTL, "is-enabled", GUARD_UNIT])
-    enabled = out.strip()
-    reqs = []
-    for unit in ("user@%d.service" % uid, NODE_UNIT):
-        rc2, out2, _e2 = host.run([SYSTEMCTL, "show", "-p", "Requires", "--value", unit])
-        reqs.append(out2 if rc2 == 0 else None)
-    return judge_wiring(enabled, reqs[0], reqs[1], uid)
+    um = "user@%d.service" % uid
+    _rc, out, _e = host.run([SYSTEMCTL, "is-enabled", GUARD_UNIT])
+    return judge_wiring({
+        "enabled": out.strip(),
+        "user_requires": _show(host, "Requires", um), "node_requires": _show(host, "Requires", NODE_UNIT),
+        "guard_before": _show(host, "Before", GUARD_UNIT), "node_after": _show(host, "After", NODE_UNIT),
+        "reload": {u: _show(host, "NeedDaemonReload", u) for u in (GUARD_UNIT, um, NODE_UNIT)}}, uid)
 
 
 def subid_ranges(text, name, uid):
@@ -888,11 +919,24 @@ def _maybe(host, path):
 CHECK_RETRY_S = 0.5
 
 
+def _safe_log(log):
+    """A logger that never raises (re-check LOW-1): a failing journal write must not skip a stop."""
+    if log is None:
+        return lambda *_a: None
+
+    def safe(*a):
+        try:
+            log(*a)
+        except Exception:                        # noqa: BLE001
+            pass
+    return safe
+
+
 def fail_closed(host, uid, log=None):
     """Re-load the ruleset first (a deleted or edited table is enforced again at once, security re-review L2), remove the
     status, then stop the node, the user manager (dockerd, slirp4netns, every container) and the guard unit. The stops
     are queued (--no-block: the check unit runs under the guard it stops); a refused stop is logged."""
-    log = log or (lambda *_a: None)
+    log = _safe_log(log)
     try:
         rc = host.run([NFT, "-f", "-"], ruleset(uid).encode("utf-8"))[0]
     except Exception:                            # noqa: BLE001
@@ -913,6 +957,7 @@ def fail_closed(host, uid, log=None):
 
 
 def apply(host, uid, log):
+    log = _safe_log(log)
     try:
         if host.ensure_resolved_dropin():
             log("egress_guard", "ok", "systemd-resolved: LLMNR and mDNS turned off (%s)" % RESOLVED_DROPIN)
@@ -947,6 +992,7 @@ def _verify(host, uid, probe_uids):
 
 
 def check(host, uid, log, *, stop_on_failure=True, probe_uids=False):
+    log = _safe_log(log)
     problems, evidence = _verify(host, uid, probe_uids)
     if problems:                                 # one re-check before failing: a passing hiccup is not a loss (QE re-review)
         host.sleep(CHECK_RETRY_S)

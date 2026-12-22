@@ -135,7 +135,17 @@ phase_resolver() {
 
 # the guard's lifecycle on the installed node: startup wiring, restart of the node and of the guard, enforcement loss
 # (table deleted), tamper (an accept rule inserted ahead of the drops) and a stale status, each fail-closed and restored
+# best effort, never fatal: after a failed guard phase, start the units again so the phases after it see a running node
+# and report their own result, not this phase's leftover (security re-check LOW-3). The phase's own FAIL stands.
+guard_rescue() {
+  systemctl start wellforge-egress-guard.service wellforge-egress-guard-check.timer "user@$WF_UID.service" \
+    wellforge-node.service > /dev/null 2>&1 || true
+  ev guard OBSERVED "rescue after a failed phase: $(systemctl is-active wellforge-egress-guard.service "user@$WF_UID.service" wellforge-node.service | tr '\n' ' ')"
+}
+guard_exit() { local rc="$1"; [ "$rc" = 0 ] || guard_rescue; on_exit "$rc"; }
+
 phase_guard() {
+  trap 'guard_exit $?' EXIT
   need register a1 run; load_node
   skip_if_done guard
   local t req n gone F D RUN
@@ -189,7 +199,7 @@ phase_guard() {
   # 6. stale: the check timer stopped, the status ages past 20 s: the node refuses the next dispatch (egress_guard_unverified)
   # before any worker; the run stays open with no attempt launched, then is cancelled
   systemctl stop wellforge-egress-guard-check.timer
-  trap 'rc=$?; systemctl start wellforge-egress-guard-check.timer || true; on_exit "$rc"' EXIT
+  trap 'rc=$?; systemctl start wellforge-egress-guard-check.timer || true; guard_exit "$rc"' EXIT
   sleep 26
   F="$(mkreq guard-stale "$G1/req/repo-guard-stale" "$(mkrepo guard-stale)" "$EGRESS_ENV")"; D="$(rdigest "$F")"
   [[ "$D" =~ ^[0-9a-f]{64}$ ]] || die guard "request digest: $D"
@@ -201,7 +211,7 @@ phase_guard() {
   journalctl -u wellforge-node.service --since "@$since" --no-pager -o cat 2>/dev/null | grep -q 'egress_guard_unverified' \
     || die guard "stale: the node did not refuse with egress_guard_unverified: $(journalctl -u wellforge-node.service --since "@$since" --no-pager -o cat | tail -3 | tr '\n' ' ' | cut -c1-400)"
   ev guard PASS "stale: with the check timer stopped for 26 s the node refuses dispatch (egress_guard_unverified: $(journalctl -u wellforge-node.service --since "@$since" --no-pager -o cat | grep -o 'egress_guard_unverified[^"]*' | head -1 | cut -c1-120)); no worker started"
-  systemctl start wellforge-egress-guard-check.timer; trap 'on_exit $?' EXIT
+  systemctl start wellforge-egress-guard-check.timer; trap 'guard_exit $?' EXIT
   # the node refused at its own check: it may have stopped (refusal before ready) or stay up refusing dispatch; either way
   # the timer's next check (fresh status) and a restart bring it back, then the run is cancelled and nothing is left
   sleep 7

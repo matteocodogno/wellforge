@@ -582,6 +582,35 @@ _rx._do_remove_egress_guard(uid=401)
 T.cleanup(_rroot)
 C.true("remove_egress_guard: no drop-in -> resolved is not restarted",
        [I.SYSTEMCTL, "restart", "systemd-resolved.service"] not in [c[0] for c in _rx.commands])
+
+
+
+class _NoNft(I.StagingExecutor):
+    def _nft_present(self):
+        return False
+
+
+_nroot = T.make_tmp()
+_nx = _NoNft(_nroot)
+_nres = _nx._do_remove_egress_guard(uid=401)
+T.cleanup(_nroot)
+_bx = I.StagingExecutor(T.make_tmp())
+_broot, _bx.root = _bx.root, ""
+_real_exists = os.path.exists
+try:
+    os.path.exists = lambda p_: False if p_ == "/usr/sbin/nft" else _real_exists(p_)
+    _absent = _bx._nft_present()
+    os.path.exists = lambda p_: True if p_ == "/usr/sbin/nft" else _real_exists(p_)
+    _present = _bx._nft_present()
+finally:
+    os.path.exists = _real_exists
+    T.cleanup(_broot)
+C.check("nft presence on a real host follows the binary (absent -> False, present -> True)", (_absent, _present),
+        (False, True))
+C.check("remove_egress_guard: nft absent -> no delete is run, the user manager is still stopped, result absent "
+        "(QE re-check 2)", ([c[0] for c in _nx.commands if c[0][0] == "/usr/sbin/nft"],
+                            [I.SYSTEMCTL, "stop", "user@401.service"] in [c[0] for c in _nx.commands], _nres),
+        ([], True, "absent"))
 C.true("linux uninstall removes the tmpfiles-created IPC dir (it is not in any installed tree)",
        any(x.kind == "remove_path" and x.args["path"] == lin.ipc_dir for x in _us))
 C.true("linux uninstall ends the user manager before removing the account (disable_linger precedes remove_user)",

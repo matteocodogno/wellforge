@@ -237,8 +237,9 @@ nothing else on the guest manages. The host firewall (on macOS, the Mac's) is ne
   - LLMNR and mDNS must be off, globally and on every link. `systemd-resolved` sends those itself, to the local link,
     where the guard does not see them. The guard installs the drop-in
     `/etc/systemd/resolved.conf.d/90-wellforge-egress-guard.conf` (`LLMNR=no`, `MulticastDNS=no`) and removes it on
-    uninstall. It writes it without following links and syncs it before the rename, and restarts `systemd-resolved`
-    when the file changed or when resolved still reports LLMNR or mDNS on.
+    uninstall. It reads and writes it without following links, syncs the file and its directory around the rename,
+    rewrites a file it cannot read or decode, and restarts `systemd-resolved` when the file changed or when resolved
+    still reports LLMNR or mDNS on.
 
   A truncated UDP answer cannot fall back to TCP. The hosts in the egress profiles have short answers, so this is not a
   practical limit. The stub's upstreams are queried by `systemd-resolved`, not by the service identity, so the service identity never
@@ -270,15 +271,18 @@ nothing else on the guest manages. The host firewall (on macOS, the Mac's) is ne
   - the resolver's identity and upstreams are checked;
   - every subordinate uid range of the account is inside the guarded range;
   - every default gateway is inside the drop list;
-  - the boot wiring: the guard unit is `enabled` (a runtime-only link would not survive a reboot), and both the user
-    manager and the node service list it in their loaded `Requires`.
+  - the boot wiring: the guard unit is `enabled` (a runtime-only link would not survive a reboot); both the user
+    manager and the node service list it in their loaded `Requires`; the guard is ordered `Before` both and the node
+    `After` it (`Requires` alone would start them in parallel); and none of the three needs a daemon-reload, so the
+    loaded wiring is the one on disk. An edited unit left unreloaded therefore fails the check: run
+    `sudo systemctl daemon-reload`, then restart the guard.
 
   Any unexpected error counts as a failure. One failed check is re-checked once, half a second later, before the guard
   acts: a passing hiccup (a resolver restart) does not stop the node.
 - **Fail closed.**
   - A failed check first re-loads the ruleset, so enforcement is back at once if the table was deleted or edited. It then
     removes the status and stops the node service, the user manager and the guard; a refused stop is logged. Each step
-    runs on its own: one failing never skips the others.
+    runs on its own, and a failing log write (a broken journal pipe) never skips one.
   - The node refuses to become ready, and refuses every dispatch, unless the status is present, root-owned, fresh (at
     most 20 s), for its uid and for the exact policy digest. The refusal is `egress_guard_unverified`, with the fix in
     `forge-node doctor` (`egress_guard` check).

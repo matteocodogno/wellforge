@@ -2418,7 +2418,7 @@ jobs:
           set -euo pipefail
           exec env -u TOKEN -u ACTOR sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_RUN_ID \
             bash specs/20261211-controlled-egress/g1/g1-guest.sh images < <(printf '%s\n%s\n' "$ACTOR" "$TOKEN")
-      - name: Register, then the installed-node runs (run, restart, cancel, enforcement, tamper, wiring, K7, final, revoke)
+      - name: Register, then the installed-node runs (run, restart, cancel, enforcement, resolver, guard, tamper, wiring, K7, final, revoke)
         run: |
           set -euo pipefail
           G=specs/20261211-controlled-egress/g1/g1-guest.sh

@@ -88,11 +88,24 @@ for addr in ("2001:1::1", "2001:1::2", "2001:3::1", "2001:4:112::1", "2001:20::1
            not any(ipaddress.ip_address(addr) in n for n in v6))
 
 
-C.check("wiring: enabled and required by both", EG.judge_wiring("enabled", "a %s b" % EG.GUARD_UNIT, EG.GUARD_UNIT, UID), [])
-C.check("wiring: enabled-runtime is not enabled (a runtime link does not survive a reboot)",
-        len(EG.judge_wiring("enabled-runtime", EG.GUARD_UNIT, EG.GUARD_UNIT, UID)), 1)
-C.check("wiring: static is not enabled", len(EG.judge_wiring("static", EG.GUARD_UNIT, EG.GUARD_UNIT, UID)), 1)
-C.check("wiring: an unreadable unit is a problem", len(EG.judge_wiring("enabled", None, EG.GUARD_UNIT, UID)), 1)
+_UM = "user@%d.service" % UID
+WOK = {"enabled": "enabled", "user_requires": "basic.target %s" % EG.GUARD_UNIT, "node_requires": EG.GUARD_UNIT,
+       "guard_before": "%s %s" % (_UM, EG.NODE_UNIT), "node_after": "network.target %s" % EG.GUARD_UNIT,
+       "reload": {EG.GUARD_UNIT: "no", _UM: "no", EG.NODE_UNIT: "no"}}
+C.check("wiring: enabled, required by both, ordered before both, reloaded", EG.judge_wiring(WOK, UID), [])
+for desc, ch in (("enabled-runtime is not enabled (a runtime link does not survive a reboot)", {"enabled": "enabled-runtime"}),
+                 ("static is not enabled", {"enabled": "static"}),
+                 ("an unreadable Requires", {"user_requires": None}),
+                 ("the guard not ordered before the user manager (Requires alone starts both in parallel)",
+                  {"guard_before": EG.NODE_UNIT}),
+                 ("the guard not ordered before the node", {"guard_before": _UM}),
+                 ("the node not ordered after the guard", {"node_after": "network.target"}),
+                 ("the guard's loaded config differs from disk (NeedDaemonReload yes)",
+                  {"reload": dict(WOK["reload"], **{EG.GUARD_UNIT: "yes"})}),
+                 ("the node needs a daemon-reload", {"reload": dict(WOK["reload"], **{EG.NODE_UNIT: "yes"})}),
+                 ("NeedDaemonReload unread for the user manager", {"reload": {EG.GUARD_UNIT: "no", EG.NODE_UNIT: "no"}}),
+                 ("a near-miss name in Before", {"guard_before": "%s.bak %s" % (_UM, EG.NODE_UNIT)})):
+    C.check("wiring: %s -> exactly one problem" % desc, len(EG.judge_wiring(dict(WOK, **ch), UID)), 1)
 
 
 for addr, why in (("192.168.5.2", "the Lima host gateway (5.2b)"), ("192.168.5.3", "Lima's host resolver"),
@@ -441,7 +454,7 @@ class Host:
                  subuid=None, upstream=None, raise_on=None, run_raises=False, count=True, node_active=False, probe=None,
                  probe_count=True, proto=PROTO, resolvectl_rc=0, dropin_error=None, stop_rc=0, enabled="enabled\n",
                  user_requires=None, node_requires=None, show_rc=0, states=None,
-                 remove_raises=False):
+                 remove_raises=False, props=None, stop_raises=0):
         self.cmds, self.writes, self.removed, self.slept, self.probed, self.dropins = [], [], 0, [], [], 0
         self.nft_load, self.nft_list, self.lst = nft_load, nft_list, lst
         self.canary = canary or OK
@@ -460,9 +473,16 @@ class Host:
         self.proto, self.resolvectl_rc, self.dropin_error, self.stop_rc = proto, resolvectl_rc, dropin_error, stop_rc
         self.enabled, self.show_rc, self.states = enabled, show_rc, states
         self.remove_raises = remove_raises
-        self.requires = {"user@%d.service" % UID: user_requires if user_requires is not None else
-                         "basic.target %s\n" % EG.GUARD_UNIT,
-                         EG.NODE_UNIT: node_requires if node_requires is not None else "sysinit.target %s\n" % EG.GUARD_UNIT}
+        um = "user@%d.service" % UID
+        self.props = {("Requires", um): user_requires if user_requires is not None else "basic.target %s\n" % EG.GUARD_UNIT,
+                      ("Requires", EG.NODE_UNIT): node_requires if node_requires is not None else
+                      "sysinit.target %s\n" % EG.GUARD_UNIT,
+                      ("Before", EG.GUARD_UNIT): "%s %s\n" % (um, EG.NODE_UNIT),
+                      ("After", EG.NODE_UNIT): "network.target %s\n" % EG.GUARD_UNIT}
+        for u in (EG.GUARD_UNIT, um, EG.NODE_UNIT):
+            self.props[("NeedDaemonReload", u)] = "no\n"
+        self.props.update(props or {})
+        self.stop_raises = stop_raises
 
     wall = staticmethod(lambda: NOW)
 
@@ -477,11 +497,14 @@ class Host:
         if argv[0] == EG.RESOLVECTL:
             return self.resolvectl_rc, self.proto, ""
         if argv[:2] == [EG.SYSTEMCTL, "stop"]:
+            if self.stop_raises and self.stop_raises > 0:
+                self.stop_raises -= 1
+                raise OSError(5, "stop")
             return self.stop_rc, "", ""
         if argv[:3] == [EG.SYSTEMCTL, "is-enabled", EG.GUARD_UNIT]:
             return (0 if self.enabled.strip() == "enabled" else 1), self.enabled, ""
-        if argv[:5] == [EG.SYSTEMCTL, "show", "-p", "Requires", "--value"]:
-            return self.show_rc, self.requires.get(argv[5], ""), ""
+        if argv[:3] == [EG.SYSTEMCTL, "show", "-p"] and argv[4] == "--value":
+            return self.show_rc, self.props.get((argv[3], argv[5]), ""), ""
         return 0, "", ""
 
     def _bump(self, chain, rule):
@@ -618,6 +641,11 @@ for desc, kw in (("the table gone (nft rc 1)", {"nft_list": 1}),
                  ("the node service no longer requiring the guard", {"node_requires": "sysinit.target\n"}),
                  ("a near-miss unit name in Requires", {"user_requires": "wellforge-egress-guard.service.bak\n"}),
                  ("systemctl show failing", {"show_rc": 1}),
+                 ("the guard no longer ordered before the user manager (re-check MEDIUM-1)",
+                  {"props": {("Before", EG.GUARD_UNIT): EG.NODE_UNIT + "\n"}}),
+                 ("the node no longer ordered after the guard", {"props": {("After", EG.NODE_UNIT): "network.target\n"}}),
+                 ("an edited node unit not yet reloaded (NeedDaemonReload yes)",
+                  {"props": {("NeedDaemonReload", EG.NODE_UNIT): "yes\n"}}),
                  ("a second subordinate range of the account outside the guarded one (review M1)",
                   {"subuid": "wellforge:%d:65536\nwellforge:2000000:65536\n" % SLO}),
                  ("a subordinate range by uid beyond the guarded one", {"subuid": "401:%d:70000\n" % SLO}),
@@ -646,6 +674,19 @@ h = Host(nft_list=1, remove_raises=True)
 EG.check(h, UID, lambda *a: None)
 C.check("fail_closed: a failing status removal never skips the stops (re-review L2)", stops(h), STOPS)
 
+h = Host(nft_list=1, stop_raises=1)
+EG.check(h, UID, lambda *a: None)
+C.true("fail_closed: a stop raising for the node still stops the user manager and the guard (QE re-check 1)",
+       [a for a, _d in h.cmds if a[:2] == [EG.SYSTEMCTL, "stop"]] == STOPS)
+
+
+def _raising_log(*_a):
+    raise BrokenPipeError(32, "journal")
+
+
+h = Host(nft_list=1)
+C.true("check: a logger that raises (a broken journal pipe) never skips the fail-closed stops (re-check LOW-1)",
+       EG.check(h, UID, _raising_log) is False and stops(h) == STOPS and h.removed >= 1)
 h = Host(nft_list=1, stop_rc=5)
 lines = []
 EG.check(h, UID, lambda *a: lines.append(a))
@@ -683,6 +724,65 @@ C.true("apply: a resolver that never comes up fails after a bounded wait (no sta
 h = Booting(2)
 C.true("check: one passing hiccup (a failed verification, then a good one) is not a loss: no stop, the status refreshed",
        EG.check(h, UID, lambda *a: None) and len(h.writes) == 1 and stops(h) == [] and h.slept == [EG.CHECK_RETRY_S])
+
+# the resolved drop-in writer (re-review L4; QE re-check 3), against a temporary directory
+import tempfile  # noqa: E402
+_dd = tempfile.mkdtemp(prefix="wf-dropin-")
+_dp = os.path.join(_dd, "resolved.conf.d", "90-wellforge-egress-guard.conf")
+
+
+def _runner(proto):
+    calls = []
+
+    def run(argv, data=None):
+        calls.append(argv)
+        return (0, proto, "") if argv[0] == EG.RESOLVECTL else (0, "", "")
+    return run, calls
+
+
+def _restarts(calls):
+    return [a for a in calls if a == [EG.SYSTEMCTL, "restart", "systemd-resolved.service"]]
+
+
+r, calls = _runner(PROTO)
+C.true("drop-in: a missing file is written (exact text, 0644), resolved restarted once",
+       EG.RealHost.ensure_resolved_dropin(_dp, r) is True and open(_dp).read() == EG.RESOLVED_DROPIN_TEXT
+       and (os.stat(_dp).st_mode & 0o777) == 0o644 and len(_restarts(calls)) == 1 and not os.path.exists(_dp + ".tmp"))
+r, calls = _runner(PROTO)
+C.true("drop-in: unchanged and resolved reports LLMNR/mDNS off -> nothing done, no restart",
+       EG.RealHost.ensure_resolved_dropin(_dp, r) is False and _restarts(calls) == [])
+r, calls = _runner(PROTO.replace("-LLMNR", "+LLMNR"))
+C.true("drop-in: unchanged but resolved still reports LLMNR on -> restarted",
+       EG.RealHost.ensure_resolved_dropin(_dp, r) is True and len(_restarts(calls)) == 1)
+with open(_dp, "wb") as f:
+    f.write(b"\xff\xfe not utf-8")
+r, calls = _runner(PROTO)
+C.true("drop-in: an undecodable file is rewritten, not a crash (re-check LOW-2)",
+       EG.RealHost.ensure_resolved_dropin(_dp, r) is True and open(_dp).read() == EG.RESOLVED_DROPIN_TEXT)
+_victim = os.path.join(_dd, "victim")
+with open(_victim, "w") as f:
+    f.write("keep")
+os.unlink(_dp)
+os.symlink(_victim, _dp)
+r, calls = _runner(PROTO)
+C.true("drop-in: a symlink planted as the drop-in is replaced by a regular file; its target is untouched",
+       EG.RealHost.ensure_resolved_dropin(_dp, r) is True and not os.path.islink(_dp)
+       and open(_dp).read() == EG.RESOLVED_DROPIN_TEXT and open(_victim).read() == "keep")
+_twin = os.path.join(_dd, "twin")
+with open(_twin, "w") as f:
+    f.write(EG.RESOLVED_DROPIN_TEXT)            # a link to a file with the exact text: still not trusted (O_NOFOLLOW)
+os.unlink(_dp)
+os.symlink(_twin, _dp)
+r, calls = _runner(PROTO)
+C.true("drop-in: a symlink to a file holding the exact text is still replaced by a regular file",
+       EG.RealHost.ensure_resolved_dropin(_dp, r) is True and not os.path.islink(_dp))
+os.unlink(_dp)
+os.symlink(_victim, _dp + ".tmp")
+r, calls = _runner(PROTO)
+C.true("drop-in: a symlink planted as the .tmp file is removed, never written through",
+       EG.RealHost.ensure_resolved_dropin(_dp, r) is True and open(_victim).read() == "keep"
+       and not os.path.lexists(_dp + ".tmp") and open(_dp).read() == EG.RESOLVED_DROPIN_TEXT)
+shutil.rmtree(_dd)
 
 # the CLI refuses outside Linux and without root
 from forgenode import cli as CLI  # noqa: E402

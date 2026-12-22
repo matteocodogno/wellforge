@@ -3158,6 +3158,33 @@ the guest stub 127.0.0.53.
 - **Real kernel.** The real-nft section passed as root on a fresh throwaway VM (Ubuntu 24.04, Linux 6.8.0-147, nft
   1.0.9, Python 3.12.3): 244 checks, 0 failures. The VM was then deleted.
 
+**Re-checks of `c0e7e8d`.**
+- **QE (READY WITH NOTES).** Every claimed fix failed when reverted, except three behaviours documented as tested but
+  not tested: an exception on a `systemctl stop` (stop isolation), uninstall with `nft` absent, and the drop-in writer.
+  All three now have hermetic tests: a fake host raising on the first stop; a `_nft_present` seam with the real-host
+  logic tested both ways; the writer run against a temporary directory with planted symlinks (as the drop-in, as a link
+  to a file with the exact text, as the `.tmp`), an undecodable file, and the LLMNR-still-on restart. The CI step name
+  now lists `resolver` and `guard`.
+- **Security (REVIEW REQUIRED, no critical or high).**
+  - MEDIUM-1: the wiring check proved dependency, not boot order or the on-disk state. It now also requires the guard's
+    `Before` to name `user@<uid>` and the node, the node's `After` to name the guard, and `NeedDaemonReload=no` for all
+    three. Ten judge cases and three fail-closed cases.
+  - LOW-1: a raising logger could skip the stops. `apply`, `check` and `fail_closed` now log best effort.
+  - LOW-2: an undecodable drop-in crashed `apply`. Now it is rewritten.
+  - LOW-3: a failed `guard` phase left the node stopped for later phases. The phase's exit now starts the units again
+    (best effort, recorded as OBSERVED); its FAIL stands.
+  - Nits applied: `fchmod` on the descriptor, `fsync` of the directory after the rename.
+  - Recorded, not changed: a failed `user@` with stray processes would still be probed (an evidence gap only, the
+    table is unaffected); a check tick during uninstall, between the node unit's removal and the timer's, fails
+    closed on units already being removed; Python before 3.12.4 treats `2001:30::/28` as non-global, so there the relay
+    is stricter than the guard for an IANA-global range.
+- **Mutation spot checks** (each killed): stop isolation removed; the safe logger removed; `Before user@` dropped;
+  `NeedDaemonReload=yes` accepted; the undecodable read not caught; the `.tmp` link not removed; the read following
+  links; no restart while LLMNR is on; `nft` presence forced true.
+- **Real kernel, again.** The real-nft section of the fixed tree (the commit after `c0e7e8d`) passed as root on a fresh
+  throwaway VM (same image): 263 checks, 0 failures, including the extended wiring negative control and the drop-in
+  writer on a real `/etc`. The VM was deleted.
+
 **Evidence invalidation and reuse.**
 - Invalidated:
   - every installed-node G1 result, since the bundle changed: all of §7.25 to §7.55, including 5.2a, 5.3 and N6;

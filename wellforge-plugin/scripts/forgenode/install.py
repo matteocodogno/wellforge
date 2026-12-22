@@ -934,7 +934,7 @@ class _Executor:
         The guard's systemd-resolved drop-in goes with it."""
         from . import egressguard as EG
         self._cmd([SYSTEMCTL, "stop", "user@%d.service" % uid], ok=None)
-        if os.path.exists(EG.NFT) or self.root:  # nft absent (never installed / removed): no table to delete (re-review L4)
+        if self._nft_present():                  # nft absent (never installed / removed): no table to delete (re-review L4)
             rc = self._cmd([EG.NFT, "delete", "table", EG.FAMILY, EG.TABLE], ok=None)
         else:
             rc = 1
@@ -943,6 +943,11 @@ class _Executor:
             os.unlink(dropin)
             self._cmd([SYSTEMCTL, "restart", "systemd-resolved.service"], ok=None)
         return "removed" if rc == 0 else "absent"
+
+    def _nft_present(self):
+        """Staging (a root prefix) always records the delete; a real host deletes only when nft exists."""
+        from . import egressguard as EG
+        return bool(self.root) or os.path.exists(EG.NFT)
 
     # the runtime's image store (WF-008C amendment; forgenode/imagestore.py)
     def _image_store_observe(self, socket, uid, gid, resources, wait_s=0.0):
