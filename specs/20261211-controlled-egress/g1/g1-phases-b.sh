@@ -83,8 +83,136 @@ cat_restore() {
 # equal to the relay's configured binding; relay and forwarder hardened (daemon inspection). N6: a FRESH container made the
 # way the product makes the worker (same image, user, HostConfig profile, the pod's namespace, stdin bootstrap) but
 # without --egress-proxy and without proxy variables has no route; only an explicit CONNECT to the pod's proxy answers.
-phase_net() {
+# ════════════════════════════════════════════════════════════════════════════════════════════════════
+# WF-008C D1 amendment (operator decision 2026-12-22): the guest-local egress guard (forgenode/egressguard.py), root-owned
+# nftables rules that drop every non-global destination of the service identity's sockets (slirp4netns carries every
+# container's traffic as that uid) in the kernel, independently of the relay; one exact exception, the guest's stub
+# resolver 127.0.0.53:53 over UDP and TCP. The driver only reads it here and judges with the installed module's own verify.
+EGT="inet wellforge_egress_guard"
+guard_list() { nft -j list table $EGT 2>/dev/null; }
+# the installed module's verify, as root (the guard's own check), as JSON {problems, evidence, digest, now}
+guard_verify() { (cd / && "$PY" -I -S -B -c 'import json,sys,time
+sys.path[:0] = [sys.argv[1]]
+from forgenode import egressguard as EG
+uid = int(sys.argv[2]); p, e = EG.verify(EG.RealHost(), uid)
+print(json.dumps({"problems": p, "evidence": e, "digest": EG.policy_digest(uid), "now": time.time()}, sort_keys=True))' \
+  "$(dirname "$FNS")" "$WF_UID" < /dev/null); }
+guard_status_file=/run/wellforge-egress-guard/status.json
+units_active() { local u; for u in "$@"; do systemctl is-active --quiet "$u" || return 1; done; }
+units_inactive() { local u; for u in "$@"; do ! systemctl is-active --quiet "$u" || return 1; done; }
+GUARD_UNITS=(wellforge-egress-guard.service wellforge-egress-guard-check.timer)
+# the guard, the service identity's user manager and the node, started again in dependency order after a fail-closed stop
+guard_restore() {
+  systemctl start wellforge-egress-guard.service || die "$1" "the guard did not start again: $(journalctl -u wellforge-egress-guard.service -n 5 --no-pager -o cat | tr '\n' ' ' | cut -c1-400)"
+  systemctl start wellforge-egress-guard-check.timer "user@$WF_UID.service" wellforge-node.service || die "$1" "restart after the guard"
+  wait_for 240 svc_serving || die "$1" "the service did not reach ready after the guard was restored: $(status_json | head -c 400)"
+  ev "$1" PASS "restored: the guard applied and verified again, the user manager and the node service ready"
+}
+
+phase_resolver() {
+  need register; load_node
+  skip_if_done resolver
+  local now st
+  guard_verify > "$G1/work/resolver-verify.json" || die resolver "the installed egressguard.verify did not run: $(head -c 300 "$G1/work/resolver-verify.json")"
+  # resolv.conf stays in the work directory (its search line is local data: never recorded); the judge keeps only nameservers
+  cp /etc/resolv.conf "$G1/work/resolver-resolv.conf"
+  ss -Hlunp 'sport = :53' > "$G1/work/resolver-ss-udp.txt" 2>&1 || true
+  ss -Hltnp 'sport = :53' > "$G1/work/resolver-ss-tcp.txt" 2>&1 || true
+  cat "$guard_status_file" > "$G1/work/resolver-status.json" 2>/dev/null || printf '{}' > "$G1/work/resolver-status.json"
+  st="$(stat -c '%u %g %a' "$guard_status_file" 2>/dev/null || echo missing)"; printf '%s\n' "$st" > "$G1/work/resolver-status-stat.txt"
+  now="$(date +%s.%N)"
+  njudge resolver judge-resolver --verify "$G1/work/resolver-verify.json" --resolv "$G1/work/resolver-resolv.conf" \
+    --ss-udp "$G1/work/resolver-ss-udp.txt" --ss-tcp "$G1/work/resolver-ss-tcp.txt" --status "$G1/work/resolver-status.json" \
+    --status-stat "$G1/work/resolver-status-stat.txt" --now "$now" --uid "$WF_UID" \
+    --digest "$(jq_py digest < "$G1/work/resolver-verify.json")" || die resolver "the resolver exception is not verified (lines above)"
+  rm -f "$G1/work/resolver-resolv.conf"
+  printf '{"ok": true}\n' > "$G1/work/resolver.json"
+  mark resolver
+}
+
+# the guard's lifecycle on the installed node: startup wiring, restart of the node and of the guard, enforcement loss
+# (table deleted), tamper (an accept rule inserted ahead of the drops) and a stale status, each fail-closed and restored
+phase_guard() {
   need register a1 run; load_node
+  skip_if_done guard
+  local t req n gone F D RUN
+  # 1. startup: units active, the dependencies as installed, a fresh status, doctor's egress_guard check ok
+  units_active "${GUARD_UNITS[@]}" "user@$WF_UID.service" wellforge-node.service \
+    || die guard "startup: a unit is not active: $(systemctl is-active "${GUARD_UNITS[@]}" "user@$WF_UID.service" wellforge-node.service | tr '\n' ' ')"
+  req="$(systemctl show -p Requires --value wellforge-node.service) | $(systemctl show -p Requires --value "user@$WF_UID.service")"
+  [[ "$req" == *wellforge-egress-guard.service*"|"*wellforge-egress-guard.service* ]] \
+    || die guard "startup: the node service and user@$WF_UID both require the guard ($req)"
+  ev guard PASS "startup: guard, check timer, user@$WF_UID and the node active; the node service and the user manager both Require the guard"
+  doctor_rows > "$G1/work/guard-doctor.txt" || die guard "doctor: $(head -c 300 "$G1/work/guard-doctor.txt")"
+  grep -q '^egress_guard|ok|' "$G1/work/guard-doctor.txt" || die guard "doctor egress_guard: $(grep '^egress_guard|' "$G1/work/guard-doctor.txt" | head -1)"
+  ev guard PASS "startup: doctor egress_guard ok ($(grep '^egress_guard|' "$G1/work/guard-doctor.txt" | cut -d'|' -f4 | cut -c1-160))"
+  # 2. the node restarted: the guard is untouched and verified again before ready
+  t="$(jq_py verified_at < "$guard_status_file")"
+  restart_ready guard
+  units_active "${GUARD_UNITS[@]}" || die guard "node restart: the guard is not active"
+  ev guard PASS "node restart: ready again with the guard active (status verified_at $t -> $(jq_py verified_at < "$guard_status_file"))"
+  # 3. the guard restarted: it stops and restarts its dependents (user manager, node) and comes back enforced
+  systemctl restart wellforge-egress-guard.service || die guard "systemctl restart of the guard"
+  wait_for 240 svc_serving || die guard "guard restart: the node did not come back ready: $(status_json | head -c 400)"
+  units_active "${GUARD_UNITS[@]}" "user@$WF_UID.service" || die guard "guard restart: the user manager is not active again"
+  guard_verify > "$G1/work/guard-verify-restart.json"; [ "$(jq_py problems < "$G1/work/guard-verify-restart.json")" = "[]" ] \
+    || die guard "guard restart: verify $(head -c 300 "$G1/work/guard-verify-restart.json")"
+  ev guard PASS "guard restart: the user manager and the node restarted with it and are ready; verify finds nothing"
+  # 4. enforcement loss: the table deleted by root. Within two check intervals plus slack the status is gone and the guard,
+  # the user manager (dockerd, slirp4netns, every container) and the node are stopped; nothing of the service identity's
+  # network stack runs. The journal names the refusal.
+  local since; since="$(date +%s)"
+  nft delete table $EGT || die guard "loss: nft delete table"
+  gone=no; for ((n = 0; n < 30; n++)); do
+    if [ ! -e "$guard_status_file" ] && units_inactive wellforge-egress-guard.service "user@$WF_UID.service" wellforge-node.service \
+       && ! pgrep -u "$WF_UID" -x slirp4netns > /dev/null; then gone=yes; break; fi; sleep 1; done
+  [ "$gone" = yes ] || die guard "loss: not fail-closed within 30 s: status $( [ -e "$guard_status_file" ] && echo present || echo absent ), $(systemctl is-active wellforge-egress-guard.service "user@$WF_UID.service" wellforge-node.service | tr '\n' ' '), slirp4netns $(pgrep -u "$WF_UID" -x slirp4netns | wc -l)"
+  ev guard PASS "loss: the table deleted; within ${n} s the status is gone and the guard, user@$WF_UID and the node are stopped, no slirp4netns runs"
+  journalctl -u wellforge-egress-guard-check.service --since "@$since" --no-pager -o cat 2>/dev/null | grep -q 'egress_guard.*refused' \
+    || die guard "loss: the check's refusal is not in its journal"
+  ev guard PASS "loss: the check journal names it: $(journalctl -u wellforge-egress-guard-check.service --since "@$since" --no-pager -o cat | grep 'refused' | head -2 | tr '\n' ' ' | cut -c1-300)"
+  guard_restore guard
+  # 5. tamper: an accept rule inserted ahead of the drops is a structure mismatch, fail-closed the same way
+  since="$(date +%s)"
+  nft insert rule $EGT service_identity ip daddr 192.0.2.77 accept || die guard "tamper: nft insert"
+  gone=no; for ((n = 0; n < 30; n++)); do
+    if [ ! -e "$guard_status_file" ] && units_inactive wellforge-egress-guard.service "user@$WF_UID.service" wellforge-node.service; then
+      gone=yes; break; fi; sleep 1; done
+  [ "$gone" = yes ] || die guard "tamper: not fail-closed within 30 s"
+  ev guard PASS "tamper: an extra accept rule in service_identity; within ${n} s fail-closed (status gone, guard, user@$WF_UID and the node stopped)"
+  guard_restore guard
+  guard_verify > "$G1/work/guard-verify-tamper.json"; [ "$(jq_py problems < "$G1/work/guard-verify-tamper.json")" = "[]" ] \
+    || die guard "tamper: the re-applied table is not exact: $(head -c 300 "$G1/work/guard-verify-tamper.json")"
+  # 6. stale: the check timer stopped, the status ages past 20 s: the node refuses the next dispatch (egress_guard_unverified)
+  # before any worker; the run stays open with no attempt launched, then is cancelled
+  systemctl stop wellforge-egress-guard-check.timer
+  trap 'rc=$?; systemctl start wellforge-egress-guard-check.timer || true; on_exit "$rc"' EXIT
+  sleep 26
+  F="$(mkreq guard-stale "$G1/req/repo-guard-stale" "$(mkrepo guard-stale)" "$EGRESS_ENV")"; D="$(rdigest "$F")"
+  [[ "$D" =~ ^[0-9a-f]{64}$ ]] || die guard "request digest: $D"
+  authorize guard-stale "$D" native-execute 1; authorize guard-stale "$D" native-review 1
+  since="$(date +%s)"
+  RUN="$(submit guard-stale "$F")"
+  sleep 20
+  [ -z "$(wfdocker ps -q --filter label=wf.kind=wrk < /dev/null 2>/dev/null)" ] || die guard "stale: a worker started on a stale guard status"
+  journalctl -u wellforge-node.service --since "@$since" --no-pager -o cat 2>/dev/null | grep -q 'egress_guard_unverified' \
+    || die guard "stale: the node did not refuse with egress_guard_unverified: $(journalctl -u wellforge-node.service --since "@$since" --no-pager -o cat | tail -3 | tr '\n' ' ' | cut -c1-400)"
+  ev guard PASS "stale: with the check timer stopped for 26 s the node refuses dispatch (egress_guard_unverified: $(journalctl -u wellforge-node.service --since "@$since" --no-pager -o cat | grep -o 'egress_guard_unverified[^"]*' | head -1 | cut -c1-120)); no worker started"
+  systemctl start wellforge-egress-guard-check.timer; trap 'on_exit $?' EXIT
+  # the node refused at its own check: it may have stopped (refusal before ready) or stay up refusing dispatch; either way
+  # the timer's next check (fresh status) and a restart bring it back, then the run is cancelled and nothing is left
+  sleep 7
+  if ! svc_serving; then systemctl start wellforge-node.service || true; fi
+  wait_for 240 svc_serving || restart_ready guard
+  # the run may have been dispatched once the guard was fresh again: cancel it whatever its state, then wait for closed
+  client cancel "$RUN" > "$G1/work/cancel-guard.json" 2>&1 || true
+  wait_closed guard "$RUN" 900
+  nothing_left guard
+  mark guard
+}
+
+phase_net() {
+  need register a1 run resolver; load_node
   skip_if_done net
   set_adapters 300 yes allowed; restart_ready net
   local X RUN W ATT E F S NETID RIP BGW GW PORTS TWX
@@ -108,8 +236,11 @@ phase_net() {
   ev net OBSERVED "guest TCP listener ports [$PORTS]; guest default gateway ${GW:-none}; relay bridge address $RIP, gateway ${BGW:-none}; global IPv6 default route: $(ip -6 route show default 2>/dev/null | head -1 | grep -q . && echo present || echo none)"
   inctr 10001:10001 "$W" "$(netpy net-params --mode pod --ports "$PORTS" --gateway "$GW" --relay-ip "$RIP" --host "$SHOST")" \
     > "$G1/work/net-pod.json" || die net "the in-worker probe did not run: $(head -c 300 "$G1/work/net-pod.json")"
-  inctr 10002:10002 "$E" "$(netpy net-params --mode relay --ports "$PORTS" --gateway "$GW" --bridge-gw "$BGW" --host "$SHOST")" \
+  guard_list > "$G1/work/net-guard-before.json" || die net "the egress guard table is absent before the relay probe"
+  inctr 10002:10002 "$E" "$(netpy net-params --mode relay --ports "$PORTS" --gateway "$GW" --bridge-gw "$BGW" --host "$SHOST" \
+    --upstream "$(jq_py evidence.resolver_upstream < "$G1/work/resolver-verify.json" | tr -d '[],"' )")" \
     > "$G1/work/net-relay.json" || die net "the in-relay probe did not run: $(head -c 300 "$G1/work/net-relay.json")"
+  guard_list > "$G1/work/net-guard-after.json" || die net "the egress guard table is absent after the relay probe"
   # N6: the clean-bootstrap twin (removed by exact id on any exit)
   trap 'rc=$?; [ -z "$TW" ] || wfdocker rm -f -v "$TW" > /dev/null 2>&1 < /dev/null || true; on_exit "$rc"' EXIT
   netpy n6spec --worker <(wfdocker inspect "$W" < /dev/null) --params "$(netpy net-params --mode twin --ports "$PORTS" --gateway "$GW" --relay-ip "$RIP" --host "$SHOST")" \
@@ -125,7 +256,8 @@ phase_net() {
     --twin-inspect "$G1/work/net-twin-inspect.json" --twin-exit "$TWX" --inspect "$G1/work/net-inspect.json" \
     --network "$G1/work/net-network.json" --volumes "$G1/work/net-volumes.json" --catalogue "$G1/work/net-catalogue.json" \
     --profile "$SPROFILE" --host "$SHOST" --eid "$EID" --worker "$W" --relay-id "$E" --fwd "$F" --sandbox "$S" \
-    || die net "the network probes (lines above)"
+    --guard-before "$G1/work/net-guard-before.json" --guard-after "$G1/work/net-guard-after.json" \
+    --resolver "$G1/work/resolver.json" || die net "the network probes (lines above)"
   close_run net "$RUN"
   nothing_left net
   restore_adapters net

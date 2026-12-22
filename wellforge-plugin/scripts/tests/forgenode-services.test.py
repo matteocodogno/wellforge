@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -85,6 +86,8 @@ NODE_UNIT = HDR + """
 Description=WellForge node service (WF-008B)
 Wants=user@401.service
 After=user@401.service
+Requires=wellforge-egress-guard.service
+After=wellforge-egress-guard.service
 
 [Service]
 Type=simple
@@ -189,9 +192,36 @@ u0 = S.parse(U_NODE, render("linux", cfg=T.sample_config("linux", credentials=[]
 C.true("no slot, no LoadCredentialEncrypted", "LoadCredentialEncrypted" not in u0["Service"])
 C.true("linux ExecStart is service mode, never bootstrap/--credentials-fd",
        " service --config " in NODE_UNIT and "bootstrap" not in NODE_UNIT and "credentials-fd" not in NODE_UNIT)
-C.check("After/Wants name the service uid's user manager",
+C.check("After/Wants name the service uid's user manager; Requires/After the egress guard (WF-008C D1 amendment)",
         S.parse(U_NODE, dl[U_NODE])["Unit"], {"Description": ["WellForge node service (WF-008B)"],
-                                             "Wants": ["user@401.service"], "After": ["user@401.service"]})
+                                             "Wants": ["user@401.service"],
+                                             "After": ["user@401.service", "wellforge-egress-guard.service"],
+                                             "Requires": ["wellforge-egress-guard.service"]})
+
+# ── WF-008C D1 amendment (2026-12-22): the guest-local egress guard's three units ────────────────────────────────────
+U_GUARD = lin.service_definitions["egress_guard_unit"]
+U_GCHECK = lin.service_definitions["egress_guard_check_unit"]
+U_GTIMER = lin.service_definitions["egress_guard_timer"]
+GEXEC = S.parse(U_NODE, dl[U_NODE])["Service"]["ExecStart"][0].replace(" service --config /etc/wellforge/deployment.json",
+                                                                 " egress-guard %s")
+g = S.parse(U_GUARD, dl[U_GUARD])
+C.check("guard unit: root oneshot, kept active, ordered before the user manager and the node, required by the user manager",
+        (g["Unit"], g["Service"], g["Install"]),
+        ({"Description": ["WellForge egress guard (WF-008C)"], "Before": ["user@401.service wellforge-node.service"]},
+         {"Type": ["oneshot"], "RemainAfterExit": ["yes"], "UMask": ["0022"],
+          "RuntimeDirectory": ["wellforge-egress-guard"], "RuntimeDirectoryMode": ["0755"],
+          "ExecStart": [GEXEC % "apply"], "NoNewPrivileges": ["yes"]},
+         {"WantedBy": ["multi-user.target"], "RequiredBy": ["user@401.service"]}))
+C.true("guard unit: no User= (root), no ExecStop (stopping never unloads the table)",
+       "User" not in g["Service"] and "ExecStop" not in g["Service"])
+gc = S.parse(U_GCHECK, dl[U_GCHECK])
+C.check("guard check unit: root oneshot after the guard, runs `egress-guard check`, no install section (the timer starts it)",
+        gc, {"Unit": {"Description": ["WellForge egress guard check (WF-008C)"], "After": ["wellforge-egress-guard.service"]},
+             "Service": {"Type": ["oneshot"], "UMask": ["0022"], "ExecStart": [GEXEC % "check"], "NoNewPrivileges": ["yes"]}})
+gt = S.parse(U_GTIMER, dl[U_GTIMER])
+C.check("guard timer: every 5 s from activation, 1 s accuracy, starts the check unit",
+        gt["Timer"], {"OnActiveSec": ["5s"], "OnUnitActiveSec": ["5s"], "AccuracySec": ["1s"],
+                      "Unit": ["wellforge-egress-guard-check.service"]})
 
 # ── §6 exit-code mapping in every definition ────────────────────────────────────────────────────────────
 for path in (NODE_PLIST, LIMA_PLIST):
@@ -213,11 +243,32 @@ FORBIDDEN = ("Sockets", "MachServices", "inetdCompatibility", "AmbientCapabiliti
 # line equal: an empty capability bounding set, an empty ambient set, and the address-family allowlist of the node unit.
 # Any other value (a capability, the `~` deny-list form, another family) is still a forbidden key.
 RESTRICTING_LINES = {"CapabilityBoundingSet=", "AmbientCapabilities=", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6"}
+# WF-008C D1 amendment (2026-12-22), equally exact: the node unit may name the guest-local egress guard ONLY as these two
+# dependency lines, and the guard's own three units may carry ONLY these lines that name it (whole line equal). Every other
+# line of every definition is still scanned, so a network key, or `egress` anywhere else, is still refused.
+GUARD_LINES = {"Requires=wellforge-egress-guard.service", "After=wellforge-egress-guard.service",
+               "Description=WellForge egress guard (WF-008C)", "Description=WellForge egress guard check (WF-008C)",
+               "Description=WellForge egress guard check timer (WF-008C)", "RuntimeDirectory=wellforge-egress-guard",
+               "Unit=wellforge-egress-guard-check.service"}
+GUARD_EXEC = re.compile(r"ExecStart=/opt/wellforge/python/[^ /]+/bin/python3\.13 -I -S -B "
+                        r"/opt/wellforge/releases/[^ /]+/wellforge/forge-node\.py egress-guard (apply|check)\Z")
 
 
 def forbidden_in(text):
-    rest = "\n".join(line for line in text.splitlines() if line not in RESTRICTING_LINES)
+    rest = "\n".join(line for line in text.splitlines()
+                     if line not in RESTRICTING_LINES and line not in GUARD_LINES and not GUARD_EXEC.match(line))
     return [f for f in FORBIDDEN if f in rest]
+
+
+for desc, line in (("an egress-named network key", "IPAddressDeny=any"),
+                   ("egress in another directive", "Environment=WF_egress=1"),
+                   ("the guard name in a Wants (not an admitted line)", "Wants=wellforge-egress-guard.service"),
+                   ("another egress unit required", "Requires=wellforge-egress-guard2.service"),
+                   ("the guard command with an extra argument", "ExecStart=/opt/wellforge/python/v/bin/python3.13 -I -S "
+                    "-B /opt/wellforge/releases/r/wellforge/forge-node.py egress-guard apply --network"),
+                   ("a network key beside the guard lines", "PrivateNetwork=yes")):
+    C.true("D1 amendment still refuses %s" % desc, forbidden_in("[Unit]\nRequires=wellforge-egress-guard.service\n%s\n" % line) != [])
+C.check("D1 amendment admits exactly the guard lines", forbidden_in("[Unit]\n" + "\n".join(sorted(GUARD_LINES)) + "\n"), [])
 
 
 for desc, line in (("a bounding set with a capability", "CapabilityBoundingSet=CAP_NET_ADMIN"),
@@ -338,7 +389,8 @@ C.raises("parse: key outside a section", "service_definition_mismatch", lambda: 
 C.raises("parse: line without =", "service_definition_mismatch", lambda: S.parse(U_NODE, b"[Service]\nUser root\n"))
 C.raises("parse: oversized", "service_definition_mismatch", lambda: S.parse(U_NODE, b"#" * (S.MAX_DEFINITION + 1)))
 C.raises("parse: not UTF-8", "service_definition_mismatch", lambda: S.parse(U_NODE, b"[Service]\nUser=\xff\n"))
-C.raises("parse: unknown kind", "service_definition_mismatch", lambda: S.parse("/etc/x.timer", b"[Timer]\n"))
+C.raises("parse: unknown kind", "service_definition_mismatch", lambda: S.parse("/etc/x.socket", b"[Socket]\n"))
+C.check("parse: a .timer is a unit (the egress guard check timer, WF-008C D1 amendment)", S.parse("/etc/x.timer", b"[Timer]\nOnActiveSec=5s\n"), {"Timer": {"OnActiveSec": ["5s"]}})
 
 # ── labels ──────────────────────────────────────────────────────────────────────────────────────────────
 C.check("darwin labels", S.labels(mac), {"node_plist": "dev.wellforge.node", "lima_plist": "dev.wellforge.lima"})

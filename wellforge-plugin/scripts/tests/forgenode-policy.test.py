@@ -95,11 +95,29 @@ def _name_of(n):
 # Every admitted token must still occur in the tree (a stale admission fails), and import aliases are scanned too
 # (`from . import egress` outside the admitted files is a finding). Never widen this by pattern.
 ADMITTED_MODULE = "forgenode/egress.py"
+# WF-008C D1 amendment (2026-12-22): the guest-local egress guard is the second admitted module. It ENFORCES the relay's
+# forbidden address ranges in the kernel for the service identity; it never sets a network policy, mode or switch (the
+# VALUE scan still applies to it, as to egress.py, and NAME's other words are still refused there).
+ADMITTED_MODULES = (ADMITTED_MODULE, "forgenode/egressguard.py")
+GUARD_UNITS = {"wellforge-egress-guard.service", "wellforge-egress-guard-check.timer", "egress_guard_unit", "egress_guard_timer"}
 ADMITTED = {
-    "forgenode/layout.py": {"egress_catalogue", "/egress.json"},
+    "forgenode/layout.py": {"egress_catalogue", "/egress.json", "egress_guard_unit", "egress_guard_check_unit",
+                            "egress_guard_timer", "/etc/systemd/system/wellforge-egress-guard.service",
+                            "/etc/systemd/system/wellforge-egress-guard-check.service",
+                            "/etc/systemd/system/wellforge-egress-guard-check.timer"},
     "forgenode/authorizations.py": {"egress_profile"},
-    "forgenode/cli.py": {"egress", "egress_catalogue", "egress_profile"},
-    "forgenode/doctor.py": {"egress", "_egress_check", "egress_pin"},
+    "forgenode/cli.py": {"egress", "egress_catalogue", "egress_profile", "egress-guard", "_egress_guard", "egressguard",
+                         "egress_guard"},
+    "forgenode/doctor.py": {"egress", "_egress_check", "egress_pin", "egress_guard_unverified", "egress_guard", "_egress_guard",
+                            "egressguard", 
+                            "run as root: systemctl restart wellforge-egress-guard.service, then forge-node doctor"},
+    "forgenode/errors.py": {"egress_guard_unverified"},
+    "forgenode/install.py": GUARD_UNITS | {"remove_egress_guard", "_do_remove_egress_guard", "egressguard"},
+    "forgenode/service.py": {"egress_guard", "egressguard", "_check_egress_guard", "egress_guard_unverified",
+                             "%s -> see forge-node doctor (egress_guard)"},
+    "forgenode/services.py": {"egressguard", "egress-guard", "WellForge egress guard (WF-008C)",
+                              "WellForge egress guard check (WF-008C)", "WellForge egress guard check timer (WF-008C)",
+                              "egress_guard_unit", "egress_guard_check_unit", "egress_guard_timer"},
     "forgenode/bundle.py": {"adapters/egress-image/definition.json", "wellforge/egress-image/definition.json"},
     "forgenode/images.py": {"egress", "egress-image/definition.json"},
     # WF-008C G-A: the production wiring hands the egress module's capability probe to the scheduler under WF-009's own
@@ -110,7 +128,7 @@ ADMITTED = {
 
 
 def _admitted_key(label):
-    for key in list(ADMITTED) + [ADMITTED_MODULE]:
+    for key in list(ADMITTED) + list(ADMITTED_MODULES):
         if label == key or label.endswith("/" + key):
             return key
     return None
@@ -121,7 +139,7 @@ def _admitted(label, token):
     key = _admitted_key(label)
     if key is None or VALUE.search(token):
         return False
-    if key == ADMITTED_MODULE:
+    if key in ADMITTED_MODULES:
         return not NAME.search(re.sub(r"egress", "", token, flags=re.I))
     return token in ADMITTED[key]
 

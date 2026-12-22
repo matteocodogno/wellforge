@@ -54,7 +54,7 @@ wiring piece removed and restored, and credential revocation with the service up
 | State (service, 0700) | `/Library/Application Support/WellForge/state` | `/var/lib/wellforge/state` |
 | Gateway IPC (service:ops, 0750) | `/Library/Application Support/WellForge/ipc` | `/run/wellforge` (tmpfiles, setgid 2750) |
 | Container runtime | Lima `vz` VM (4 vCPU, 6 GiB, 20 GiB) with rootless Docker in the guest, run as `_wellforge` | rootless `dockerd` as `wellforge`, a lingering user unit, classic image store from the root-owned `/etc/wellforge/docker-daemon.json` (see "Image store") |
-| Service definitions | LaunchDaemons `dev.wellforge.lima`, `dev.wellforge.node` | `wellforge-node.service` (system), `wellforge-docker.service` (user) |
+| Service definitions | LaunchDaemons `dev.wellforge.lima`, `dev.wellforge.node` | `wellforge-node.service` (system), `wellforge-docker.service` (user), the egress guard `wellforge-egress-guard.service`, `wellforge-egress-guard-check.service` and `.timer` (system, root; see "Egress guard") |
 | Credentials | System keychain items, service `dev.wellforge.node`, read by a root bootstrap that drops privileges | `systemd-creds` encrypted files in `/etc/wellforge/credentials`, loaded as one directory (`LoadCredentialEncrypted=wellforge:/etc/wellforge/credentials`) |
 
 The service identity runs the control plane **and** the container runtime: the runtime is the same identity, part of
@@ -200,6 +200,48 @@ in-worker digest check are WF-008C (its AC-6.2, transferred on 2026-12-13), as i
   `manual:<slot>` (only you can revoke the credential, at its provider; removing the slot or letting the record expire
   does not revoke it), and a scope note naming the slot, the delivered name, the procedure, the attempt sequence and the
   record id prefix. The rows are append-only: rotate or revoke the provider credential yourself when an exposure needs it.
+
+## Egress guard (Linux, WF-008C D1 amendment of 2026-12-22)
+
+The relay is the only container with an external interface, but on a rootless node its traffic leaves the guest as
+`slirp4netns` sockets of the service identity. Without a guard, a compromised relay could open a connection to any
+address the guest can reach: the hypervisor's gateway (on Lima, `192.168.5.2`, forwarded to the host's own loopback
+services), private networks, link-local and metadata addresses. rootlesskit's `--disable-host-loopback` blocks only its
+`10.0.2.2` alias. The G1 acceptance found this (5.2b). The relay's own address policy (global answers only) still
+applies, but it cannot stop a compromised relay.
+
+The guard is a root-owned nftables table, `inet wellforge_egress_guard`, that the installer loads on Linux and that
+nothing else on the guest manages. The host firewall (on macOS, the Mac's) is never touched.
+
+- **Rule.** In the `output` hook, every socket of the service uid jumps to `service_identity`. There, the guest's stub
+  resolver `127.0.0.53:53` (UDP and TCP) is accepted, then every non-global IPv4 and IPv6 destination is dropped. The
+  drop list is the relay's own `FORBIDDEN_V4`/`FORBIDDEN_V6` (one source): loopback, RFC 1918, CGNAT, link-local and
+  metadata, the benchmark and documentation ranges, multicast, ULA, and the IPv4-mapped `::ffff:0:0/96`. A dropped
+  connect fails locally with `EPERM`, so no packet leaves. Global destinations stay open to the service identity, so its
+  registry pulls work.
+- **Resolver exception.** It is accepted only after verification, never as a blanket address: `/etc/resolv.conf` must
+  name exactly `127.0.0.53`, and both its UDP and TCP listeners must belong to `systemd-resolved`'s account. The stub's
+  own upstreams are queried by `systemd-resolved`, not by the service identity, so the service identity never reaches
+  them directly.
+- **Units.** `wellforge-egress-guard.service` (oneshot, root, `egress-guard apply`) loads the table atomically,
+  verifies it, and writes `/run/wellforge-egress-guard/status.json` (root 0644, in the unit's RuntimeDirectory, so a
+  stopped guard leaves no status). `wellforge-egress-guard-check.timer` runs `egress-guard check` every 5 s. The node
+  service `Requires` the guard, and the guard is `RequiredBy` the service identity's user manager (`user@<uid>.service`,
+  which runs dockerd, slirp4netns and every container). So stopping or restarting the guard stops or restarts both.
+- **Verification**, at apply and at every check: the listed table equals the rendered policy, rule for rule and element
+  for element; a canary marked to enter the same chain is refused (`EPERM`) for `192.0.2.1`, `2001:db8::1` and
+  `::ffff:192.0.2.1`, and connects to the stub; the resolver's identity is checked; every default gateway is inside the
+  drop list.
+- **Fail closed.** A failed check removes the status and stops the node service, the user manager and the guard. The
+  node refuses to become ready, and refuses every dispatch, unless the status is present, root-owned, fresh (at most
+  20 s), for its uid and for the exact policy digest: refusal `egress_guard_unverified`, with the fix in
+  `forge-node doctor` (`egress_guard` check). To restore: `sudo systemctl restart wellforge-egress-guard.service`, then
+  `forge-node doctor`.
+- **Residual window.** Between a root-level change to the table and the next check there are up to about 5 s. Only root
+  can change the table, and root is trusted (D1).
+- **Prerequisite.** The `nftables` package (`/usr/sbin/nft`).
+- **Defense in depth on Lima.** The node's Lima template sets `networkOpts.hostLoopback: false` (Lima 2.3.0 or later),
+  so the guest cannot reach the host's loopback through the gateway at all. That setting is not the fix: the guard is.
 
 ## Images, publication pins and registry access (WF-008C I4)
 
@@ -496,6 +538,9 @@ this amendment.
 
 ## Limitations (current)
 
+- **The egress guard is Linux only.** The macOS node path is deferred (A19), so it has no guard; its Lima template
+  carries `networkOpts.hostLoopback: false` as defense in depth only. The guard has a detection window of up to about
+  5 s after a root-level change to its table.
 - **Native macOS autonomous deployment is deferred (A19)**; the history below is kept as the record. Its real-host
   identity-boundary acceptance **failed** (2026-12-12) and is not re-marked. Two window attempts stopped safely on installer defects, all fixed: a
   stale account cache (A15), and a privilege-drop check that read the directory group list (A16). The second attempt

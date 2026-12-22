@@ -66,6 +66,7 @@ ACTIONS = {
     "service_definition_mismatch": "run as root: forge-node install (writes and loads the definitions)",
     "image_store_unsupported": IS.ACTION_UNSUPPORTED,
     "image_store_migration_required": IS.ACTION_MIGRATION,
+    "egress_guard_unverified": "run as root: systemctl restart wellforge-egress-guard.service, then forge-node doctor",
 }
 
 
@@ -551,7 +552,7 @@ def _image_store(layout, cfg, euid, image_store):
 
 
 def run(layout, *, cfg=None, runner=None, verify_fn=None, euid=None, now=None, owners=(0,), ids=None, accounts=None,
-        proc=None, runtime=None, egress_pin=None, state_owners=None, wiring_fn=None, image_store=None):
+        proc=None, runtime=None, egress_pin=None, state_owners=None, wiring_fn=None, image_store=None, guard_status=None):
     """The readiness report. `owners` (config file owners), `ids` ({owner,group} symbol -> number), `accounts` (pwd/grp),
     `proc` (pid -> kernel credential), `runtime` ((uid, gid, user) -> runtimeid result), `state_owners` (the service
     state's owners), `wiring_fn` (forgenode.wiring.build) and `image_store` (cfg -> imagestore.observe result) are test seams of the in-process API only; production passes
@@ -604,6 +605,7 @@ def run(layout, *, cfg=None, runner=None, verify_fn=None, euid=None, now=None, o
     if layout.platform == "linux":
         checks.append(_guard("runtime_identity", lambda: _runtime_identity(runtime, cfg, manager)))
         checks.append(_guard("runtime_image_store", lambda: _image_store(layout, cfg, euid, image_store)))
+        checks.append(_guard("egress_guard", lambda: _egress_guard(cfg, now, guard_status)))
 
     # 4. identities
     if cfg is None:
@@ -707,6 +709,22 @@ def _wiring_checks(layout, cfg, euid, owners, state_owners, egress_pin, wiring_f
             code = p["reason"] if p["reason"] in CODES else None
             out.append(_fail(name, detail, code, p.get("action")))
     return out
+
+
+def _egress_guard(cfg, now, status=None):
+    """WF-008C D1 amendment (2026-12-22): the guest-local egress guard, from the root-owned status its units write (the same
+    judgement the node service makes before ready and every dispatch). `status` (uid, now) -> reason: a test seam."""
+    import time as _t
+    from . import egressguard as EGD
+    if cfg is None:
+        return _fail("egress_guard", "not checked: the deployment configuration is unusable", "config_invalid")
+    uid, at = cfg["service"]["uid"], _t.time() if now is None else now
+    reason = (status or (lambda u, n: EGD.read_status(n, u)))(uid, at)
+    if reason is None:
+        return _ok("egress_guard", "enforced for uid %d, policy %s, verified within %ds"
+                   % (uid, EGD.policy_digest(uid)[:16], EGD.STATUS_MAX_AGE_S))
+    return _fail("egress_guard", "not proven enforced: %s (%s, %s, %s)" % (reason, EGD.GUARD_UNIT, EGD.CHECK_TIMER,
+                                                                          EGD.STATUS_DIR), "egress_guard_unverified")
 
 
 def _egress_check(layout, owners, pin):

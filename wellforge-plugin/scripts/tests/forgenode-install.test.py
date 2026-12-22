@@ -312,11 +312,14 @@ lin, lbdir, ldigest, lcfg = staged("plan-linux", "linux")
 lsteps = I.plan(lin, lbdir, lcfg, operator=OPERATOR, ids=IDS, definitions=defs_for(lin))
 C.check("Linux step order (B8), no canary", compressed(lsteps),
         ["image_store_preflight", "identity", "mkdir", "install_python", "install_release", "write_file", "copy_dmi",
-         "provision_node", "enable_linger", "load_service:docker_user_unit", "require_image_store"])
+         # WF-008C D1 amendment: the egress guard (and its check timer) before the user manager ever starts
+         "provision_node", "load_service:egress_guard_unit", "load_service:egress_guard_timer", "enable_linger",
+         "load_service:docker_user_unit", "require_image_store"])
 C.check("Linux step order (B8), with a canary",
         compressed(I.plan(lin, lbdir, lcfg, operator=OPERATOR, ids=IDS, definitions=defs_for(lin), canary_image="sha256:" + "c" * 64)),
         ["image_store_preflight", "identity", "mkdir", "install_python", "install_release", "write_file", "copy_dmi",
-         "provision_node", "enable_linger", "load_service:docker_user_unit", "require_image_store", "register_runtime",
+         "provision_node", "load_service:egress_guard_unit", "load_service:egress_guard_timer", "enable_linger",
+         "load_service:docker_user_unit", "require_image_store", "register_runtime",
          "load_service:tmpfiles", "load_service:node_unit"])
 C.raises("activation without a canary Id is refused", "config_invalid",
          lambda: I.activation_steps(lin, lcfg, {"python_version": "3.13.18+20261208"}, ids=IDS, canary_image="", authorized_by="t"))
@@ -554,6 +557,10 @@ I.install(lin, lbdir, lcfg, lex, operator=OPERATOR, ids=IDS, expect_digest=ldige
 lt = tree(lin.root)
 I.apply(I.plan(lin, lbdir, lcfg, operator=OPERATOR, ids=IDS, definitions=defs_for(lin), canary_image=CANARY), I.StagingExecutor(lin.root, layers=FakeLayers(), dmi_uuid="12345678-1234-4123-8123-123456789abc"))
 _us = I.uninstall_plan(lin, lcfg)
+_k = [s_.kind + (":" + s_.args.get("key") if s_.args.get("key") else "") for s_ in _us]
+C.true("linux uninstall removes the egress guard last: after linger ends, timer then unit, then its table (D1 amendment)",
+       _k.index("disable_linger") < _k.index("unload_service:egress_guard_timer") < _k.index("unload_service:egress_guard_unit")
+       < _k.index("remove_egress_guard") and _k.index("unload_service:node_unit") < _k.index("disable_linger"))
 C.true("linux uninstall removes the tmpfiles-created IPC dir (it is not in any installed tree)",
        any(x.kind == "remove_path" and x.args["path"] == lin.ipc_dir for x in _us))
 C.true("linux uninstall ends the user manager before removing the account (disable_linger precedes remove_user)",

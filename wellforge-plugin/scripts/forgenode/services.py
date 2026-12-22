@@ -15,7 +15,9 @@ WF-008C amendment (2026-12-14, the classic image store): the rootless user unit 
 
 What is deliberately absent: environment for the root jobs (the bootstrap and the Lima launcher start from what launchd
 sets), UserName/GroupName/InitGroups (both jobs drop through forgenode.privdrop themselves, A16/A18), sockets, Mach
-services, capabilities, network or egress keys (AC-10). `limactl autostart` is not used: it would point the VM job at an
+services, capabilities, network or egress keys (AC-10). WF-008C D1 amendment (2026-12-22): the Linux egress guard's own
+three units (root, oneshot, timer) and the node unit's Requires/After on it are the one exact exception; the node and
+Docker units still carry no network key. `limactl autostart` is not used: it would point the VM job at an
 operator-writable `limactl`.
 
 Defence in depth: the configuration is validated (`config.validate`), and every value emitted into a unit or plist is
@@ -28,6 +30,7 @@ import plistlib
 import re
 
 from . import config as CF
+from . import egressguard as EG
 from . import imagestore as IS
 from .errors import NodeError
 from .layout import LIMA_LABEL, RESTART_THROTTLE_S, SERVICE_LABEL, SYSTEMD_CREDENTIAL_PREFIX, Layout
@@ -171,9 +174,14 @@ def _linux(prod, cfg, python_version):
         _spec(n, "credential slot")
     creds = [("LoadCredentialEncrypted", "%s:%s" % (SYSTEMD_CREDENTIAL_PREFIX, _spec(prod.credentials_dir, "credentials dir")))
              ] if CF.slot_names(cfg) else []
+    # WF-008C D1 amendment (2026-12-22): the guest-local egress guard (forgenode/egressguard.py). The node service requires it
+    # and starts after it; the service identity's user manager (dockerd, slirp4netns, every container) requires it through
+    # the guard's RequiredBy (an `enable` symlink, checked by doctor), so neither ever runs without it, and stopping the guard
+    # (its own check does on any failure) stops both.
     node = _unit([
         ("Unit", [("Description", "WellForge node service (WF-008B)"),
-                  ("Wants", user_manager), ("After", user_manager)]),
+                  ("Wants", user_manager), ("After", user_manager),
+                  ("Requires", EG.GUARD_UNIT), ("After", EG.GUARD_UNIT)]),
         ("Service", [("Type", "simple"), ("User", user), ("Group", user), ("SupplementaryGroups", ""),
                      ("UMask", "0077"), ("ExecStart", exec_start)] + creds + [
                      ("Restart", "on-failure"), ("RestartSec", str(RESTART_THROTTLE_S)),
@@ -207,10 +215,35 @@ def _linux(prod, cfg, python_version):
                      ("RestartSec", str(RESTART_THROTTLE_S))]),
         ("Install", [("WantedBy", "default.target")]),
     ])
+    def guard_exec(action):
+        return " ".join(_exec_arg(a, "ExecStart") for a in (
+            prod.python(python_version), "-I", "-S", "-B", prod.entry_script(cfg["release_id"]), "egress-guard", action))
+    guard = _unit([
+        ("Unit", [("Description", "WellForge egress guard (WF-008C)"),
+                  ("Before", "%s %s" % (user_manager, NODE_UNIT))]),
+        # root, oneshot: loads and verifies the table, then writes the status the node service requires. The status lives
+        # in the RuntimeDirectory, removed when this unit stops: a stopped guard is never mistaken for an enforced one.
+        ("Service", [("Type", "oneshot"), ("RemainAfterExit", "yes"), ("UMask", "0022"),
+                     ("RuntimeDirectory", EG.STATUS_DIR.rsplit("/", 1)[1]), ("RuntimeDirectoryMode", "0755"),
+                     ("ExecStart", guard_exec("apply")), ("NoNewPrivileges", "yes")]),
+        ("Install", [("WantedBy", "multi-user.target"), ("RequiredBy", user_manager)]),
+    ])
+    guard_check = _unit([
+        ("Unit", [("Description", "WellForge egress guard check (WF-008C)"), ("After", EG.GUARD_UNIT)]),
+        ("Service", [("Type", "oneshot"), ("UMask", "0022"), ("ExecStart", guard_exec("check")),
+                     ("NoNewPrivileges", "yes")]),
+    ])
+    guard_timer = _unit([
+        ("Unit", [("Description", "WellForge egress guard check timer (WF-008C)")]),
+        ("Timer", [("OnActiveSec", "%ds" % EG.CHECK_INTERVAL_S), ("OnUnitActiveSec", "%ds" % EG.CHECK_INTERVAL_S),
+                   ("AccuracySec", "1s"), ("Unit", EG.CHECK_UNIT)]),
+        ("Install", [("WantedBy", "timers.target")]),
+    ])
     # setgid 2750: files created in the IPC dir take the ops group, so operators can read the status file (N5).
     tmpfiles = (_HEADER + "d %s 2750 %s %s -\n" % (_spec(prod.ipc_dir, "ipc dir"), user,
                                                     _spec(ops["group"], "ops.group"))).encode("utf-8")
-    return {"node_unit": node, "docker_user_unit": docker, "tmpfiles": tmpfiles}
+    return {"node_unit": node, "docker_user_unit": docker, "tmpfiles": tmpfiles, "egress_guard_unit": guard,
+            "egress_guard_check_unit": guard_check, "egress_guard_timer": guard_timer}
 
 
 def render(layout, cfg, *, python_version, lima_version):
@@ -264,7 +297,7 @@ def parse(path, data):
         raise _mismatch(path, "continuation")
     if path.endswith(".conf"):
         return {"entries": [ln.split() for ln in lines]}
-    if not path.endswith(".service"):
+    if not path.endswith((".service", ".timer")):       # .timer: the egress guard's check timer (WF-008C D1 amendment)
         raise _mismatch(path, "unknown_kind")
     out, section = {}, None
     for ln in lines:

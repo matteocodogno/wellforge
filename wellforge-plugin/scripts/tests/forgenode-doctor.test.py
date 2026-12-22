@@ -180,6 +180,7 @@ class Fixture:
         kw.setdefault("wiring_fn", wiring_ok())
         kw.setdefault("proc", Proc(self.cfg))
         kw.setdefault("image_store", lambda cfg: dict(CLASSIC_STORE))
+        kw.setdefault("guard_status", lambda uid, now: None)   # WF-008C D1 amendment: the egress guard proven
         kw.setdefault("runtime", lambda uid, gid, user, require: {"ok": True, "bad": [], "missing": [], "processes": [
             {"pid": 1, "kind": k, "name": n, "clean": True} for k, n in (
                 ("node_service", "python3"), ("user_manager", "systemd"), ("user_runtime", "rootlesskit"),
@@ -449,9 +450,22 @@ C.check("linux green: nothing written", fx.snapshot(), before)
 C.true("linux green: class A", "class A" in check_of(r, "boot_recovery")["detail"])
 C.check("linux green: check names (platform first; runtime_identity after the unit views)", [c["name"] for c in r["checks"]],
         ["platform", "config", "install", "service:wellforge-node.service", "service:user@401.service", "runtime_identity",
-         "runtime_image_store", "identities", "ipc", "status", "credentials", "boot_recovery", "egress"] + WIRING_NAMES)
+         "runtime_image_store", "egress_guard", "identities", "ipc", "status", "credentials", "boot_recovery", "egress"]
+        + WIRING_NAMES)
 C.true("linux green: runtime_identity names the judged kinds", "userns_runtime" in check_of(r, "runtime_identity")["detail"])
 r_green = r
+# WF-008C D1 amendment (2026-12-22): the egress guard row, the node service's own judgement. Negative control: at f34814e
+# there is no egress_guard row, so a node without an enforced guard leaves doctor green there.
+C.true("egress guard: the green row names the uid and the policy digest",
+       "uid 401" in check_of(r, "egress_guard")["detail"] and check_of(r, "egress_guard")["outcome"] == "ok")
+seen_guard = []
+r = fx.run(guard_status=lambda uid, now: seen_guard.append((uid, now)) or None)
+C.check("egress guard: asked for the service uid at doctor's clock", seen_guard, [(401, NOW)])
+for reason in ("status_missing", "status_stale", "policy_mismatch", "status_unsafe"):
+    r = fx.run(guard_status=lambda uid, now, x=reason: x)
+    c = expect("egress guard: %s" % reason, r, "egress_guard", "fail", "egress_guard_unverified")
+    C.true("egress guard: %s is named with the units to look at, doctor not ok" % reason,
+           bool(c) and reason in c["detail"] and "wellforge-egress-guard.service" in c["detail"] and r["ok"] is False)
 # WF-008C amendment: the EFFECTIVE image store of the node's dockerd, from its own /info. Negative control: at 926cf07 there is
 # no runtime_image_store row, so a containerd-store runtime leaves doctor green there.
 C.true("image store: the green row names the classic store", "overlay2" in check_of(r, "runtime_image_store")["detail"])

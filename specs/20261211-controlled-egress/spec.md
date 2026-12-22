@@ -204,7 +204,8 @@ No other external path exists from the pod: there is no network interface beside
 - TLS interception, content-level DLP.
 - The WF-010 policy engine.
 - Scheduler logic: WF-009 consumes negotiation.
-- Host firewalls and privileged helpers.
+- Host firewalls and privileged helpers. (Amended 2026-12-22, D1: a guest-local egress guard managed by the installer is in
+  scope; the host's own firewall stays out of scope.)
 - Any change to WF-008B's installer or credential broker.
 - Enabling autonomous cloud-connected rollout.
 

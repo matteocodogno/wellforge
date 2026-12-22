@@ -75,7 +75,10 @@ LIMA_CREATE_TIMEOUT_S = 1800              # downloads the pinned guest image
 RECHECK_S = {"darwin": 15.0, "linux": 0.0}
 RECHECK_POLL_S = 0.25
 FRESH_READER_TIMEOUT_S = 5.0
-LINUX_UNITS = {"node_unit": "wellforge-node.service", "docker_user_unit": "wellforge-docker.service"}
+LINUX_UNITS = {"node_unit": "wellforge-node.service", "docker_user_unit": "wellforge-docker.service",
+               # WF-008C D1 amendment (2026-12-22): the guest-local egress guard and its periodic check
+               "egress_guard_unit": "wellforge-egress-guard.service",
+               "egress_guard_timer": "wellforge-egress-guard-check.timer"}
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 _SUM_LINE = re.compile(r"([0-9a-f]{64})  \./(.+)\Z")
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\Z")
@@ -480,6 +483,13 @@ def plan(layout, bundle_dir, cfg, *, operator, ids, definitions=None, authorized
         steps.append(Step("load_service", key="lima_plist", path=defs_by_key["lima_plist"], label=LIMA_LABEL, scope="system",
                           platform=plat))
     else:
+        # WF-008C D1 amendment (2026-12-22): the egress guard is loaded, enforced and verified BEFORE the service identity's
+        # user manager first starts (linger): dockerd, slirp4netns and every container only ever run under it. A guard that
+        # cannot be established fails the install here (its unit fails; nothing that requires it starts).
+        steps.append(Step("load_service", key="egress_guard_unit", path=defs_by_key["egress_guard_unit"],
+                          label=LINUX_UNITS["egress_guard_unit"], scope="system", platform=plat))
+        steps.append(Step("load_service", key="egress_guard_timer", path=defs_by_key["egress_guard_timer"],
+                          label=LINUX_UNITS["egress_guard_timer"], scope="system", platform=plat))
         steps.append(Step("enable_linger", user=svc["user"]))
         steps.append(Step("load_service", key="docker_user_unit", path=defs_by_key["docker_user_unit"],
                           label=LINUX_UNITS["docker_user_unit"], scope="user", user=svc["user"], platform=plat))
@@ -546,7 +556,13 @@ def uninstall_plan(layout, cfg, *, purge_state=False):
         steps += [Step("unload_service", key="node_unit", label=LINUX_UNITS["node_unit"], scope="system", platform=plat),
                   Step("unload_service", key="docker_user_unit", label=LINUX_UNITS["docker_user_unit"], scope="user",
                        user=svc["user"], platform=plat),
-                  Step("disable_linger", user=svc["user"])]
+                  Step("disable_linger", user=svc["user"]),
+                  # the guard goes last, once nothing of the service identity runs, and its table with it
+                  Step("unload_service", key="egress_guard_timer", label=LINUX_UNITS["egress_guard_timer"], scope="system",
+                       platform=plat),
+                  Step("unload_service", key="egress_guard_unit", label=LINUX_UNITS["egress_guard_unit"], scope="system",
+                       platform=plat),
+                  Step("remove_egress_guard")]
     for key in sorted(d):
         steps.append(Step("remove_path", path=d[key]))
     if plat == "linux":
@@ -911,6 +927,12 @@ class _Executor:
         else:
             self._cmd([SYSTEMCTL, "disable", "--now", label], ok=None)
         return "unloaded"
+
+    def _do_remove_egress_guard(self):
+        """The guard's table, after its units and the whole service identity are stopped (uninstall only)."""
+        from . import egressguard as EG
+        rc = self._cmd([EG.NFT, "delete", "table", EG.FAMILY, EG.TABLE], ok=None)
+        return "removed" if rc == 0 else "absent"
 
     # the runtime's image store (WF-008C amendment; forgenode/imagestore.py)
     def _image_store_observe(self, socket, uid, gid, resources, wait_s=0.0):

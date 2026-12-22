@@ -12,6 +12,8 @@ CODES = frozenset({
     "runtime_unavailable", "closure_unverified", "service_definition_mismatch", "unsupported_platform", "config_invalid",
     # WF-008C amendment (2026-12-14, Docker image-store compatibility): the node runtime must run the classic image store
     "image_store_unsupported", "image_store_migration_required",
+    # WF-008C amendment (2026-12-22, decisions.md D1 amendment): the guest-local egress guard is not proven enforced
+    "egress_guard_unverified",
 })
 
 

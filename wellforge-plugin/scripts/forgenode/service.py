@@ -398,6 +398,11 @@ class RealSeams:
         return RI.verify(uid=uid, gid=gid, user=user, node_unit=NODE_UNIT)
 
     @staticmethod
+    def egress_guard(uid):
+        from . import egressguard as EG
+        return EG.read_status(time.time(), uid)
+
+    @staticmethod
     def image_store(runtime):
         """What the registered runtime's daemon reports on /info (forgenode.imagestore.observe; read-only, no lock)."""
         from . import imagestore as IS
@@ -600,6 +605,7 @@ def _start(args, run, cfg, stop):
         verify_identity = None
         if lay.platform == "linux":
             def verify_identity():
+                _check_egress_guard(sx, cfg, run)
                 _check_runtime(sx, cfg, run, stop)
                 _check_image_store(sx, rt, run, stop)
             try:
@@ -667,6 +673,16 @@ def _check_runtime(sx, cfg, run, stop):
         for name in res["missing"]:
             run.line("refused", "identity_conflict", "runtime_identity missing_%s" % name)
         raise Refusal("identity_conflict", "runtime_identity")
+
+
+def _check_egress_guard(sx, cfg, run):
+    """WF-008C D1 amendment (2026-12-22): the guest-local egress guard (forgenode/egressguard.py) must be proven enforced
+    for this service uid, with this policy, by a root-owned status fresher than STATUS_MAX_AGE_S. Before `ready` and before
+    every dispatch; never waited for, never assumed: a missing, stale or foreign status refuses."""
+    reason = sx.egress_guard(cfg["service"]["uid"])
+    if reason is not None:
+        run.line("refused", "egress_guard_unverified", "%s -> see forge-node doctor (egress_guard)" % reason)
+        raise Refusal("egress_guard_unverified", reason)
 
 
 def _check_image_store(sx, rt, run, stop):

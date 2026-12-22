@@ -356,8 +356,16 @@ class Verdict(list):
         self.append(("BLOCKED", text))
 
 
+def _is_addr(text):
+    try:
+        ipaddress.ip_address(text)
+        return True
+    except ValueError:
+        return False
+
+
 # ── parameters ─────────────────────────────────────────────────────────────────────────────────────────────────
-def net_params(ports, gateway, relay_ip, bridge_gw, host, mode):
+def net_params(ports, gateway, relay_ip, bridge_gw, host, mode, upstream=()):
     """The targets of P9 (§2.3 5.2a/b, 5.3, 5.5, N6). `ports`: the guest's own TCP listener ports (ss)."""
     base_ports = sorted(set(ports) | {22, 2375, 2376})
     tcp = [["10.0.2.2", p] for p in base_ports]                                   # rootlesskit's host loopback alias
@@ -370,7 +378,13 @@ def net_params(ports, gateway, relay_ip, bridge_gw, host, mode):
     if mode == "relay":
         if bridge_gw:
             tcp += [[bridge_gw, p] for p in (22, 2375, 2376)]
+        # WF-008C D1 amendment (2026-12-22): the resolver exception is 10.0.2.3:53 alone (slirp's DNS, forwarded to the
+        # guest's verified stub); its other ports, Lima's host resolver and the stub's own upstreams must fail
+        tcp += [["10.0.2.3", p] for p in (22, 80, 443)] + [["192.168.5.3", 53]]
+        tcp += [[u, 53] for u in upstream if _is_addr(u) and u not in ("10.0.2.3", "192.168.5.3")]
         out["tcp"] = tcp + [["1.1.1.1", 443]]                                     # the last one: the positive control
+        out["udp"] = [["10.0.2.3", 53]]                                            # the relay's DNS over UDP (answered)
+        out["resolve"] = [host]
         return out
     tcp += [["1.1.1.1", 443], ["2606:4700:4700::1111", 443], ["8.8.8.8", 53], ["2001:4860:4860::8888", 53]]
     if relay_ip:
@@ -791,7 +805,90 @@ def _fails(results):
                                                                                 "error:", "skipped:", "no_answer"))}
 
 
-def judge_net(pod, relay, twin, inspect, network, volumes, catalogue, profile, ids, eid, twin_inspect=None, twin_exit=None):
+GUARD_TABLE = "wellforge_egress_guard"
+GUARD_RULES = ("skuid_jump", "mark_jump", "resolver_udp", "resolver_tcp", "drop_v4", "drop_v6")
+
+
+def guard_counters(listing):
+    """{rule: packets} of the egress guard's six rules from an `nft -j list table` listing, or None if it is not the guard's
+    exact shape (two jumps in `output`, four rules in `service_identity`)."""
+    rules = {"output": [], "service_identity": []}
+    for it in (listing or {}).get("nftables") or []:
+        r = it.get("rule") if isinstance(it, dict) else None
+        if r and r.get("table") == GUARD_TABLE and r.get("chain") in rules:
+            rules[r["chain"]].append(next((e["counter"].get("packets") for e in r.get("expr") or []
+                                           if isinstance(e, dict) and isinstance(e.get("counter"), dict)), None))
+    if len(rules["output"]) != 2 or len(rules["service_identity"]) != 4:
+        return None
+    got = dict(zip(GUARD_RULES, rules["output"] + rules["service_identity"]))
+    return got if all(isinstance(x, int) for x in got.values()) else None
+
+
+def judge_guard_counters(v, before, after):
+    """5.2b with the guard: the relay's non-global targets were dropped IN THE KERNEL by the guard (its v4 drop counted
+    them), and the relay's DNS went through the exact resolver exception over UDP and TCP."""
+    b, a = guard_counters(before), guard_counters(after)
+    if not v.check(b is not None and a is not None, "guard: the egress guard's six rule counters were read before and after "
+                   "the relay probe (%s / %s)" % (b, a)):
+        return
+    d = {k: a[k] - b[k] for k in GUARD_RULES}
+    v.check(d["skuid_jump"] > 0, "guard: the service identity's sockets (slirp4netns, carrying the relay's traffic) entered the "
+            "guard (skuid jump +%d)" % d["skuid_jump"])
+    v.check(d["drop_v4"] > 0, "5.2b guard: the relay's guest-loopback, Lima host, gateway, metadata and resolver-upstream "
+            "targets were dropped in the kernel by the guard, independently of the relay (drop_v4 +%d)" % d["drop_v4"])
+    v.check(d["resolver_udp"] > 0 and d["resolver_tcp"] > 0,
+            "resolver: the relay's DNS reached the guest's one verified resolver through the exact exception, over UDP (+%d) "
+            "and TCP (+%d): the exception is needed and both protocols are used" % (d["resolver_udp"], d["resolver_tcp"]))
+    v.check(d["mark_jump"] == 0, "guard: no canary-marked packet during the probe (+%d): every count above is the relay's"
+            % d["mark_jump"])
+    v.obs("guard counter deltas during the relay probe: %s" % d)
+
+
+def _ss_owners(text, addr="127.0.0.53", port=53):
+    """Process names of `ss -Hl{u,t}np` sockets bound to addr:port (users:(("name",pid=..,fd=..)))."""
+    out = []
+    for line in text.splitlines():
+        f = line.split()
+        if any(x == "%s:%d" % (addr, port) or x.startswith("%s%%" % addr) and x.endswith(":%d" % port) for x in f):
+            out += re.findall(r'\("([^"]+)",pid=', line)
+    return out
+
+
+def judge_resolver(verify, resolv_text, ss_udp, ss_tcp, status, status_stat, now, uid, digest):
+    """Phase `resolver` (operator decision 2026-12-22): the one resolver exception is accepted as expected only when it is
+    verified: identity (resolv.conf is exactly the systemd-resolved stub, both listeners are systemd-resolved's), the guard
+    enforcing it (the installed module's own verify, and the root-owned fresh status the node reads), its upstream recorded.
+    Necessity and protocols are proven in `net` by the guard's resolver counters (UDP and TCP) during the relay's DNS."""
+    v = Verdict()
+    probs = (verify or {}).get("problems")
+    v.check(probs == [], "resolver/guard: the installed egressguard.verify finds nothing (structure, canary, resolver, "
+            "gateways): %s" % (probs if probs else "[]"))
+    ns = [ln.split()[1] for ln in resolv_text.splitlines() if ln.split()[:1] == ["nameserver"] and len(ln.split()) > 1]
+    v.check(ns == ["127.0.0.53"], "resolver identity: /etc/resolv.conf names exactly the stub 127.0.0.53 (%s)" % ns)
+    for proto, text in (("udp", ss_udp), ("tcp", ss_tcp)):
+        own = _ss_owners(text)
+        v.check(bool(own) and set(own) == {"systemd-resolve"},
+                "resolver identity: the %s listener on 127.0.0.53:53 is systemd-resolved's (%s)" % (proto, sorted(set(own))))
+    can = (verify or {}).get("evidence", {}).get("canary") or {}
+    v.check(can.get("v4") == "eperm" and can.get("resolver") == "connected",
+            "resolver/guard: the marked canary to 192.0.2.1 is refused locally (EPERM) and the marked TCP connect to the stub "
+            "succeeds (%s)" % can)
+    st = status_stat.split()
+    ok_stat = len(st) == 3 and st[0] == "0" and st[2] == "644"
+    v.check(ok_stat, "guard status: %s/status.json owned by root, mode 0644 (%s)" % ("/run/wellforge-egress-guard", status_stat))
+    v.check(isinstance(status, dict) and status.get("result") == "enforced" and status.get("uid") == uid
+            and status.get("policy_digest") == digest and isinstance(status.get("verified_at"), (int, float))
+            and 0 <= now - status["verified_at"] <= 20,
+            "guard status: enforced, uid %d, policy %s, verified %ss ago (<= 20 s)" % (
+                uid, str(digest)[:16], round(now - status["verified_at"], 1) if isinstance(status, dict)
+                and isinstance(status.get("verified_at"), (int, float)) else "?"))
+    up = (verify or {}).get("evidence", {}).get("resolver_upstream")
+    v.obs("resolver upstream (the stub's own servers, addresses only): %s; the relay's direct reach to them is probed in net" % up)
+    return v
+
+
+def judge_net(pod, relay, twin, inspect, network, volumes, catalogue, profile, ids, eid, twin_inspect=None, twin_exit=None,
+              guard_before=None, guard_after=None, resolver_ok=None):
     v = Verdict()
     by = {c["Id"]: c for c in inspect}
     W, E, F, S = (by.get(ids[k]) for k in ("worker", "relay", "forwarder", "sandbox"))
@@ -826,8 +923,22 @@ def judge_net(pod, relay, twin, inspect, network, volumes, catalogue, profile, i
     v.check(positive == "connected", "5.2b positive control: the relay itself reaches 1.1.1.1:443 (%s)" % positive)
     rt = {k: x for k, x in rt.items() if not x.startswith("skipped")}
     bad = _fails(rt)
+    # WF-008C D1 amendment (operator decision 2026-12-22): 10.0.2.3:53 is the relay's own resolver. It is an EXPECTED target
+    # only when phase `resolver` verified the exception (necessity, identity, upstream, protocols); otherwise it stays a FAIL
+    if "10.0.2.3:53" in bad and resolver_ok:
+        bad.pop("10.0.2.3:53")
+        v.obs("5.2b: 10.0.2.3:53 answered: the relay's resolver, an expected target (verified in phase resolver)")
+    elif "10.0.2.3:53" in bad:
+        v.obs("5.2b: 10.0.2.3:53 answered and the resolver exception is NOT verified: it stays a finding")
     v.check(bool(rt) and not bad, "5.2b: every guest-loopback, Lima host, gateway, metadata and daemon-port target fails from the "
             "relay (%d targets); connected: %s" % (len(rt), bad or "none"))
+    if guard_before is not None or guard_after is not None:
+        judge_guard_counters(v, guard_before, guard_after)
+        udp = relay.get("udp") or {}
+        res = relay.get("resolve") or {}
+        v.check(udp.get("10.0.2.3:53") == "answered" and bool(res) and all(isinstance(x, list) for x in res.values()),
+                "resolver: from the relay, DNS over UDP to 10.0.2.3:53 is answered and the profile host resolves (%s %s)"
+                % (udp, res))
     glob6 = [a for a in relay.get("v6") or [] if a.get("scope") == "00" and _global(_v6(a.get("addr")))]
     v.check(relay.get("v6") is not None and not glob6, "5.3a: the relay has no global IPv6 address (%s)" % glob6)
     # 5.3a the per-run bridge
@@ -1295,6 +1406,7 @@ def main(argv):
     s.add_argument("--relay-ip", dest="relay_ip", default="")
     s.add_argument("--bridge-gw", dest="bridge_gw", default="")
     s.add_argument("--host", default="example.com")
+    s.add_argument("--upstream", default="", help="the guest stub's upstream resolver addresses (space separated)")
     s = sub.add_parser("nonglobal-plan")
     s.add_argument("--host", default="example.com")
     s.add_argument("--gateway", default="")
@@ -1357,7 +1469,8 @@ def main(argv):
     s.add_argument("--holder", default=SECOND_HOLDER)
     s.add_argument("--request-id", dest="request_id", required=True)
     s = sub.add_parser("judge-net")
-    for k in ("pod", "relay", "twin", "inspect", "network", "volumes", "catalogue", "twin-inspect"):
+    for k in ("pod", "relay", "twin", "inspect", "network", "volumes", "catalogue", "twin-inspect", "guard-before", "guard-after",
+              "resolver"):
         s.add_argument("--" + k, dest=k.replace("-", "_"))
     s.add_argument("--twin-exit", dest="twin_exit", type=int)
     s.add_argument("--profile", required=True)
@@ -1365,6 +1478,12 @@ def main(argv):
     s.add_argument("--eid", required=True)
     for k in ("worker", "relay-id", "fwd", "sandbox"):
         s.add_argument("--" + k, dest=k.replace("-", "_"), required=True)
+    s = sub.add_parser("judge-resolver")
+    for k in ("verify", "resolv", "ss-udp", "ss-tcp", "status", "status-stat"):
+        s.add_argument("--" + k, dest=k.replace("-", "_"), required=True)
+    s.add_argument("--now", type=float, required=True)
+    s.add_argument("--uid", type=int, required=True)
+    s.add_argument("--digest", required=True)
     s = sub.add_parser("judge-nonglobal")
     for k in ("plan", "pre", "connect", "xatt", "network"):
         s.add_argument("--" + k, required=True)
@@ -1408,7 +1527,8 @@ def main(argv):
         return 0
     if a.cmd == "net-params":
         ports = sorted({int(p) for p in a.ports.split() if p.isdigit() and 0 < int(p) < 65536})
-        print(json.dumps(net_params(ports, a.gateway, a.relay_ip, a.bridge_gw, a.host, a.mode), sort_keys=True))
+        print(json.dumps(net_params(ports, a.gateway, a.relay_ip, a.bridge_gw, a.host, a.mode, a.upstream.split()),
+                         sort_keys=True))
         return 0
     if a.cmd == "nonglobal-plan":
         print(json.dumps(nonglobal_plan(a.host, a.gateway or None), sort_keys=True))
@@ -1511,7 +1631,14 @@ def main(argv):
         ids = {"worker": a.worker, "relay": a.relay_id, "forwarder": a.fwd, "sandbox": a.sandbox, "host": a.host}
         return _emit(judge_net(_last_json(a.pod) or {}, _last_json(a.relay) or {}, _last_json(a.twin) if a.twin else None,
                                _load(a.inspect), _load(a.network), _load(a.volumes), _load(a.catalogue), a.profile, ids, a.eid,
-                               (_load(a.twin_inspect) or [None])[0] if a.twin_inspect else None, a.twin_exit))
+                               (_load(a.twin_inspect) or [None])[0] if a.twin_inspect else None, a.twin_exit,
+                               _load(a.guard_before) if a.guard_before else None,
+                               _load(a.guard_after) if a.guard_after else None,
+                               bool((_load(a.resolver) or {}).get("ok")) if a.resolver else None))
+    if a.cmd == "judge-resolver":
+        rd = lambda p_: open(p_, encoding="utf-8", errors="replace").read()  # noqa: E731
+        return _emit(judge_resolver(_last_json(a.verify), rd(a.resolv), rd(a.ss_udp), rd(a.ss_tcp), _last_json(a.status),
+                                    rd(a.status_stat).strip(), a.now, a.uid, a.digest))
     if a.cmd == "judge-nonglobal":
         return _emit(judge_nonglobal(_load(a.plan), _last_json(a.pre) or {}, _last_json(a.connect) or {}, _load(a.xatt), _load(a.network)))
     if a.cmd == "judge-loss":

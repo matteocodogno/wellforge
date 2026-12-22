@@ -202,8 +202,10 @@ STORE_DOWN = {"reachable": False, "error": "connect_failed"}
 class FakeSeams(SV.RealSeams):
     def __init__(self, world, *, env=None, findings=(), node=None, node_error=None, invocation_error=None,
                  binding_error=None, probes=None, stop_after=1, on_wait=None, closure_error=None, reopen_error=None,
-                 runtime_error=None, self_cred=None, runtime_id=None, target_fn=None, store=None):
+                 runtime_error=None, self_cred=None, runtime_id=None, target_fn=None, store=None, guard=None):
         self.w = world
+        # WF-008C D1 amendment: what egressguard.read_status answers (None = proven); a list is consumed in order, last kept
+        self.guard = guard
         # the runtime's /info as forgenode.imagestore.observe returns it; a list is consumed in order, its last entry kept
         self.store = store if store is not None else STORE_CLASSIC
         self.target_fn = target_fn
@@ -248,6 +250,13 @@ class FakeSeams(SV.RealSeams):
             self.runtime_id[0] if isinstance(self.runtime_id, list) else self.runtime_id)
         if isinstance(cur, BaseException):
             raise cur
+        return cur
+
+    def egress_guard(self, uid):
+        self.calls.append(("egress_guard", uid))
+        cur = self.guard
+        if isinstance(cur, list):
+            cur = cur.pop(0) if len(cur) > 1 else cur[0]
         return cur
 
     def image_store(self, runtime):
@@ -527,6 +536,27 @@ code, sx = run(wl, env=LENV, store=[STORE_DOWN, STORE_CLASSIC])
 C.check("image store: a daemon unreachable once, classic on the re-check -> ready",
         (code, wl.status()["phase"], sum(1 for c in sx.calls if isinstance(c, tuple) and c[0] == "image_store")),
         (EXIT_STOPPED, "stopping", 2))
+# WF-008C D1 amendment (2026-12-22): the guest-local egress guard must be proven (egressguard.read_status) for the service
+# uid, FIRST of the identity checks, before ready. Negative control: at f34814e the service never asks, so a node whose
+# guard status is missing, stale or foreign reaches ready there and none of these refusals happen.
+UID = wl.cfg["service"]["uid"]
+code, sx = run(wl, env=LENV)
+C.true("egress guard: asked for the service uid, before A20 and the image store, then ready",
+       ("egress_guard", UID) in sx.calls and wl.status()["phase"] == "stopping"
+       and sx.calls.index(("egress_guard", UID)) < min(i for i, c in enumerate(sx.calls)
+                                                      if isinstance(c, tuple) and c[0] in ("runtime_identity", "image_store")))
+for reason in ("status_missing", "status_unsafe", "status_unreadable", "status_not_enforced", "status_other_uid",
+               "policy_mismatch", "status_stale", "status_from_future"):
+    code, sx = run(wl, env=LENV, guard=reason)
+    st = wl.status()
+    C.check("egress guard: %s -> refused egress_guard_unverified %s, exit 0" % (reason, reason),
+            (code, st["phase"], st["code"], st["reason"]), (EXIT_STOPPED, "refused", "egress_guard_unverified", reason))
+    C.true("egress guard: %s -> never ready, A20 and the image store not even asked, the line names doctor" % reason,
+           "ready" not in "".join(sx.lines) and not called(sx, "runtime_identity") and not called(sx, "image_store")
+           and any("egress_guard_unverified" in ln and reason in ln for ln in sx.lines))
+    rec, verdict = doctor_view(wl)
+    C.check("egress guard: %s -> doctor reads the refusal with its code" % reason, (verdict["outcome"], verdict.get("code")),
+            ("fail", "egress_guard_unverified"))
 w = World()
 fd = payload_fd({SLOT: VAL})
 try:
@@ -539,6 +569,7 @@ finally:
 C.true("A20: the macOS (deferred) path does not read Linux /proc credentials",
        not called(sx, "self_credential") and not called(sx, "runtime_identity"))
 C.true("image store: the macOS path never asks a node dockerd's image store", not called(sx, "image_store"))
+C.true("egress guard: the macOS (deferred) path does not ask the Linux guard", not called(sx, "egress_guard"))
 
 # ── 3. node, identity, binding ───────────────────────────────────────────────────────────────────────
 print("# step 3: node, identity, binding")
@@ -923,6 +954,16 @@ C.check("scheduler target: ... and the image-store check (one at ready, one befo
         sum(1 for c in sx.calls if isinstance(c, tuple) and c[0] == "image_store"), 2)
 C.check("scheduler target: the status capabilities keep runtime_image_store beside the wiring pieces",
         (w.status().get("capabilities") or {}).get("runtime_image_store"), "ok")
+C.check("scheduler target: ... and the egress guard (one at ready, one before the dispatch)",
+        sum(1 for c in sx.calls if isinstance(c, tuple) and c[0] == "egress_guard"), 2)
+# the guard is lost after ready (its status removed by the root check, or gone stale): the next dispatch is refused
+w = sched_world()
+code, sx = sched_run(w, stop_after=2, target_fn=target_with(fake_serve), guard=[None, "status_missing"])
+C.check("egress guard: a guard lost after ready -> the next dispatch is refused egress_guard_unverified, exit 0",
+        (code, w.status()["phase"], w.status()["code"], w.status()["reason"]),
+        (EXIT_STOPPED, "refused", "egress_guard_unverified", "status_missing"))
+C.check("egress guard: ... before A20 is asked again (one A20 call, at ready)",
+        sum(1 for c in sx.calls if isinstance(c, tuple) and c[0] == "runtime_identity"), 1)
 # the store changes after ready (e.g. the runtime restarted with another configuration): the next dispatch is refused
 w = sched_world()
 code, sx = sched_run(w, stop_after=2, target_fn=target_with(fake_serve), store=[STORE_CLASSIC, STORE_CONTAINERD])

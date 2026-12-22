@@ -673,8 +673,8 @@ prereq)
       > /etc/apt/sources.list.d/docker-ce.list
     apt-get update -qq
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends docker-ce-rootless-extras uidmap slirp4netns \
-      dbus-user-session > "$G1/work/apt.log" 2>&1 || { tail -20 "$G1/work/apt.log" >&2; die prereq "apt-get install"; }
-    ev prereq PASS "CI prerequisites as forgenode-linux-e2e: $(dpkg-query -W -f '${Package}=${Version} ' docker-ce docker-ce-rootless-extras uidmap slirp4netns dbus-user-session 2>/dev/null)"
+      dbus-user-session nftables > "$G1/work/apt.log" 2>&1 || { tail -20 "$G1/work/apt.log" >&2; die prereq "apt-get install"; }
+    ev prereq PASS "CI prerequisites as forgenode-linux-e2e: $(dpkg-query -W -f '${Package}=${Version} ' docker-ce docker-ce-rootless-extras uidmap slirp4netns dbus-user-session nftables 2>/dev/null)"
     ev prereq OBSERVED "the runner's rootful docker.service: $(systemctl is-active docker 2>/dev/null || true) (left alone, as in forgenode-linux-e2e)"
     sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
     install -d -m 0755 /etc/systemd/system/user@.service.d
@@ -711,7 +711,7 @@ prereq)
   printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d; chmod 0755 /usr/sbin/policy-rc.d
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
     "docker-ce=$VCE" "docker-ce-cli=$VCLI" "docker-ce-rootless-extras=$VRX" "containerd.io=$VCD" \
-    uidmap slirp4netns dbus-user-session git > "$G1/work/apt.log" 2>&1 || { rm -f /usr/sbin/policy-rc.d; tail -20 "$G1/work/apt.log"; die prereq "apt-get install"; }
+    uidmap slirp4netns dbus-user-session git nftables > "$G1/work/apt.log" 2>&1 || { rm -f /usr/sbin/policy-rc.d; tail -20 "$G1/work/apt.log"; die prereq "apt-get install"; }
   rm -f /usr/sbin/policy-rc.d
   apt-mark hold docker-ce docker-ce-cli docker-ce-rootless-extras containerd.io >/dev/null
   # the packages enable docker.socket and systemd activates it at once (policy-rc.d holds back the services, not the socket
@@ -722,7 +722,7 @@ prereq)
     [ "$(systemctl is-active "$u" 2>/dev/null || true)" != active ] || die prereq "$u is active (the guest must not run a rootful daemon)"
   done
   ! ip link show docker0 >/dev/null 2>&1 || die prereq "a docker0 bridge exists"
-  ev prereq PASS "packages: $(dpkg-query -W -f '${Package}=${Version} ' docker-ce docker-ce-cli docker-ce-rootless-extras containerd.io uidmap slirp4netns dbus-user-session git)"
+  ev prereq PASS "packages: $(dpkg-query -W -f '${Package}=${Version} ' docker-ce docker-ce-cli docker-ce-rootless-extras containerd.io uidmap slirp4netns dbus-user-session git nftables)"
   ev prereq PASS "no rootful docker/containerd service active, no docker0"
   sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
   ev prereq OBSERVED "kernel.apparmor_restrict_unprivileged_userns=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns) (runtime only, as the CI prerequisite)"

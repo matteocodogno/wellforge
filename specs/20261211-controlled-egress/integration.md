@@ -184,7 +184,8 @@ Wall time: at most 3 hours.
 2. **Administrator prerequisites, as guest root.**
    - The Docker apt source with the fingerprint check; packages at the pinned versions.
    - `/etc/systemd/system/user@.service.d/delegate.conf` with `Delegate=cpu cpuset io memory pids`.
-   - Nothing else on the guest's network or firewall.
+   - Nothing else on the guest's network or firewall. (Amended 2026-12-22, D1: the egress guard is installed by `forge-node
+     install` itself; the driver adds only the `nftables` package it needs.)
 3. **Install.**
    - `forge-node plan`, then `forge-node install --bundle … --expect-digest … --operator … --authorized-by …`. Use the actual WF-008B installation procedure, not a fixture or a script of our own.
    - `forge-node verify` and `forge-node doctor --json`: every check, including A20 `runtime_identity` and the new `egress` check (I3).
@@ -2990,3 +2991,80 @@ With the round-21 driver (`2d18adf`, `d313d90`) the remaining phases ran in diag
 - The suites on the node's own daemon: X1-X9 108/0, G1-G3 23/0, H1-H7 31/0.
 - Teardown: wrapup reconciled all 42 runs of the window (0 unreconciled, nothing left on the daemon), the evidence was collected (1308 lines, 42 run diagnostics), the guest destroyed, the watchdog exited, host invariants unchanged.
 No merge, release or final CI while the 5.2b finding is open (operator decision 2026-12-21).
+
+### 7.56 Product remediation of 5.2b (one round, operator decision 2026-12-22): the Linux egress guard
+
+**Root cause.** rootlesskit runs `--net=slirp4netns --disable-host-loopback`. slirp4netns runs as the service uid in the
+guest's network namespace, so every container's traffic, the relay's included, leaves as service-uid sockets.
+`--disable-host-loopback` refuses only rootlesskit's 10.0.2.2 alias. 192.168.5.2 (Lima's gateway, forwarded to the Mac's
+loopback), private ranges and metadata stay reachable to a compromised relay. 10.0.2.3:53 is slirp's DNS, forwarded to
+the guest stub 127.0.0.53.
+
+**Fix (product).**
+- `forgenode/egressguard.py`: a root nftables table `inet wellforge_egress_guard`. Its `output` chain sends the service
+  uid's sockets (and a canary mark) to `service_identity`, which accepts 127.0.0.53:53 over UDP and TCP, then drops
+  `egress_relay.FORBIDDEN_V4/V6`. That includes `::ffff:0:0/96`, 192.168/16, 10/8, 169.254/16, 100.64/10 and fc00::/7.
+- Three system units:
+  - the guard (oneshot, apply);
+  - the check service;
+  - the 5 s timer.
+- Wiring: the node service `Requires`/`After` the guard; the guard is `RequiredBy` `user@<uid>.service`.
+- Verification:
+  - the exact structure;
+  - the marked canary refused with EPERM for v4, v6 and mapped, and connecting to the stub;
+  - the resolver's identity: resolv.conf exactly the stub, both listeners `systemd-resolved`'s;
+  - the default gateways inside the drop sets.
+- Status: a root-owned status in the guard's RuntimeDirectory. The node reads it before ready and before every dispatch
+  (A20 order: the guard first), fresh at most 20 s, for its uid and policy digest; otherwise it refuses
+  `egress_guard_unverified`, and doctor has an `egress_guard` check.
+- A failed check removes the status and stops the node, the user manager and the guard.
+- The Lima node template gets `networkOpts.hostLoopback: false` (minimumLimaVersion 2.3.0) as defense in depth. The G1
+  template keeps Lima's default on purpose, so that 5.2b proves the guard alone.
+
+**Known limits.**
+- Up to about 5 s between a root-level table change and its detection (root is trusted, D1).
+- The macOS node path (deferred, A19) has no guard.
+- The plugin.json coupling (§7.39 debt) is unchanged.
+
+**Tests.**
+- Deterministic: `forgenode-egressguard.test.py`, 125 checks. They cover:
+  - the policy: blocked and allowed addresses;
+  - the ruleset;
+  - the structure judge, with 22 negatives;
+  - the canary, resolver and gateway judges;
+  - the status;
+  - a fake-host apply/check fail-closed matrix;
+  - CLI refusals;
+  - the Lima template;
+  - a real-nft section on Linux root (`WF_EGRESS_GUARD_REAL=1`, CI).
+
+  Four mutants were each caught.
+- Updated: the service, services (AC-10 admits exactly the guard's lines), install, layout, policy and doctor suites.
+
+**Acceptance driver.**
+- New phase `resolver`, before `net`: the installed module's own verify, plus an independent judge of resolv.conf, the
+  `ss` listeners and the status's owner, mode, freshness, uid and digest. resolv.conf is never recorded.
+- `net` now snapshots the guard's counters around the relay probe. It requires:
+  - the skuid jump and the v4 drop counted;
+  - both resolver exceptions used;
+  - no canary.
+
+  It adds the targets 10.0.2.3:{22,80,443}, 192.168.5.3:53 and the stub's upstreams on 53, which must fail. 10.0.2.3:53
+  becomes an expected target only when `resolver` passed; otherwise it stays a finding.
+- New phase `guard`, after `net`:
+  - startup wiring and doctor;
+  - a node restart;
+  - a guard restart, which propagates;
+  - loss (table deleted), which fails closed within 30 s with no slirp4netns;
+  - tamper (an accept rule inserted), which fails closed;
+  - stale (timer stopped 26 s): dispatch refused `egress_guard_unverified`, no worker.
+
+  Each is restored and reconciled.
+- `wf008c-g1-net.test.py`: 300 checks, with a negative control for each assertion. Five mutants were each caught.
+
+**Evidence invalidation.**
+- Every installed-node G1 result is invalidated by the new bundle and must run again in a fresh window. Nothing installed
+  is reused.
+- The deterministic suites run again in CI on the new candidate.
+- Previous failures stay recorded: §7.54 (5.2b FAIL), §7.55.
+

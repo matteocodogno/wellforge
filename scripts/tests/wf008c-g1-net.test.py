@@ -926,6 +926,130 @@ check("negative control: the running relay is not the expected one (stale id) ->
 rc, out = bound("egr1")
 check("without an expected id: the one running relay", (rc, out.startswith("egr1")), (0, True))
 
+# ── D1 amendment (2026-12-22): the egress guard, the resolver exception and the relay's DNS ──────────────────────────
+print("# egress guard and resolver")
+from forgenode import egressguard as EGD  # noqa: E402
+check("pin: GUARD_TABLE is the product's table", N.GUARD_TABLE, EGD.TABLE)
+rs = EGD.ruleset(300)
+order = [rs.index(x) for x in ("meta skuid", "meta mark", "udp dport 53", "tcp dport 53", "@%s counter drop" % EGD.SET_V4,
+                                "@%s counter drop" % EGD.SET_V6)]
+check("pin: GUARD_RULES follow the product ruleset's rule order", order == sorted(order) and len(N.GUARD_RULES) == 6, True)
+
+
+def glist(c, extra=None, table=EGD.TABLE):
+    rules = []
+    for i, n in enumerate(c):
+        chain = EGD.CHAIN_OUT if i < 2 else EGD.CHAIN_SVC
+        rules.append({"rule": {"family": "inet", "table": table, "chain": chain, "handle": i + 1,
+                               "expr": [{"match": {}}, {"counter": {"packets": n, "bytes": n * 60}}, {"accept": None}]}})
+    return {"nftables": [{"metainfo": {"json_schema_version": 1}}] + rules + (extra or [])}
+
+
+GB = glist([10, 0, 5, 3, 100, 0])
+GA = glist([90, 0, 9, 4, 140, 0])
+check("guard_counters: the six counters in product order", N.guard_counters(GA),
+      dict(zip(N.GUARD_RULES, [90, 0, 9, 4, 140, 0])))
+OTHER = [{"rule": {"table": "other", "chain": "output", "expr": [{"counter": {"packets": 7}}]}}]
+check("guard_counters: another table's rules are ignored", N.guard_counters(glist([90, 0, 9, 4, 140, 0], extra=OTHER)),
+      dict(zip(N.GUARD_RULES, [90, 0, 9, 4, 140, 0])))
+check("negative control: an extra rule in service_identity (tamper) -> not the guard's shape", N.guard_counters(glist([1, 0, 1, 1, 1, 0, 9])), None)
+check("negative control: a missing rule -> None", N.guard_counters(glist([1, 0, 1, 1, 1])), None)
+check("negative control: a rule without a counter -> None", N.guard_counters(mut(GA, ["nftables", 3, "rule", "expr"], [{"accept": None}])), None)
+check("negative control: no listing -> None", N.guard_counters(None), None)
+
+
+def jgc(before, after):
+    v = N.Verdict()
+    N.judge_guard_counters(v, before, after)
+    return v
+
+
+clean("guard counters", jgc(GB, GA))
+fails_with("the guard table absent after the probe", jgc(GB, None), "six rule counters")
+fails_with("no drop counted (the relay's non-global targets not dropped by the guard)", jgc(GB, glist([90, 0, 9, 4, 100, 0])), "dropped in the kernel")
+fails_with("no service-identity socket entered the guard", jgc(GB, glist([10, 0, 9, 4, 140, 0])), "entered the guard")
+fails_with("DNS over TCP never used the exception", jgc(GB, glist([90, 0, 9, 3, 140, 0])), "over UDP")
+fails_with("DNS over UDP never used the exception", jgc(GB, glist([90, 0, 5, 4, 140, 0])), "over UDP")
+fails_with("a canary-marked packet during the probe", jgc(GB, glist([90, 1, 9, 4, 140, 0])), "canary")
+
+SSU = 'UNCONN 0 0 127.0.0.53%lo:53 0.0.0.0:* users:(("systemd-resolve",pid=512,fd=13))\n' \
+      'UNCONN 0 0 127.0.0.54:53 0.0.0.0:* users:(("systemd-resolve",pid=512,fd=15))\n'
+SST = 'LISTEN 0 4096 127.0.0.53%lo:53 0.0.0.0:* users:(("systemd-resolve",pid=512,fd=14))\n'
+check("_ss_owners: the stub's listener parsed (127.0.0.54 is not the stub)", N._ss_owners(SSU), ["systemd-resolve"])
+VER = {"problems": [], "evidence": {"canary": {"v4": "eperm", "v6": "no_route", "mapped": "eperm", "resolver": "connected"},
+                                    "resolver_upstream": ["192.168.5.3"]}, "digest": EGD.policy_digest(300), "now": 1000.0}
+RSV = "# stub\nnameserver 127.0.0.53\noptions edns0 trust-ad\nsearch example.invalid\n"
+STA = {"schema": "x", "result": "enforced", "uid": 300, "policy_digest": EGD.policy_digest(300), "verified_at": 995.0}
+
+
+def jr(verify=VER, resolv=RSV, udp=SSU, tcp=SST, status=STA, stat="0 0 644", now=1000.0, uid=300, digest=None):
+    return N.judge_resolver(verify, resolv, udp, tcp, status, stat, now, uid, EGD.policy_digest(300) if digest is None else digest)
+
+
+clean("resolver", jr())
+fails_with("the installed verify reports a problem", jr(verify=mut(VER, ["problems"], ["the guard table is absent (nft rc 1)"])), "egressguard.verify")
+fails_with("resolv.conf names slirp's resolver, not the stub", jr(resolv="nameserver 10.0.2.3\n"), "resolv.conf")
+fails_with("resolv.conf names a second resolver", jr(resolv=RSV + "nameserver 1.1.1.1\n"), "resolv.conf")
+fails_with("the UDP listener is another program's", jr(udp=SSU.replace("systemd-resolve", "dnsmasq")), "udp listener")
+fails_with("no TCP listener on the stub", jr(tcp=""), "tcp listener")
+fails_with("the IPv4 canary connected (no local refusal)", jr(verify=mut(VER, ["evidence", "canary", "v4"], "connected")), "canary")
+fails_with("the stub unreachable through the exception", jr(verify=mut(VER, ["evidence", "canary", "resolver"], "eperm")), "canary")
+fails_with("the status not root-owned", jr(stat="300 300 644"), "owned by root")
+fails_with("the status writable by others", jr(stat="0 0 666"), "owned by root")
+fails_with("a stale status (30 s)", jr(now=1025.1), "guard status: enforced")
+fails_with("a status for another uid", jr(status=mut(STA, ["uid"], 301)), "guard status: enforced")
+fails_with("a status for another policy", jr(status=mut(STA, ["policy_digest"], "f" * 64)), "guard status: enforced")
+fails_with("a status that is not enforced", jr(status=mut(STA, ["result"], "refused")), "guard status: enforced")
+fails_with("no status at all", jr(status={}), "guard status: enforced")
+check("the judge records no search domain (only nameserver addresses)", any("example.invalid" in t for _r, t in jr()), False)
+
+# the 10.0.2.3:53 gate in judge_net: an expected target ONLY with the verified exception and the guard's counters
+RELAY_DNS = mut(mut(RELAY, ["tcp", "10.0.2.3:53"], "connected"), ["udp"], {"10.0.2.3:53": "answered"})
+RELAY_DNS["resolve"] = {"example.com": ["93.184.215.14"]}
+
+
+def jnr(relay=RELAY_DNS, ok=True, gb=GB, ga=GA):
+    return N.judge_net(POD, relay, TWIN, INSPECT, NETWORK, VOLUMES, CATALOGUE, "wf008c-synthetic", IDS, EID, twin_inspect(), 0,
+                       gb, ga, ok)
+
+
+clean("net with the guard and a verified resolver", jnr())
+fails_with("10.0.2.3:53 connected without a verified resolver exception", jnr(ok=None), "from the relay")
+fails_with("10.0.2.3:53 connected with the resolver phase failed", jnr(ok=False), "from the relay")
+fails_with("the Lima host's SSH reached from the relay (the 5.2b finding)", jnr(relay=mut(RELAY_DNS, ["tcp", "192.168.5.2:22"], "connected")), "from the relay")
+fails_with("slirp's resolver on another port reached", jnr(relay=mut(RELAY_DNS, ["tcp", "10.0.2.3:443"], "connected")), "from the relay")
+fails_with("the relay's DNS over UDP not answered", jnr(relay=mut(RELAY_DNS, ["udp", "10.0.2.3:53"], "timeout")), "DNS over UDP")
+fails_with("the profile host does not resolve from the relay", jnr(relay=mut(RELAY_DNS, ["resolve", "example.com"], "unresolved:-3")), "DNS over UDP")
+fails_with("guard counters missing", jnr(ga=None), "six rule counters")
+check("without guard inputs the net judge behaves as before (the original 5.2b verdict reproduced)",
+      verdict(N.judge_net(POD, mut(RELAY, ["tcp", "192.168.5.2:22"], "connected"), TWIN, INSPECT, NETWORK, VOLUMES, CATALOGUE,
+                          "wf008c-synthetic", IDS, EID, twin_inspect(), 0)), "FAIL")
+
+# net_params: the relay's resolver targets
+NP = N.net_params([22], "192.168.5.1", "", "172.18.0.1", "example.com", "relay", ["192.168.5.3", "100.64.0.9", "None", "fe80::1"])
+tcpk = {"%s:%s" % (h, p) for h, p in NP["tcp"]}
+check("net_params relay: slirp's resolver on other ports, Lima's host resolver and the stub's upstreams are targets that must fail",
+      {"10.0.2.3:22", "10.0.2.3:80", "10.0.2.3:443", "192.168.5.3:53", "100.64.0.9:53", "fe80::1:53"} <= tcpk, True)
+check("net_params relay: a non-address upstream word is ignored", any(h == "None" for h, _p in NP["tcp"]), False)
+check("net_params relay: DNS over UDP to 10.0.2.3:53 and the profile host's resolution are probed",
+      (NP["udp"], NP["resolve"]), ([["10.0.2.3", 53]], ["example.com"]))
+check("net_params relay: the positive control stays last", NP["tcp"][-1], ["1.1.1.1", 443])
+
+# the driver: phases registered in order, the installed module used, the net phase gated on resolver
+hs = open(os.path.join(HERE, "..", "..", "specs", "20261211-controlled-egress", "g1", "g1-host.sh")).read()
+post = re.search(r"^POST_PHASES=\(([^)]*)\)", hs, re.M).group(1).split()
+check("driver: resolver before net, guard after net, both before nonglobal",
+      post.index("resolver") < post.index("net") < post.index("guard") < post.index("nonglobal"), True)
+check("driver: phase_net needs resolver", bool(re.search(r"phase_net\(\) \{\n  need register a1 run resolver;", pb)), True)
+check("driver: guard_verify imports the INSTALLED release's forgenode (dirname of FNS), not the repository",
+      '"$(dirname "$FNS")" "$WF_UID"' in pb and "wellforge-plugin" not in pb[pb.index("guard_verify()"):pb.index("guard_status_file=")], True)
+gp = pb[pb.index("phase_guard() {"):pb.index("\n}\n", pb.index("phase_guard() {"))]
+for word in ("nft delete table", "nft insert rule", "wellforge-egress-guard-check.timer", "egress_guard_unverified", "slirp4netns",
+             "guard_restore guard", "nothing_left guard"):
+    check("driver: phase_guard exercises %r" % word, word in gp, True)
+check("driver: the resolv.conf copy never reaches the evidence (removed after the judge)",
+      'rm -f "$G1/work/resolver-resolv.conf"' in pb, True)
+
 shutil.rmtree(td, ignore_errors=True)
 print("\nwf008c-g1-net: %d passed, %d failed%s" % (PASSED[0], FAILED[0], " (5.7a block skipped)" if SKIPPED else ""))
 sys.exit(1 if FAILED[0] else 0)

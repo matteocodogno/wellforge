@@ -2,7 +2,7 @@
 # Rootless Docker in an Ubuntu 24.04 guest, run by the service identity. Must pass WF-008A closure.check_lima:
 # `mounts: []` and no TCP port forward (no hostPort/guestPort/guestPortRange/hostPortRange key anywhere).
 # Created by the installer with `limactl create --tty=false` as the service uid; never edited in place.
-minimumLimaVersion: 2.0.0
+minimumLimaVersion: 2.3.0
 
 vmType: vz
 arch: aarch64
@@ -19,6 +19,14 @@ images:
 
 # No host directory is shared with the guest.
 mounts: []
+
+# WF-008C (2026-12-22, 5.2b remediation), defence in depth only: the guest cannot reach the host's loopback services through
+# host.lima.internal / 192.168.5.2 (`networkOpts.hostLoopback`, Lima >= 2.3, vz only; hence minimumLimaVersion 2.3.0).
+# DNS, outbound traffic and `limactl shell` keep working. It is NOT the control: host services bound to every interface stay
+# reachable through the host's LAN address, and autonomous execution on macOS is deferred (A19); the control is the Linux
+# node's guest-local egress guard (forgenode/egressguard.py).
+networkOpts:
+  hostLoopback: false
 
 # Docker comes from Docker's apt repository (below), not from Lima's bundled containerd/nerdctl.
 containerd:

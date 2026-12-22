@@ -259,7 +259,11 @@ class Layout:
                     "lima_plist": self.p("/Library/LaunchDaemons/%s.plist" % LIMA_LABEL)}
         return {"node_unit": self.p("/etc/systemd/system/wellforge-node.service"),
                 "docker_user_unit": self.p("/etc/systemd/user/wellforge-docker.service"),
-                "tmpfiles": self.p("/etc/tmpfiles.d/wellforge.conf")}
+                "tmpfiles": self.p("/etc/tmpfiles.d/wellforge.conf"),
+                # WF-008C D1 amendment (2026-12-22): the guest-local egress guard (forgenode/egressguard.py)
+                "egress_guard_unit": self.p("/etc/systemd/system/wellforge-egress-guard.service"),
+                "egress_guard_check_unit": self.p("/etc/systemd/system/wellforge-egress-guard-check.service"),
+                "egress_guard_timer": self.p("/etc/systemd/system/wellforge-egress-guard-check.timer")}
 
     # ── the installer-created table (plan §2) ──────────────────────────────────────────────────────
     def entries(self):
