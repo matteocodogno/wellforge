@@ -185,7 +185,8 @@ in-worker digest check are WF-008C (its AC-6.2, transferred on 2026-12-13), as i
   (`epoch_ownership_mismatch`). A record from before this fix gets a counter above every sequence it names. A pending
   allocation whose name is held by a canary the record owns (by its recorded id) is discarded, journaled
   `canary.pending_discarded`, and replaced once; nothing is adopted, stopped or removed. A name held by any object the
-  record does not own is still refused. Old canaries are kept, as before: every daemon restart leaves one exited
+  record does not own is still refused. The discard covers only holders still in the retained history: a node wedged
+  before this fix on an older name needs the operator (retire the runtime registration and register it again). Old canaries are kept, as before: every daemon restart leaves one exited
   container.
 - **Capability gate.** Only `none` and `run-local` are granted; `unrestricted` is never written or accepted by
   `forge-node`. Controlled egress (WF-008C) is available only when its catalogue is installed and valid and the pinned

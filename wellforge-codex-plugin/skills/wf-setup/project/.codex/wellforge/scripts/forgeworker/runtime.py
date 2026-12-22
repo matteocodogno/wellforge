@@ -1185,8 +1185,11 @@ def _sentinel_problem(vol, s, runtime_id, *, check_created):
     return None
 
 
+MAX_CANARY_SEQ = 10 ** 9      # far above any real rotation count; keeps the canary name short (security review L3)
+
+
 def _seq_of(v):
-    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= MAX_CANARY_SEQ else None
 
 
 def _max_canary_seq(rec):

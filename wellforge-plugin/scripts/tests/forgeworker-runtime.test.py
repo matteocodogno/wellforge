@@ -979,6 +979,37 @@ def _():
     C.true("the unrecorded object is untouched", f2 in w2.fake.containers)
 
 
+@case("C-seq4b a discard whose replacement collides with a recorded canary again is refused; the recorded canaries untouched")
+def _():
+    w = W()
+    for _ in range(3):
+        rotate_after_restart(w)
+    w.fake.restart("graceful")
+    rec = w.record()
+    old = rec["canary"]
+    hist = rec["epochs"][0]
+    # the stale pending names the current canary; the counter is set so the replacement lands on a recorded history
+    # name too (crafted: only a damaged record can do this)
+    rec["pending_canary"] = {"name": old["name"], "nonce": "9" * 32, "seq": old["seq"], "image": rec["canary_image"]}
+    put_record(w, rec)
+    real_alloc = R.Runtime._allocate_canary
+    def alloc_onto_history(self, rec, image):
+        pend = real_alloc(self, rec, image)
+        pend.update(name=hist["name"])
+        rec["pending_canary"] = pend
+        self._write_record(rec)
+        return pend
+    R.Runtime._allocate_canary = alloc_onto_history
+    try:
+        before = {c: copy.deepcopy(v["Config"]["Labels"]) for c, v in w.fake.containers.items()}
+        C.check("the second collision with a recorded name: ownership_mismatch", refusal(lambda: w.open().rotate_epoch()),
+                ("ownership_mismatch", "canary_name_taken"))
+    finally:
+        R.Runtime._allocate_canary = real_alloc
+    C.check("one discard journaled, not two", len(evs(w.journal(), "canary.pending_discarded")), 1)
+    C.check("no container added, none changed or removed", {c: v["Config"]["Labels"] for c, v in w.fake.containers.items()}, before)
+
+
 @case("C-seq5 interrupted allocation: the daemon created the pending canary, the record never saw it: adopted, no new sequence")
 def _():
     w = W()
@@ -1041,7 +1072,8 @@ def _():
     w = W()
     rotate_after_restart(w)
     good = w.record()
-    for label, val in (("a bool", True), ("negative", -1), ("a string", "3"), ("below the canary", good["canary"]["seq"] - 1)):
+    for label, val in (("a bool", True), ("negative", -1), ("a string", "3"), ("below the canary", good["canary"]["seq"] - 1),
+                       ("above the bound", R.MAX_CANARY_SEQ + 1)):
         rec = dict(good, canary_seq=val)
         put_record(w, rec)
         C.check("canary_seq %s: refused" % label, refusal(lambda: w.open().rotate_epoch()), ("fs_unsafe_path", "bad_record"))
