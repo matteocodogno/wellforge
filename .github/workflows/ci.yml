@@ -1695,6 +1695,9 @@ jobs:
       # WF-008C round 13 (§7.44): the G1 driver's probes and judges (K3 sampler, K4-negative, K5d, H2-H7, K6, K8, network,
       # exit slice, crash, N1, N6), each with negative controls; and H5's two sub-cases on the real verifier binding path.
       - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-probes.test.py
+      - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-canaries.test.py
+      - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-guardcapture.test.py
+      - run: uv run --managed-python --python 3.13 python scripts/tests/node-diagnostic-workflow.test.py
       - run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/wf008c-g1-judges.test.py
       - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-k7ctl.test.py
       - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-waitworker.test.py
@@ -2322,11 +2325,25 @@ jobs:
           ls -ld /opt; getfacl -p /opt || true; ls -ld /etc/systemd/user /etc/tmpfiles.d || true
           # the runner's own rootful dockerd is left alone: the node has its own rootless one, and the canary fixture is pulled into that one
           systemctl is-active docker || true
+      # WF-008C §7.62/§7.63: D1 requires /etc/resolv.conf to name the systemd-resolved stub alone. The hosted runner image
+      # changed to list a local DNS proxy and a cloud resolver beside it; this ephemeral runner is made what an administrator's
+      # node is (the stub file), as the other prerequisites above. The original is kept for the real negative control; only
+      # the nameserver count is printed (no addresses). The guard's own check is unchanged.
+      - name: Administrator prerequisite (resolv.conf is the systemd-resolved stub alone)
+        run: |
+          set -eu
+          sudo cp -L /etc/resolv.conf "$RUNNER_TEMP/resolv.conf.runner"
+          echo "runner image resolv.conf: $(grep -c '^nameserver' "$RUNNER_TEMP/resolv.conf.runner") nameserver line(s); stub listed: $(grep -cx 'nameserver 127.0.0.53' "$RUNNER_TEMP/resolv.conf.runner")"
+          test -s /run/systemd/resolve/stub-resolv.conf
+          sudo ln -sfn ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+          test "$(grep '^nameserver' /etc/resolv.conf)" = "nameserver 127.0.0.53"
+          resolvectl dns >/dev/null && echo "resolved upstreams: $(resolvectl dns | grep -c ':.*[0-9a-f]') link(s) with servers"
+          getent ahosts github.com >/dev/null && echo "resolution through the stub: ok"
       # WF-008C D1 amendment (2026-12-22): the egress guard's ruleset in the REAL kernel, before the install loads its own:
       # the real `nft -j` listing must pass the structure judge, the UDP canaries are refused and counted by their own rules,
       # the matched uid and both ends of its subordinate range get EPERM (the next uid and root do not), the full verify passes
       - name: forgenode-egressguard.test.py (real nft, root)
-        run: sudo env WF_EGRESS_GUARD_REAL=1 python3 -I -B wellforge-plugin/scripts/tests/forgenode-egressguard.test.py
+        run: sudo env WF_EGRESS_GUARD_REAL=1 WF_EGRESS_GUARD_RUNNER_RESOLV="$RUNNER_TEMP/resolv.conf.runner" python3 -I -B wellforge-plugin/scripts/tests/forgenode-egressguard.test.py
       - name: forgenode-linux-e2e.sh
         run: scripts/tests/forgenode-linux-e2e.sh 2>&1 | tee "$RUNNER_TEMP/e2e.log"; exit "${PIPESTATUS[0]}"
       - name: Evidence lines
@@ -2395,6 +2412,20 @@ jobs:
             echo "ok: $(stat -c '%A %U:%G %n' "$d")"
           done
           systemctl is-active docker || true
+      # WF-008C §7.62/§7.63: D1 requires /etc/resolv.conf to name the systemd-resolved stub alone. The hosted runner image
+      # changed to list a local DNS proxy and a cloud resolver beside it; this ephemeral runner is made what an administrator's
+      # node is (the stub file), as the other prerequisites above. The original is kept for the real negative control; only
+      # the nameserver count is printed (no addresses). The guard's own check is unchanged.
+      - name: Administrator prerequisite (resolv.conf is the systemd-resolved stub alone)
+        run: |
+          set -eu
+          sudo cp -L /etc/resolv.conf "$RUNNER_TEMP/resolv.conf.runner"
+          echo "runner image resolv.conf: $(grep -c '^nameserver' "$RUNNER_TEMP/resolv.conf.runner") nameserver line(s); stub listed: $(grep -cx 'nameserver 127.0.0.53' "$RUNNER_TEMP/resolv.conf.runner")"
+          test -s /run/systemd/resolve/stub-resolv.conf
+          sudo ln -sfn ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+          test "$(grep '^nameserver' /etc/resolv.conf)" = "nameserver 127.0.0.53"
+          resolvectl dns >/dev/null && echo "resolved upstreams: $(resolvectl dns | grep -c ':.*[0-9a-f]') link(s) with servers"
+          getent ahosts github.com >/dev/null && echo "resolution through the stub: ok"
       - name: Stage, install, credential, catalogue and adapters
         run: |
           set -euo pipefail

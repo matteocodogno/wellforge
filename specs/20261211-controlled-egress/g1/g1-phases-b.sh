@@ -200,7 +200,91 @@ guard_rescue() {
   wait_for 120 svc_serving || true          # the next phase starts on a serving node, or reports its own cause
   ev guard OBSERVED "rescue after a failed phase: $(systemctl is-active wellforge-egress-guard.service "user@$WF_UID.service" wellforge-node.service | tr '\n' ' ')"
 }
-guard_exit() { local rc="$1"; [ "$rc" = 0 ] || guard_rescue; on_exit "$rc"; }
+guard_exit() { local rc="$1"; [ "$rc" = 0 ] || { guard_sampler_stop; guard_capture failure-before-rescue; guard_rescue
+  guard_capture failure-after-rescue; }; on_exit "$rc"; }
+
+# §7.62/§7.63: the guard restart's runtime continuity, recorded durably on success and on every failure path. Root reads
+# only: system journals of the units involved, the service identity's journal (its user manager, dockerd, rootlesskit and
+# slirp4netns log under its uid), unit and login state, the identity's processes by command name only (never argv or
+# environment), the runtime directory's entry names. Nothing here starts a process as the service identity (A20).
+GUARD_SINCE=""; GUARD_SAMPLER=""
+guard_states() {
+  local u
+  for u in wellforge-egress-guard.service wellforge-egress-guard-check.service wellforge-egress-guard-check.timer \
+      "user@$WF_UID.service" "user-runtime-dir@$WF_UID.service" wellforge-node.service; do
+    printf '%s ' "$u"; systemctl show -p ActiveState,SubState,Result,ExecMainStatus,NRestarts,ActiveEnterTimestamp,InactiveEnterTimestamp,StateChangeTimestamp --no-pager "$u" 2>&1 | tr '\n' ' '; echo
+  done
+  printf 'loginctl user: '; loginctl show-user "$WF_UID" -p State -p Linger -p Sessions --no-pager 2>&1 | tr '\n' ' '; echo
+  printf 'uid %s processes by command (count comm):\n' "$WF_UID"; ps -u "$WF_UID" -o comm= 2>/dev/null | sort | uniq -c || true
+  printf 'process tree of user-%s.slice (pid and command name only):\n' "$WF_UID"
+  for f in /sys/fs/cgroup/user.slice/user-"$WF_UID".slice/*/cgroup.procs /sys/fs/cgroup/user.slice/user-"$WF_UID".slice/*/*/cgroup.procs \
+      /sys/fs/cgroup/user.slice/user-"$WF_UID".slice/*/*/*/cgroup.procs; do
+    [ -r "$f" ] || continue
+    printf '  %s:' "${f#/sys/fs/cgroup/}"; while read -r p; do printf ' %s(%s)' "$p" "$(cat /proc/"$p"/comm 2>/dev/null)"; done < "$f"; echo
+  done
+  printf '/run/user/%s entries: ' "$WF_UID"; ls -A "/run/user/$WF_UID" 2>&1 | tr '\n' ' '; echo
+  printf 'docker socket: '; stat -c '%F %U %a' "/run/user/$WF_UID/docker.sock" 2>&1; echo
+}
+guard_sampler_start() {
+  GUARD_SINCE="$(date +%s)"; GUARD_SINCE=$((GUARD_SINCE - 30))
+  local out="$G1/work/guard-sampler-$1.txt"
+  ( while :; do
+      printf '%s %s | uid%s: %s | sock %s\n' "$(date +%T.%N | cut -c1-12)" \
+        "$(systemctl is-active wellforge-egress-guard.service "user@$WF_UID.service" "user-runtime-dir@$WF_UID.service" wellforge-node.service 2>/dev/null | tr '\n' ' ')" \
+        "$WF_UID" "$(ps -u "$WF_UID" -o comm= 2>/dev/null | sort | uniq -c | awk '{printf "%s=%s ", $2, $1}')" \
+        "$([ -S "/run/user/$WF_UID/docker.sock" ] && echo present || echo absent)"
+      sleep 2
+    done ) > "$out" 2>&1 < /dev/null &
+  GUARD_SAMPLER=$!
+}
+guard_sampler_stop() { [ -n "$GUARD_SAMPLER" ] || return 0; kill "$GUARD_SAMPLER" 2>/dev/null || true; wait "$GUARD_SAMPLER" 2>/dev/null || true; GUARD_SAMPLER=""; }
+guard_capture() {
+  [ -n "${WF_UID:-}" ] && [ -n "$GUARD_SINCE" ] || return 0
+  local d; d="$G1/evidence/diag/guard-$1-$(date -u +%Y-%m-%dT%H-%M-%SZ)"
+  install -d -m 0700 -o root -g root "$G1/evidence/diag" "$d"
+  journalctl --since "@$GUARD_SINCE" --no-pager -o short-iso-precise -u wellforge-egress-guard.service -u wellforge-egress-guard-check.service \
+    -u wellforge-egress-guard-check.timer -u "user@$WF_UID.service" -u "user-runtime-dir@$WF_UID.service" -u wellforge-node.service \
+    -u systemd-logind.service 2>&1 | tail -n 4000 | cut -c1-2000 > "$d/system-units.log" || true
+  journalctl --since "@$GUARD_SINCE" --no-pager -o short-iso-precise "_UID=$WF_UID" 2>&1 | tail -n 6000 | cut -c1-2000 > "$d/service-identity.log" || true
+  journalctl --since "@$GUARD_SINCE" --no-pager -o short-iso-precise "USER_UNIT=wellforge-docker.service" 2>&1 | tail -n 2000 | cut -c1-2000 > "$d/user-manager-docker-unit.log" || true
+  journalctl --since "@$GUARD_SINCE" --no-pager -o short-iso-precise "_SYSTEMD_USER_UNIT=wellforge-docker.service" 2>&1 | tail -n 4000 | cut -c1-2000 > "$d/dockerd-rootlesskit.log" || true
+  journalctl --since "@$GUARD_SINCE" --no-pager -o short-iso-precise -k 2>&1 | tail -n 500 | cut -c1-2000 > "$d/kernel.log" || true
+  guard_states > "$d/states.txt" 2>&1 || true
+  cp "$G1/work"/guard-sampler-*.txt "$d/" 2>/dev/null || true
+  status_json 2>/dev/null | /usr/bin/python3 -I -c 'import json,sys; d=json.load(sys.stdin)
+print(json.dumps({k: d.get(k) for k in ("phase", "reason", "capabilities")}, sort_keys=True))' > "$d/node-status.json" 2>&1 || true
+  scan_diag_dir "$d" "guard capture $1"
+  ev guard INFO "guard capture $1: journals, unit and login state, sampler in $d ($(du -sk "$d" | cut -f1) KiB)"
+}
+# the guard restart, observed: on a timeout keep observing (no intervention) up to 360 s more, to tell a slow recovery
+# from none; the phase still fails on the timeout. The node's readiness, not only the units, is the criterion.
+guard_current_canary() { /usr/bin/python3 -I -c 'import glob,json
+r = glob.glob("/var/lib/wellforge/state/runtimes/*/runtime.json")
+print((json.load(open(r[0])).get("canary") or {}).get("id", "") if len(r) == 1 else "")'; }
+guard_restart_observed() {
+  local t0 t1 extra=0 c0 cj
+  c0="$(guard_current_canary)"; [ -n "$c0" ] || die guard "guard restart: no current canary in the runtime record before the restart"
+  guard_sampler_start restart; sleep 4
+  t0="$(date +%s)"
+  systemctl restart wellforge-egress-guard.service || { guard_sampler_stop; guard_capture restart-command-failed; die guard "systemctl restart of the guard"; }
+  if wait_for 240 svc_serving; then
+    t1="$(date +%s)"; sleep 4; guard_sampler_stop; guard_capture restart-ok
+    ev guard OBSERVED "guard restart: the node was ready again $((t1 - t0)) s after the restart command"
+    # readiness is not the status alone: the daemon restarted with the user manager, so a new epoch must be running and
+    # every canary proven by its provenance (the earlier one exited and journaled)
+    cj="$(canary_judge)" || die guard "guard restart: the canaries are not proven after the restart: $(printf '%s' "$cj" | head -c 600)"
+    [ "$(guard_current_canary)" != "$c0" ] || die guard "guard restart: the runtime record still names the epoch from before the restart"
+    ev guard PASS "guard restart: a new epoch runs (the record's current canary changed) and every canary is proven by provenance"
+    return 0
+  fi
+  ev guard OBSERVED "guard restart: not ready after 240 s; observing without intervention up to 360 s more ($(guard_states | grep -E "^(user@|wellforge-node)" | cut -c1-200 | tr '\n' ' '))"
+  while [ "$extra" -lt 360 ] && ! svc_serving; do sleep 5; extra=$((extra + 5)); done
+  t1="$(date +%s)"
+  if svc_serving; then ev guard OBSERVED "guard restart: the node became ready by itself $((t1 - t0)) s after the restart command"
+  else ev guard OBSERVED "guard restart: still not ready $((t1 - t0)) s after the restart command"; fi
+  guard_sampler_stop; guard_capture restart-timeout
+  die guard "guard restart: the node did not come back ready within 240 s ($((t1 - t0)) s observed): $(status_json | head -c 400)"
+}
 
 phase_guard() {
   trap 'guard_exit $?' EXIT
@@ -232,8 +316,7 @@ phase_guard() {
   units_active "${GUARD_UNITS[@]}" || die guard "node restart: the guard is not active"
   ev guard PASS "node restart: ready again with the guard active (status verified_at $t -> $(jq_py verified_at < "$guard_status_file"))"
   # 3. the guard restarted: it stops and restarts its dependents (user manager, node) and comes back enforced
-  systemctl restart wellforge-egress-guard.service || die guard "systemctl restart of the guard"
-  wait_for 240 svc_serving || die guard "guard restart: the node did not come back ready: $(status_json | head -c 400)"
+  guard_restart_observed
   units_active "${GUARD_UNITS[@]}" "user@$WF_UID.service" || die guard "guard restart: the user manager is not active again"
   guard_verify > "$G1/work/guard-verify-restart.json"; [ "$(jq_py problems < "$G1/work/guard-verify-restart.json")" = "[]" ] \
     || die guard "guard restart: verify $(head -c 300 "$G1/work/guard-verify-restart.json")"

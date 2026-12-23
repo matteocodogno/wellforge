@@ -380,6 +380,14 @@ for desc, args in (("a second nameserver", (["127.0.0.53", "192.168.5.3"], SR, S
                    ("a second owner beside resolved", (["127.0.0.53"], SR + [("python3", 401)], SR, RU)),
                    ("no systemd-resolve account", (["127.0.0.53"], SR, SR, None))):
     C.true("resolver refuses %s" % desc, EG.judge_resolver(*args) != [])
+# §7.62: the shape a hosted runner image used (a local DNS proxy and a cloud resolver beside the stub; documentation
+# addresses here) is refused as it must be: D1 requires the stub alone, so CI makes the runner the stub (ci.yml), not the guard
+RUNNER = "nameserver 127.0.0.100\nnameserver 127.0.0.53\nnameserver 192.0.2.53\nsearch example.internal\n"
+C.check("nameservers of a runner-shaped resolv.conf: all three, in order", EG.nameservers(RUNNER),
+        ["127.0.0.100", "127.0.0.53", "192.0.2.53"])
+C.true("resolver refuses a runner-shaped resolv.conf (a local proxy and a cloud resolver beside the stub)",
+       any("not exactly 127.0.0.53" in x for x in EG.judge_resolver(EG.nameservers(RUNNER), SR, SR, RU)))
+C.true("resolver refuses the stub listed twice", EG.judge_resolver(["127.0.0.53", "127.0.0.53"], SR, SR, RU) != [])
 UDP = ("  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops\n"
        "  1: 3500007F:0035 00000000:0000 07 00000000:00000000 00:00000000 00000000   991        0 1111 2 0 0\n"
        "  2: 0100007F:0035 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 2222 2 0 0\n")
@@ -1173,6 +1181,19 @@ else:
         C.true("real: ... and fails it for another uid", EG.judge_structure(before, TUID + 1) != [])
         C.true("real: the systemd-resolved stub exists (a real verification needs it)",
                os.path.exists("/run/systemd/resolve/stub-resolv.conf"))
+        # §7.62: CI saved the runner image's own resolv.conf before making the runner the stub. When that original named
+        # anything but the stub alone, the judge must refuse it: the negative control on real data (never recorded here)
+        orig = os.environ.get("WF_EGRESS_GUARD_RUNNER_RESOLV")
+        if orig and os.path.exists(orig):
+            ons = EG.nameservers(open(orig).read())
+            if ons != [EG.RESOLVER]:
+                C.true("real: the runner image's original resolv.conf (%d nameservers) is refused by the resolver judge"
+                       % len(ons), EG.judge_resolver(ons, [("x", 0)], [("x", 0)], 0) != [] and
+                       any("not exactly" in x for x in EG.judge_resolver(ons, [], [], None)))
+            else:
+                print("  real: the runner image's original resolv.conf was already the stub alone (nothing to refuse)")
+            C.check("real: /etc/resolv.conf now names exactly the stub",
+                    EG.nameservers(open("/etc/resolv.conf").read()), [EG.RESOLVER])
         can = EG.run_canary()
         rc, out, _e = host.run([EG.NFT, "-j", "list", "table", EG.FAMILY, EG.TABLE])
         after = json.loads(out)

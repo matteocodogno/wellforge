@@ -432,11 +432,23 @@ d7_request() {
 # runtime's lifetime by design; checked on its own by canary_ok). Found by the diagnostic window: no earlier window reached
 # a left-over check after register-runtime.
 # docker ps renders .Labels as one string: .Label reads one label. A listing that fails is fatal, never an empty (vacuous) answer.
-left_wf() { local out; out=$(wfdocker ps -a --format '{{.Names}} {{.Label "wf.role"}}' < /dev/null) || die "left_wf: the node daemon's container listing failed"
-  printf '%s\n' "$out" | awk '$1 ~ /^wf-/ && !($1 ~ /^wf-canary-/ && $2 == "canary") {print $1}' | tr '\n' ' '; }   # every kind: egr fwd sbx wrk egv hand chk self pre svc
-# the runtime's canary: exactly one, running, carrying the canary role
-canary_ok() { [ "$(wfdocker ps --filter label=wf.role=canary --format '{{.Names}}' < /dev/null | grep -c '^wf-canary-')" = 1 ] \
-  && [ "$(wfdocker ps -a --filter label=wf.role=canary -q < /dev/null | wc -l)" = 1 ]; }
+# §7.62: the canaries are judged by ownership provenance. Old canaries are kept by design (one exited container per daemon
+# restart, §7.59): exactly one runs and is the record's current canary; every other one exited and was journaled by this
+# runtime as a canary it created. canary_judge prints the helper's JSON (current, historical, unproven, problems).
+canary_judge() { local rtd ids f
+  rtd="$(find /var/lib/wellforge/state/runtimes -mindepth 1 -maxdepth 1 -type d 2>/dev/null)"
+  [ "$(printf '%s\n' "$rtd" | grep -c .)" = 1 ] || { echo '{"problems": ["not exactly one runtime registration"]}'; return 1; }
+  ids="$( { wfdocker ps -aq --no-trunc --filter label=wf.role=canary; wfdocker ps -aq --no-trunc --filter name=^wf-canary-; } < /dev/null | sort -u)"
+  f="$(mktemp)"
+  if [ -n "$ids" ]; then wfdocker inspect $ids < /dev/null > "$f" 2>/dev/null || { rm -f "$f"; echo '{"problems": ["inspect failed"]}'; return 1; }; fi
+  /usr/bin/python3 -I "$HELPER" canaries --record "$rtd/runtime.json" --journal "$rtd/rt.journal" --inspect "$f"; local rc=$?
+  rm -f "$f"; return "$rc"; }
+# what of an attempt or a suite is left: every wf-* container except the canaries whose provenance canary_judge proves
+left_wf() { local out keep; out=$(wfdocker ps -a --no-trunc --format '{{.ID}} {{.Names}}' < /dev/null) || die "left_wf: the node daemon's container listing failed"
+  keep="$(canary_judge 2>/dev/null | /usr/bin/python3 -I -c 'import json,sys
+d = json.load(sys.stdin); print(" ".join([d.get("current") or ""] + d.get("historical", [])))' 2>/dev/null || true)"
+  printf '%s\n' "$out" | awk -v keep=" $keep " '$2 ~ /^wf-/ && index(keep, " " $1 " ") == 0 {print $2}' | tr '\n' ' '; }   # every kind: egr fwd sbx wrk egv hand chk self pre svc
+canary_ok() { canary_judge > /dev/null; }
 protected_hashes() {
   find /etc/wellforge "$REL" /opt/wellforge/python -xdev -type f -print0 2>/dev/null | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64
 }
@@ -577,8 +589,20 @@ sys.exit(0 if ok else 1)')" \
 # value (aligned encodings) and token shapes are searched in it; a hit empties the file and is a FAIL.
 record_run() { printf '%s\n' "$1" >> "$G1/state/runs-${PHASE:-none}.list"; }
 DIAG_BUSY=0
+# secret safety of a diagnostics directory: the synthetic value (every aligned encoding) and token shapes; a hit empties the file
+scan_diag_dir() { local d="$1" what="$2" out lrc=0 hits f
+  chmod -R go-rwx "$d"
+  out="$(systemd-creds decrypt --name="wellforge_$SLOT.cred" "/etc/wellforge/credentials/$SLOT.cred" - 2>/dev/null \
+    | /usr/bin/python3 -I "$HELPER" leaks --label diag "$d" 2>&1)" || lrc=$?
+  hits="$(grep -rlE 'gh[opusr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-ant-[A-Za-z0-9_-]{8,}' "$d" 2>/dev/null || true)"
+  if [ "$lrc" = 1 ] || [ -n "$hits" ]; then
+    for f in $hits $(printf '%s\n' "$out" | grep -oE "$d/[^ :]+" || true); do [ -f "$f" ] && : > "$f"; done
+    ev diag FAIL "$what: a secret shape or the synthetic value was found in the diagnostics; the files were emptied: ${hits:-synthetic value}"
+  elif [ "$lrc" = 2 ]; then ev diag OBSERVED "$what: synthetic-value search not possible (no credential set); token shapes: none"
+  else ev diag PASS "$what: diagnostics hold no synthetic value (aligned encodings) and no token shape"; fi
+}
 collect_diag() {
-  local run="$1" d e now out lrc=0 hits
+  local run="$1" d e now
   [[ "$run" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || return 0
   d="$G1/evidence/diag/${PHASE:-none}-$run"
   install -d -m 0700 -o root -g root "$G1/evidence/diag" "$d"
@@ -611,16 +635,7 @@ print(json.dumps({k: d.get(k) for k in ("phase", "reason", "capabilities", "cred
     printf 'doctor:\n'; doctor_rows 2>&1
     printf 'node daemon images:\n'; wfdocker image ls --digests --format '{{.ID}} {{.Repository}} {{.Digest}}' < /dev/null 2>&1
   } > "$d/provenance.txt" 2>&1 || true
-  chmod -R go-rwx "$d"
-  # secret safety: the synthetic value (every aligned encoding) and token shapes; a hit empties the file
-  out="$(systemd-creds decrypt --name="wellforge_$SLOT.cred" "/etc/wellforge/credentials/$SLOT.cred" - 2>/dev/null \
-    | /usr/bin/python3 -I "$HELPER" leaks --label diag "$d" 2>&1)" || lrc=$?
-  hits="$(grep -rlE 'gh[opusr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-ant-[A-Za-z0-9_-]{8,}' "$d" 2>/dev/null || true)"
-  if [ "$lrc" = 1 ] || [ -n "$hits" ]; then
-    for f in $hits $(printf '%s\n' "$out" | grep -oE "$d/[^ :]+" || true); do [ -f "$f" ] && : > "$f"; done
-    ev diag FAIL "run $run: a secret shape or the synthetic value was found in the diagnostics; the files were emptied: ${hits:-synthetic value}"
-  elif [ "$lrc" = 2 ]; then ev diag OBSERVED "run $run: synthetic-value search not possible (no credential set); token shapes: none"
-  else ev diag PASS "run $run: diagnostics hold no synthetic value (aligned encodings) and no token shape"; fi
+  scan_diag_dir "$d" "run $run"
   /usr/bin/python3 -I - "$d/diag.json" <<'EOF' | while IFS= read -r line; do ev diag OBSERVED "$line"; done
 import json, sys
 try:
@@ -1332,8 +1347,8 @@ final)
   doctor_rows > "$G1/work/doctor-final.txt" || true
   ev 3 OBSERVED "doctor at the end: $(head -1 "$G1/work/doctor-final.txt"); runtime_identity $(grep '^runtime_identity|' "$G1/work/doctor-final.txt" | cut -d'|' -f2); egress $(grep '^egress|' "$G1/work/doctor-final.txt" | cut -d'|' -f2)"
   LEFT="$(left_wf)"
-  canary_ok || die 5.7 "the registered runtime's canary is not exactly one running container: $(wfdocker ps -a --filter label=wf.role=canary --format '{{.Names}} {{.Status}}' < /dev/null | tr '\n' ' ')"
-  ev 5.7 PASS "the registered runtime's daemon-epoch canary: one, running (not an attempt's resource)"
+  CJ="$(canary_judge)" || die 5.7 "the runtime's canaries are not proven by their provenance: $(printf '%s' "$CJ" | head -c 600)"
+  ev 5.7 PASS "the registered runtime's daemon-epoch canaries by provenance: one running, the record's current; $(printf '%s' "$CJ" | /usr/bin/python3 -I -c 'import json,sys; d=json.load(sys.stdin); print("%d earlier ones exited, each journaled by this runtime; unproven none" % len(d["historical"]))')"
   NETS="$(wfdocker network ls --format '{{.Name}}' | grep -E '^wf-' | tr '\n' ' ' || true)"
   VOLS="$(wfdocker volume ls --format '{{.Name}}' | grep -E '^wf-(egv|ws|in|out)' | tr '\n' ' ' || true)"
   PROBES=$(( $(wfdocker ps -aq --filter label=wf.g1 | wc -l) + $(wfdocker ps -aq --filter label=wf.t14 | wc -l) ))

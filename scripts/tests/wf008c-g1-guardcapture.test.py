@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""The guard-restart diagnostics of the G1 driver (WF-008C integration.md §7.62/§7.63): the restart is observed, and its
+journals are captured durably on success, on the timeout and on every failure path, without touching what it observes.
+
+Functional, with stubs: g1-phases-b.sh is sourced in bash with systemctl, the readiness probe, sleep, the sampler and the
+capture replaced by recorders, and `guard_restart_observed` is run on three paths (ready in time; not ready in 240 s but
+ready during the extra observation; never ready) and `guard_exit` on a failure. Static: what the capture runs.
+NEGATIVE CONTROLS (mutants of the driver text, each must fail a check): the timeout path that dies without capturing;
+the extra observation removed; a capture that reads argv (`ps -o args`); a capture that queries the user manager as the
+service identity (`systemctl --user -M`); a sampler stopped by name (pkill) instead of its PID.
+Run: python3 scripts/tests/wf008c-g1-guardcapture.test.py
+"""
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+G1 = os.path.join(HERE, "..", "..", "specs", "20261211-controlled-egress", "g1")
+FAILS = []
+
+
+def check(desc, ok):
+    print("%s %s" % ("PASS" if ok else "FAIL", desc))
+    if not ok:
+        FAILS.append(desc)
+
+
+STUBS = r'''
+set -euo pipefail
+SRC=/nonexistent; G1="$TMP"; WF_UID=300
+source "$PB"
+LOG="$TMP/log"; : > "$LOG"
+systemctl() { echo "systemctl $*" >> "$LOG"; return 0; }
+sleep() { :; }
+guard_sampler_start() { echo "sampler-start $1" >> "$LOG"; GUARD_SINCE=1; }
+guard_sampler_stop() { echo "sampler-stop" >> "$LOG"; }
+guard_capture() { echo "capture $1" >> "$LOG"; }
+guard_states() { echo "user@300.service ActiveState=inactive"; }
+guard_rescue() { echo "rescue" >> "$LOG"; }
+on_exit() { echo "on_exit $1" >> "$LOG"; }
+ev() { echo "ev $*" >> "$LOG"; }
+die() { echo "die $*" >> "$LOG"; exit 1; }
+status_json() { echo '{}'; }
+guard_current_canary() { if [ ! -e "$TMP/can" ]; then : > "$TMP/can"; echo old; else echo "${NEWCAN:-new}"; fi; }
+canary_judge() { echo '{"problems": []}'; [ "${CJ_RC:-0}" = 0 ]; }
+N=0
+svc_serving() { N=$((N + 1)); [ "$N" -ge "$READY_AFTER" ]; }
+wait_for() { local i; for i in 1 2 3; do svc_serving && return 0; done; return 1; }
+'''
+
+
+def run(pb_text, body, ready_after, extra_env=None):
+    with tempfile.TemporaryDirectory() as tmp:
+        pb = os.path.join(tmp, "pb.sh")
+        open(pb, "w").write(pb_text)
+        p = subprocess.run(["bash", "-c", STUBS + body], env={"PATH": os.environ["PATH"], "TMP": tmp, "PB": pb,
+                                                               "READY_AFTER": str(ready_after), **(extra_env or {})},
+                           capture_output=True, text=True)
+        log = open(os.path.join(tmp, "log")).read() if os.path.exists(os.path.join(tmp, "log")) else ""
+        return p.returncode, log, p.stderr
+
+
+def scenarios(pb_text, label=""):
+    res = {}
+    rc, log, err = run(pb_text, "guard_restart_observed", 2)
+    res["ok"] = rc == 0 and "a new epoch runs" in log and "capture restart-ok" in log and "die" not in log and "sampler-stop" in log \
+        and "systemctl restart wellforge-egress-guard.service" in log
+    rc, log, err = run(pb_text, "guard_restart_observed", 2, {"NEWCAN": "old"})
+    res["same_epoch"] = rc == 1 and "still names the epoch" in log
+    rc, log, err = run(pb_text, "guard_restart_observed", 2, {"CJ_RC": "1"})
+    res["unproven"] = rc == 1 and "not proven after the restart" in log
+    rc, log, err = run(pb_text, "guard_restart_observed", 6)
+    res["late"] = rc == 1 and "became ready by itself" in log and "capture restart-timeout" in log \
+        and log.index("capture restart-timeout") < log.index("die ")
+    rc, log, err = run(pb_text, "guard_restart_observed", 10 ** 6)
+    res["never"] = rc == 1 and "still not ready" in log and "capture restart-timeout" in log \
+        and log.index("capture restart-timeout") < log.index("die ") and "rescue" not in log
+    rc, log, err = run(pb_text, "guard_exit 1", 1)
+    order = [x.split()[0] + " " + (x.split()[1] if len(x.split()) > 1 else "") for x in log.splitlines()]
+    res["exit"] = ("capture failure-before-rescue" in log and "capture failure-after-rescue" in log
+                   and log.index("failure-before-rescue") < log.index("rescue\n") < log.index("failure-after-rescue")
+                   and "on_exit 1" in log)
+    rc, log, err = run(pb_text, "guard_exit 0", 1)
+    res["exit0"] = "capture" not in log and "on_exit 0" in log
+    return res
+
+
+def static(pb_text):
+    cap = pb_text[pb_text.index("GUARD_SINCE=\"\"; GUARD_SAMPLER=\"\""):pb_text.index("guard_restart_observed() {")]
+    return {
+        "no_argv": "-o args" not in cap and "-o cmd" not in cap and "/cmdline" not in cap and "/environ" not in cap,
+        "no_identity": "--user" not in cap and " -M " not in cap and "sudo" not in cap and "runuser" not in cap
+                       and "setpriv" not in cap,
+        "pid_stop": 'kill "$GUARD_SAMPLER"' in cap and "pkill" not in cap and "killall" not in cap,
+        "journals": all(x in cap for x in ('"_UID=$WF_UID"', '"USER_UNIT=wellforge-docker.service"',
+                                           '"_SYSTEMD_USER_UNIT=wellforge-docker.service"', '-u "user@$WF_UID.service"',
+                                           '-u "user-runtime-dir@$WF_UID.service"', "-u systemd-logind.service")),
+        "bounded": cap.count("tail -n") >= 5 and "scan_diag_dir" in cap,
+    }
+
+
+def main():
+    pb = open(os.path.join(G1, "g1-phases-b.sh")).read()
+    res = scenarios(pb)
+    check("ready in time: restart issued, capture restart-ok, sampler stopped, no die", res["ok"])
+    check("ready but the record still names the old epoch: the phase fails", res["same_epoch"])
+    check("ready but a canary unproven by provenance: the phase fails", res["unproven"])
+    check("timeout then ready during the extra observation: recorded as a late recovery, captured, then the phase dies",
+          res["late"])
+    check("never ready: recorded, captured before die, no intervention (no rescue) inside the observation", res["never"])
+    check("guard_exit on failure: capture before the rescue and after it, then on_exit", res["exit"])
+    check("guard_exit on success: no capture", res["exit0"])
+    st = static(pb)
+    check("capture reads command names only (no argv, no environment)", st["no_argv"])
+    check("capture never acts as the service identity (no systemctl --user/-M, sudo, runuser, setpriv)", st["no_identity"])
+    check("sampler stopped by its own PID, never by name", st["pid_stop"])
+    check("capture includes the system units, the identity's journal, the user manager's and dockerd/rootlesskit's",
+          st["journals"])
+    check("capture is bounded and secret-scanned", st["bounded"])
+    phases = open(os.path.join(G1, "g1-phases-b.sh")).read()
+    check("the guard phase restarts the guard only through guard_restart_observed",
+          "  guard_restart_observed\n" in phases
+          and len(re.findall(r"systemctl restart wellforge-egress-guard\.service", phases)) == 1
+          and "systemctl restart wellforge-egress-guard.service" in phases[phases.index("guard_restart_observed() {"):])
+
+    def mutant(desc, old, new, key, kind="scen"):
+        assert old in pb, desc
+        m = pb.replace(old, new, 1)
+        r = scenarios(m) if kind == "scen" else static(m)
+        check("NEGATIVE mutant caught: %s" % desc, not r[key])
+    mutant("timeout dies without capture", "  guard_sampler_stop; guard_capture restart-timeout\n", "  guard_sampler_stop\n", "never")
+    mutant("no extra observation", '  while [ "$extra" -lt 360 ] && ! svc_serving; do', '  while false; do', "late")
+    mutant("capture reads argv", "ps -u \"$WF_UID\" -o comm= 2>/dev/null | sort | uniq -c || true",
+           "ps -u \"$WF_UID\" -o args= 2>/dev/null || true", "no_argv", "static")
+    mutant("capture as the service identity", "  guard_states > \"$d/states.txt\" 2>&1 || true",
+           "  guard_states > \"$d/states.txt\" 2>&1 || true\n  systemctl --user -M wellforge@ status > \"$d/u.txt\" || true",
+           "no_identity", "static")
+    mutant("sampler stopped by name", 'kill "$GUARD_SAMPLER" 2>/dev/null || true', "pkill -f guard-sampler || true",
+           "pid_stop", "static")
+    mutant("epoch rotation not required", '[ "$(guard_current_canary)" != "$c0" ] ||', 'true ||', "same_epoch")
+    mutant("exit path without capture", "guard_capture failure-before-rescue; guard_rescue", "guard_rescue", "exit")
+    print("\n%d failure(s)" % len(FAILS))
+    return 1 if FAILS else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

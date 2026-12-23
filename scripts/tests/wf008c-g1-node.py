@@ -1232,6 +1232,55 @@ def k3_events_judge(text, granted, ungranted, refused, worker):
     return out
 
 
+# ── §7.62: the runtime's canaries, judged by ownership provenance (not by names or counts alone) ──────────────────
+def canary_provenance(record, journal_lines, containers):
+    """`record` is the runtime's runtime.json, `journal_lines` its rt.journal lines, `containers` the daemon's inspect of
+    every container carrying the canary role or a canary name. Exactly one canary runs, and it is the record's current
+    canary (id, runtime label, nonce). Every other one has exited, carries this runtime's label and the canary role, and
+    its id was journaled by this runtime as a canary it created (`registered.canary`, `epoch.changed.to`) or is in the
+    record's retained history. Anything else is unproven. Returns (problems, {"current", "historical", "unproven"})."""
+    problems = []
+    rid = record.get("runtime_id")
+    cur = record.get("canary") or {}
+    made = set()
+    for line in journal_lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            problems.append("rt.journal holds a line that is not JSON")
+            continue
+        if e.get("runtime") not in (None, rid):
+            continue
+        if e.get("ev") == "registered" and isinstance(e.get("canary"), str):
+            made.add(e["canary"])
+        if e.get("ev") == "epoch.changed" and isinstance(e.get("to"), str):
+            made.add(e["to"])
+    made |= {x.get("id") for x in record.get("epochs") or [] if isinstance(x, dict)}
+    running, historical, unproven = [], [], []
+    for c in containers:
+        cid, name = c.get("Id"), (c.get("Name") or "").lstrip("/")
+        labels = (c.get("Config") or {}).get("Labels") or {}
+        ours = labels.get("wf.role") == "canary" and labels.get("wf.runtime") == rid
+        if (c.get("State") or {}).get("Running"):
+            running.append(c)
+            if not (cid == cur.get("id") and ours and labels.get("wf.nonce") == cur.get("nonce")):
+                unproven.append(name or cid)
+                problems.append("a running canary-like container is not the record's current canary: %s" % (name or cid))
+        elif ours and cid in made:
+            historical.append(cid)
+        else:
+            unproven.append(name or cid)
+            problems.append("an exited canary-like container has no provenance from this runtime: %s" % (name or cid))
+    if len(running) != 1:
+        problems.append("%d running canaries, not exactly one" % len(running))
+    if not any(c.get("Id") == cur.get("id") for c in running):
+        problems.append("the record's current canary does not run")
+    return problems, {"current": cur.get("id"), "historical": sorted(historical), "unproven": sorted(unproven)}
+
+
 def main(argv):
     ap = argparse.ArgumentParser(prog="wf008c-g1-node.py")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1296,6 +1345,10 @@ def main(argv):
     s.add_argument("--parent", type=int)
     s.add_argument("--seconds", type=float, default=7200)
     s.add_argument("paths", nargs="+")
+    s = sub.add_parser("canaries")
+    s.add_argument("--record", required=True)
+    s.add_argument("--journal", required=True)
+    s.add_argument("--inspect", required=True)
     s = sub.add_parser("inotifyjudge")
     s.add_argument("--doc", required=True)
     s.add_argument("--control-before", dest="control_before", type=float, required=True)
@@ -1303,6 +1356,14 @@ def main(argv):
     s.add_argument("--t1", type=float, required=True)
     s.add_argument("--require", action="append", default=[])
     a = ap.parse_args(argv)
+    if a.cmd == "canaries":
+        with open(a.inspect) as f:
+            raw = f.read().strip()
+        problems, out = canary_provenance(json.load(open(a.record)), open(a.journal).read().splitlines(),
+                                          json.loads(raw) if raw else [])
+        out["problems"] = problems
+        print(json.dumps(out, sort_keys=True))
+        return 1 if problems else 0
     if a.cmd == "k3judge":
         res = k3_judge(json.load(open(a.summary)), json.load(open(a.granted)), json.load(open(a.ungranted)),
                        json.load(open(a.refused)) if a.refused else None)
