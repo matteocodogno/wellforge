@@ -84,7 +84,7 @@ HDR = "# Managed by forge-node (WF-008B). Do not edit: `forge-node verify` byte-
 NODE_UNIT = HDR + """
 [Unit]
 Description=WellForge node service (WF-008B)
-Wants=user@401.service
+Requires=user@401.service
 After=user@401.service
 Requires=wellforge-egress-guard.service
 After=wellforge-egress-guard.service
@@ -192,11 +192,12 @@ u0 = S.parse(U_NODE, render("linux", cfg=T.sample_config("linux", credentials=[]
 C.true("no slot, no LoadCredentialEncrypted", "LoadCredentialEncrypted" not in u0["Service"])
 C.true("linux ExecStart is service mode, never bootstrap/--credentials-fd",
        " service --config " in NODE_UNIT and "bootstrap" not in NODE_UNIT and "credentials-fd" not in NODE_UNIT)
-C.check("After/Wants name the service uid's user manager; Requires/After the egress guard (WF-008C D1 amendment)",
+C.check("Requires/After name the service uid's user manager (§7.64: Requires, not Wants) and the egress guard "
+        "(WF-008C D1 amendment)",
         S.parse(U_NODE, dl[U_NODE])["Unit"], {"Description": ["WellForge node service (WF-008B)"],
-                                             "Wants": ["user@401.service"],
                                              "After": ["user@401.service", "wellforge-egress-guard.service"],
-                                             "Requires": ["wellforge-egress-guard.service"]})
+                                             "Requires": ["user@401.service", "wellforge-egress-guard.service"]})
+C.true("§7.64: the node unit no longer only Wants the user manager", b"Wants=" not in dl[U_NODE])
 
 # ── WF-008C D1 amendment (2026-12-22): the guest-local egress guard's three units ────────────────────────────────────
 U_GUARD = lin.service_definitions["egress_guard_unit"]

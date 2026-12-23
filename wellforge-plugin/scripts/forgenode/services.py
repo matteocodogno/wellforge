@@ -181,7 +181,9 @@ def _linux(prod, cfg, python_version):
     # (its own check does on any failure) stops both.
     node = _unit([
         ("Unit", [("Description", "WellForge node service (WF-008B)"),
-                  ("Wants", user_manager), ("After", user_manager),
+                  # §7.64: Requires, not Wants: a user manager that fails to start (or stops) stops the node too, so the
+                  # node never sits without a runtime reporting a stale phase; a failed start leaves it stopped, not ready
+                  ("Requires", user_manager), ("After", user_manager),
                   ("Requires", EG.GUARD_UNIT), ("After", EG.GUARD_UNIT)]),
         ("Service", [("Type", "simple"), ("User", user), ("Group", user), ("SupplementaryGroups", ""),
                      ("UMask", "0077"), ("ExecStart", exec_start)] + creds + [

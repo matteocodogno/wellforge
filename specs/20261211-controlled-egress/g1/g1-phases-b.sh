@@ -261,9 +261,16 @@ print(json.dumps({k: d.get(k) for k in ("phase", "reason", "capabilities")}, sor
 guard_current_canary() { /usr/bin/python3 -I -c 'import glob,json
 r = glob.glob("/var/lib/wellforge/state/runtimes/*/runtime.json")
 print((json.load(open(r[0])).get("canary") or {}).get("id", "") if len(r) == 1 else "")'; }
+# §7.64: the runtime directory's identity: user-runtime-dir@<uid>'s invocation and the mount id of /run/user/<uid> (a fresh
+# tmpfs has a new one). Root reads only (systemctl show, /proc/self/mountinfo).
+guard_rtdir_id() {
+  printf '%s %s' "$(systemctl show -p InvocationID --value "user-runtime-dir@$WF_UID.service" 2>/dev/null)" \
+    "$(awk -v m="/run/user/$WF_UID" '$5 == m {print $1}' /proc/self/mountinfo | tail -1)"
+}
 guard_restart_observed() {
-  local t0 t1 extra=0 c0 cj
+  local t0 t1 extra=0 c0 cj r0 r1
   c0="$(guard_current_canary)"; [ -n "$c0" ] || die guard "guard restart: no current canary in the runtime record before the restart"
+  r0="$(guard_rtdir_id)"; [[ "$r0" =~ ^[0-9a-f]{32}\ [0-9]+$ ]] || die guard "guard restart: the runtime directory's identity before the restart is unreadable ($r0)"
   guard_sampler_start restart; sleep 4
   t0="$(date +%s)"
   systemctl restart wellforge-egress-guard.service || { guard_sampler_stop; guard_capture restart-command-failed; die guard "systemctl restart of the guard"; }
@@ -275,6 +282,10 @@ guard_restart_observed() {
     cj="$(canary_judge)" || die guard "guard restart: the canaries are not proven after the restart: $(printf '%s' "$cj" | head -c 600)"
     [ "$(guard_current_canary)" != "$c0" ] || die guard "guard restart: the runtime record still names the epoch from before the restart"
     ev guard PASS "guard restart: a new epoch runs (the record's current canary changed) and every canary is proven by provenance"
+    r1="$(guard_rtdir_id)"
+    [[ "$r1" =~ ^[0-9a-f]{32}\ [0-9]+$ ]] && [ "${r1%% *}" != "${r0%% *}" ] && [ "${r1##* }" != "${r0##* }" ] \
+      || die guard "guard restart: the runtime directory was not recreated (invocation and mount id before: $r0, after: $r1)"
+    ev guard PASS "guard restart: the runtime directory was recreated (new user-runtime-dir@$WF_UID invocation, new /run/user/$WF_UID mount id ${r0##* } -> ${r1##* })"
     return 0
   fi
   ev guard OBSERVED "guard restart: not ready after 240 s; observing without intervention up to 360 s more ($(guard_states | grep -E "^(user@|wellforge-node)" | cut -c1-200 | tr '\n' ' '))"
@@ -307,6 +318,24 @@ phase_guard() {
   ! grep -rqs 'TimeoutStopSec' /etc/systemd/system/user@.service.d/ \
     || die guard "startup: a TimeoutStopSec in the user@ template's drop-ins (a global change)"
   ev guard PASS "startup: user@$WF_UID stops with TimeoutStopUSec=$tso from its own drop-in; the user@ template's drop-ins set no timeout (template: $(systemctl show -p TimeoutStopUSec --value user@.service 2>/dev/null || echo n/a))"
+  # §7.64: the node requires and follows the user manager; the runtime directory is part of the guard, this uid only
+  local nreq rpo rdd
+  nreq="$(systemctl show -p Requires --value wellforge-node.service)"; rpo="$(systemctl show -p PartOf --value "user-runtime-dir@$WF_UID.service")"
+  rdd="/etc/systemd/system/user-runtime-dir@$WF_UID.service.d/zz-wellforge-guard.conf"
+  [[ " $nreq " == *" user@$WF_UID.service "* ]] && [[ " $(systemctl show -p After --value wellforge-node.service) " == *" user@$WF_UID.service "* ]] \
+    || die guard "startup: the node service does not Require and follow user@$WF_UID (Requires: $nreq)"
+  [ "$rpo" = wellforge-egress-guard.service ] && [ "$(stat -c '%u %a' "$rdd" 2>/dev/null)" = "0 644" ] \
+    || die guard "startup: user-runtime-dir@$WF_UID PartOf is '$rpo' (want the guard, from $rdd: $(ls -l "$rdd" 2>&1 | head -c 160))"
+  [ -z "$(systemctl show -p PartOf --value user-runtime-dir@.service 2>/dev/null)" ] && [ ! -e /etc/systemd/system/user-runtime-dir@.service.d/zz-wellforge-guard.conf ] \
+    || die guard "startup: the user-runtime-dir@ template carries a PartOf (a global change)"
+  ev guard PASS "startup: the node Requires and follows user@$WF_UID; user-runtime-dir@$WF_UID is PartOf the guard through its own drop-in (root 0644); the template is untouched"
+  # §7.64: no dependency cycle among the units: systemd's own analysis of the four units, and the boot journal
+  systemd-analyze verify wellforge-egress-guard.service "user-runtime-dir@$WF_UID.service" "user@$WF_UID.service" \
+    wellforge-node.service > "$G1/work/guard-analyze.txt" 2>&1 || true
+  ! grep -qi 'cycle' "$G1/work/guard-analyze.txt" || die guard "startup: systemd-analyze reports a cycle: $(grep -i cycle "$G1/work/guard-analyze.txt" | head -3 | tr '\n' ' ')"
+  ! journalctl -b -p warning --no-pager -o cat 2>/dev/null | grep -qi 'ordering cycle' \
+    || die guard "startup: the boot journal names an ordering cycle: $(journalctl -b --no-pager -o cat | grep -i 'ordering cycle' | head -2 | tr '\n' ' ')"
+  ev guard PASS "startup: no ordering cycle (systemd-analyze verify of the guard, user-runtime-dir@$WF_UID, user@$WF_UID and the node; the boot journal)"
   doctor_rows > "$G1/work/guard-doctor.txt" || die guard "doctor: $(head -c 300 "$G1/work/guard-doctor.txt")"
   grep -q '^egress_guard|ok|' "$G1/work/guard-doctor.txt" || die guard "doctor egress_guard: $(grep '^egress_guard|' "$G1/work/guard-doctor.txt" | head -1)"
   ev guard PASS "startup: doctor egress_guard ok ($(grep '^egress_guard|' "$G1/work/guard-doctor.txt" | cut -d'|' -f4 | cut -c1-160))"
@@ -321,6 +350,51 @@ phase_guard() {
   guard_verify > "$G1/work/guard-verify-restart.json"; [ "$(jq_py problems < "$G1/work/guard-verify-restart.json")" = "[]" ] \
     || die guard "guard restart: verify $(head -c 300 "$G1/work/guard-verify-restart.json")"
   ev guard PASS "guard restart: the user manager and the node restarted with it and are ready; verify finds nothing"
+  # §7.64 repeated: two more guard restarts back to back, each proven the same way (new epoch, new runtime directory)
+  guard_restart_observed; guard_restart_observed
+  ev guard PASS "repeated guard restarts: 3 in a row, each with a new epoch and a recreated runtime directory"
+  # §7.64 dispatch, not status: an authorized run through the installed gateway closes accepted after the restarts
+  X="$(authorized_run guardrun 1)"; RUN="${X%% *}"; RD="${X##* }"
+  wait_closed guard "$RUN" 1800
+  facts "$RUN" "$G1/work/facts-guardrun.json" || die guard "facts guardrun"
+  judge guard accepted "$G1/work/facts-guardrun.json" --digest "$RD" --hv-image "$HID" --slot "$SLOT" --host "$SHOST" \
+    || die guard "after the guard restarts an authorized run did not close accepted (lines above)"
+  ev guard PASS "after the guard restarts an authorized run was dispatched and closed accepted"
+  # §7.64 mid-attempt: the guard restarted while an execute attempt's worker runs (its daemon goes with the user manager);
+  # the restarted node recovers before it dispatches, every obligation resolves, nothing is left
+  set_adapters 120 yes allowed; restart_ready guard
+  X="$(authorized_run guardact 2)"; RUN="${X%% *}"; RD="${X##* }"
+  W="$(wait_worker 900 "$RUN")" || die guard "mid-attempt: no worker started within 900 s"
+  ev guard OBSERVED "mid-attempt: worker $W running; restarting the guard"
+  SINCE="$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)"
+  guard_restart_observed
+  ( for _ in $(seq 40); do sleep 60; client reconcile "$RUN" >> "$G1/work/reconcile-guardact.log" 2>&1 || true; done ) & RECON=$!
+  wait_closed guard "$RUN" 2400
+  kill "$RECON" 2>/dev/null || true; wait "$RECON" 2>/dev/null || true
+  facts "$RUN" "$G1/work/facts-guardact.json" || die guard "facts guardact"
+  judge guard restart "$G1/work/facts-guardact.json" --digest "$RD" --since "$SINCE" \
+    || die guard "mid-attempt guard restart: recovery (lines above)"
+  [ -z "$(left_wf)" ] || die guard "mid-attempt guard restart: containers left on the node daemon: $(left_wf)"
+  ev guard PASS "mid-attempt guard restart: the run closed with every attempt terminal, recovery journaled before any dispatch, nothing left"
+  set_adapters 0 yes allowed; restart_ready guard
+  # §7.64 failed start: a user manager that cannot start (fault injected for this uid only, a runtime drop-in under /run,
+  # removed below) must leave the node stopped and the gateway closed, never a ready status
+  local fd="/run/systemd/system/user@$WF_UID.service.d"
+  install -d -m 0755 "$fd"; printf '[Service]\nExecStartPre=/bin/false\n' > "$fd/zz-wf-g1-failstart.conf"; systemctl daemon-reload
+  systemctl restart wellforge-egress-guard.service > "$G1/work/guard-failstart.txt" 2>&1 || true
+  sleep 10
+  local us ns; us="$(systemctl is-active "user@$WF_UID.service" || true)"; ns="$(systemctl is-active wellforge-node.service || true)"
+  rm -f "$fd/zz-wf-g1-failstart.conf"; rmdir "$fd" 2>/dev/null || true; systemctl daemon-reload
+  [ "$us" != active ] && [ "$ns" != active ] && [ "$ns" != activating ] \
+    || die guard "failed start: user@$WF_UID is $us and the node is $ns (the node must not run without its user manager)"
+  ! svc_serving || die guard "failed start: the node reports ready without a user manager"
+  ! client ping > "$G1/work/guard-failstart-ping.json" 2>&1 || die guard "failed start: the gateway still answers (dispatch possible)"
+  ev guard PASS "failed start: user@$WF_UID $us, the node $ns, not serving, the gateway closed (no dispatch); status phase $(status_json | jq_py phase 2>/dev/null || echo unknown)"
+  guard_capture failed-start
+  systemctl start wellforge-node.service || die guard "failed start: starting the node again (it pulls user@$WF_UID and its runtime directory)"
+  wait_for 240 svc_serving || die guard "failed start: the node did not come back ready after the fault was removed"
+  canary_judge > /dev/null || die guard "failed start: the canaries are not proven after the recovery"
+  ev guard PASS "failed start: with the fault removed, starting the node brought user@$WF_UID, its runtime directory and the node back, canaries proven"
   # 4. enforcement loss: the table deleted by root. Within two check intervals plus slack the status is gone and the guard,
   # the user manager (dockerd, slirp4netns, every container) and the node are stopped; nothing of the service identity's
   # network stack runs. The journal names the refusal.

@@ -54,7 +54,7 @@ wiring piece removed and restored, and credential revocation with the service up
 | State (service, 0700) | `/Library/Application Support/WellForge/state` | `/var/lib/wellforge/state` |
 | Gateway IPC (service:ops, 0750) | `/Library/Application Support/WellForge/ipc` | `/run/wellforge` (tmpfiles, setgid 2750) |
 | Container runtime | Lima `vz` VM (4 vCPU, 6 GiB, 20 GiB) with rootless Docker in the guest, run as `_wellforge` | rootless `dockerd` as `wellforge`, a lingering user unit, classic image store from the root-owned `/etc/wellforge/docker-daemon.json` (see "Image store") |
-| Service definitions | LaunchDaemons `dev.wellforge.lima`, `dev.wellforge.node` | `wellforge-node.service` (system), `wellforge-docker.service` (user), the egress guard `wellforge-egress-guard.service`, `wellforge-egress-guard-check.service` and `.timer` (system, root; see "Egress guard"); the user manager's stop-timeout drop-in `user@<uid>.service.d/zz-wellforge-stop-timeout.conf` |
+| Service definitions | LaunchDaemons `dev.wellforge.lima`, `dev.wellforge.node` | `wellforge-node.service` (system), `wellforge-docker.service` (user), the egress guard `wellforge-egress-guard.service`, `wellforge-egress-guard-check.service` and `.timer` (system, root; see "Egress guard"); the user manager's stop-timeout drop-in `user@<uid>.service.d/zz-wellforge-stop-timeout.conf` and the runtime directory's `user-runtime-dir@<uid>.service.d/zz-wellforge-guard.conf` |
 | Credentials | System keychain items, service `dev.wellforge.node`, read by a root bootstrap that drops privileges | `systemd-creds` encrypted files in `/etc/wellforge/credentials`, loaded as one directory (`LoadCredentialEncrypted=wellforge:/etc/wellforge/credentials`) |
 
 The service identity runs the control plane **and** the container runtime: the runtime is the same identity, part of
@@ -340,6 +340,17 @@ nothing else on the guest manages. The host firewall (on macOS, the Mac's) is ne
   `user@.service.d/timeout.conf`. With the
   distribution's 5 s, systemd killed dockerd and containerd mid-shutdown and left rootlesskit and slirp4netns running
   after the unit stopped. Uninstall removes that file, and its directory only if nothing else is in it.
+- **Fresh runtime directory on every guard restart (WF-008C, integration.md §7.64).** The installer also writes
+  `/etc/systemd/system/user-runtime-dir@<uid>.service.d/zz-wellforge-guard.conf` (`PartOf=wellforge-egress-guard.service`),
+  again for the service identity only. A guard restart or stop (fail-closed included) then stops the node, the user
+  manager and, last, `user-runtime-dir@<uid>`, which removes `/run/user/<uid>`; the next start creates it fresh before
+  the user manager starts. On a CI runner a user manager restarted on its predecessor's runtime directory hung 90 s on the
+  distribution's user socket units and failed (§7.63); nothing deletes the directory by hand. The node service now
+  `Requires=` the user manager (it used to only `Wants=` it): a user manager that fails to start or stops takes the node
+  with it, so the node never waits without a runtime while its status names an old phase, and the gateway is closed.
+  After a failed start nothing restarts the node by itself: fix the cause, then `systemctl start wellforge-node.service`
+  (it pulls the user manager and its runtime directory). The guard's wiring check requires both, so an edited or removed
+  drop-in fails closed. Uninstall removes the file, and its directory only if nothing else is in it.
 - **Residual window.** After a root-level change to the table (including a `flush ruleset` by another tool), up to
   about 12 s pass before the check acts: the 5 s interval, timer accuracy and the check's own run. Only root can
   change the table, and root is trusted (D1). Nothing else on the node may manage nftables.

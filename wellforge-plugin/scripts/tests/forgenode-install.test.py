@@ -313,6 +313,7 @@ lsteps = I.plan(lin, lbdir, lcfg, operator=OPERATOR, ids=IDS, definitions=defs_f
 C.check("Linux step order (B8), no canary", compressed(lsteps),
         ["image_store_preflight", "identity", "mkdir", "install_python", "install_release", "write_file",
          "mkdir", "write_file",       # WF-008C §7.60: user@<uid>.service.d and its stop-timeout drop-in
+         "mkdir", "write_file",       # WF-008C §7.64: user-runtime-dir@<uid>.service.d and its PartOf-the-guard drop-in
          "copy_dmi",
          # WF-008C D1 amendment: the egress guard (and its check timer) before the user manager ever starts
          "provision_node", "load_service:egress_guard_unit", "load_service:egress_guard_timer", "enable_linger",
@@ -321,6 +322,7 @@ C.check("Linux step order (B8), with a canary",
         compressed(I.plan(lin, lbdir, lcfg, operator=OPERATOR, ids=IDS, definitions=defs_for(lin), canary_image="sha256:" + "c" * 64)),
         ["image_store_preflight", "identity", "mkdir", "install_python", "install_release", "write_file",
          "mkdir", "write_file",       # WF-008C §7.60: user@<uid>.service.d and its stop-timeout drop-in
+         "mkdir", "write_file",       # WF-008C §7.64: user-runtime-dir@<uid>.service.d and its PartOf-the-guard drop-in
          "copy_dmi",
          "provision_node", "load_service:egress_guard_unit", "load_service:egress_guard_timer", "enable_linger",
          "load_service:docker_user_unit", "require_image_store", "register_runtime",
@@ -336,8 +338,19 @@ C.true("§7.60: no install step writes into the user@ template's drop-in directo
 C.true("§7.60: a darwin plan has no such drop-in", not [s_ for s_ in steps if "user@" in str(s_.args.get("path", ""))])
 _ur = [s_.args["path"] for s_ in I.uninstall_plan(lin, lcfg) if s_.kind == "remove_path"]
 _ue = [s_.args["path"] for s_ in I.uninstall_plan(lin, lcfg) if s_.kind == "remove_empty_dir"]
-C.true("§7.60: uninstall removes our drop-in file, and its directory only if empty (never rmtree: an administrator's "
-       "drop-ins stay)", _dp in _ur and os.path.dirname(_dp) not in _ur and _ue == [os.path.dirname(_dp)])
+_rp = lin.p(EGI.runtime_dir_dropin(lcfg["service"]["uid"]))
+C.true("§7.60/§7.64: uninstall removes our drop-in files, and their directories only if empty (never rmtree: an "
+       "administrator's drop-ins stay)", _dp in _ur and _rp in _ur and os.path.dirname(_dp) not in _ur
+       and os.path.dirname(_rp) not in _ur and _ue == [os.path.dirname(_dp), os.path.dirname(_rp)])
+_rw = [s_ for s_ in lsteps if s_.kind == "write_file" and s_.args["path"] == _rp]
+C.true("§7.64: the runtime-directory drop-in is written for user-runtime-dir@<service uid>.service alone, root 0644, "
+       "PartOf the guard", len(_rw) == 1 and _rw[0].args["mode"] == 0o644
+       and _rw[0].args["content"] == EGI.RUNTIME_DIR_DROPIN_TEXT.encode()
+       and ("/user-runtime-dir@%d.service.d/" % lcfg["service"]["uid"]) in _rp)
+C.true("§7.64: no install step writes into the user-runtime-dir@ template's drop-in directory",
+       not [s_ for s_ in lsteps if "/user-runtime-dir@.service.d" in str(s_.args.get("path", ""))])
+C.true("§7.64: a darwin plan has no runtime-directory drop-in",
+       not [s_ for s_ in steps if "user-runtime-dir@" in str(s_.args.get("path", ""))])
 import tempfile as _tf  # noqa: E402
 _rd = _tf.mkdtemp(prefix="wf-rmempty-")
 _ex = I.StagingExecutor(_rd)

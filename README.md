@@ -245,6 +245,8 @@ domain fronting are not prevented. The node side is integrated:
   default seccomp profile);
 - a new daemon epoch after every same-identity Docker restart, started by the node before it dispatches; epoch canaries
   are numbered by a stored, only-increasing counter, so any number of restarts never reuses a name;
+  every guard restart gives the service user a fresh runtime directory, and the node stops with its user manager
+  instead of waiting without one;
 - one root-owned, single-use authorization per credential-bearing attempt (`forge-node authorize-attempt`), consumed
   once in the run store;
 - delivery of an authorized credential into the isolated worker, with an in-worker digest check;

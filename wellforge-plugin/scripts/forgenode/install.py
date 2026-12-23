@@ -471,6 +471,11 @@ def plan(layout, bundle_dir, cfg, *, operator, ids, definitions=None, authorized
         steps.append(Step("mkdir", path=os.path.dirname(dropin), mode=0o755, **_own(ids, "root", "root")))
         steps.append(Step("write_file", path=dropin, content=EG.USER_STOP_DROPIN_TEXT.encode("utf-8"), mode=0o644,
                           **_own(ids, "root", "root")))
+        # §7.64: the service identity's runtime directory is part of the guard (recreated on every guard restart)
+        rdrop = layout.p(EG.runtime_dir_dropin(svc["uid"]))
+        steps.append(Step("mkdir", path=os.path.dirname(rdrop), mode=0o755, **_own(ids, "root", "root")))
+        steps.append(Step("write_file", path=rdrop, content=EG.RUNTIME_DIR_DROPIN_TEXT.encode("utf-8"), mode=0o644,
+                          **_own(ids, "root", "root")))
     lima = {}
     if plat == "linux":
         steps.append(Step("copy_dmi", source=DMI_SOURCE, path=layout.product_uuid, mode=0o444, **_own(ids, "root", "root")))
@@ -575,6 +580,8 @@ def uninstall_plan(layout, cfg, *, purge_state=False):
         # only our file, then the directory only if nothing else is in it (an administrator's own drop-ins stay); the
         # failed-closed marker (/var/lib/wellforge-egress-guard) is never removed: a reinstall stays failed closed (§7.60)
         steps += [Step("remove_path", path=dropin), Step("remove_empty_dir", path=os.path.dirname(dropin))]
+        rdrop = layout.p(EG.runtime_dir_dropin(svc["uid"]))
+        steps += [Step("remove_path", path=rdrop), Step("remove_empty_dir", path=os.path.dirname(rdrop))]
     for key in sorted(d):
         steps.append(Step("remove_path", path=d[key]))
     if plat == "linux":

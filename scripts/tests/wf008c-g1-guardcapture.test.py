@@ -45,6 +45,9 @@ die() { echo "die $*" >> "$LOG"; exit 1; }
 status_json() { echo '{}'; }
 guard_current_canary() { if [ ! -e "$TMP/can" ]; then : > "$TMP/can"; echo old; else echo "${NEWCAN:-new}"; fi; }
 canary_judge() { echo '{"problems": []}'; [ "${CJ_RC:-0}" = 0 ]; }
+guard_rtdir_id() { local n=0; [ -e "$TMP/rt" ] && n=$(cat "$TMP/rt"); echo $((n + 1)) > "$TMP/rt"
+  if [ "${SAME_RT:-0}" = 1 ]; then echo "0123456789abcdef0123456789abcdef 41"
+  else printf '%032x %d' "$((n + 1))" "$((40 + n))"; fi; }
 N=0
 svc_serving() { N=$((N + 1)); [ "$N" -ge "$READY_AFTER" ]; }
 wait_for() { local i; for i in 1 2 3; do svc_serving && return 0; done; return 1; }
@@ -65,10 +68,12 @@ def run(pb_text, body, ready_after, extra_env=None):
 def scenarios(pb_text, label=""):
     res = {}
     rc, log, err = run(pb_text, "guard_restart_observed", 2)
-    res["ok"] = rc == 0 and "a new epoch runs" in log and "capture restart-ok" in log and "die" not in log and "sampler-stop" in log \
+    res["ok"] = rc == 0 and "a new epoch runs" in log and "runtime directory was recreated" in log and "capture restart-ok" in log and "die" not in log and "sampler-stop" in log \
         and "systemctl restart wellforge-egress-guard.service" in log
     rc, log, err = run(pb_text, "guard_restart_observed", 2, {"NEWCAN": "old"})
     res["same_epoch"] = rc == 1 and "still names the epoch" in log
+    rc, log, err = run(pb_text, "guard_restart_observed", 2, {"SAME_RT": "1"})
+    res["same_rtdir"] = rc == 1 and "runtime directory was not recreated" in log
     rc, log, err = run(pb_text, "guard_restart_observed", 2, {"CJ_RC": "1"})
     res["unproven"] = rc == 1 and "not proven after the restart" in log
     rc, log, err = run(pb_text, "guard_restart_observed", 6)
@@ -107,6 +112,7 @@ def main():
     check("ready in time: restart issued, capture restart-ok, sampler stopped, no die", res["ok"])
     check("ready but the record still names the old epoch: the phase fails", res["same_epoch"])
     check("ready but a canary unproven by provenance: the phase fails", res["unproven"])
+    check("ready but the runtime directory not recreated (same invocation and mount id): the phase fails", res["same_rtdir"])
     check("timeout then ready during the extra observation: recorded as a late recovery, captured, then the phase dies",
           res["late"])
     check("never ready: recorded, captured before die, no intervention (no rescue) inside the observation", res["never"])
@@ -120,10 +126,21 @@ def main():
           st["journals"])
     check("capture is bounded and secret-scanned", st["bounded"])
     phases = open(os.path.join(G1, "g1-phases-b.sh")).read()
-    check("the guard phase restarts the guard only through guard_restart_observed",
+    check("the guard phase restarts the guard only through guard_restart_observed (and the failed-start fault injection)",
           "  guard_restart_observed\n" in phases
-          and len(re.findall(r"systemctl restart wellforge-egress-guard\.service", phases)) == 1
+          and len(re.findall(r"systemctl restart wellforge-egress-guard\.service", phases)) == 2
+          and "systemctl restart wellforge-egress-guard.service > \"$G1/work/guard-failstart.txt\"" in phases
           and "systemctl restart wellforge-egress-guard.service" in phases[phases.index("guard_restart_observed() {"):])
+
+    fs = phases[phases.index("# §7.64 failed start"):phases.index('ev guard PASS "failed start: with the fault removed')]
+    check("failed start: the fault is a runtime drop-in under /run for user@<service uid> only, removed before judging",
+          'fd="/run/systemd/system/user@$WF_UID.service.d"' in fs and 'rm -f "$fd/zz-wf-g1-failstart.conf"' in fs
+          and fs.index('rm -f "$fd/zz-wf-g1-failstart.conf"') < fs.index("die guard \"failed start: user@")
+          and "/etc/systemd" not in fs and "user@.service.d" not in fs)
+    check("failed start: judged by the units, the readiness probe AND a closed gateway (no dispatch), not the status alone",
+          "! svc_serving" in fs and "! client ping" in fs and '[ "$ns" != active ]' in fs)
+    check("dispatch after the restarts and recovery after a mid-attempt guard restart are judged by the run's facts",
+          "judge guard accepted" in phases and "judge guard restart" in phases)
 
     def mutant(desc, old, new, key, kind="scen"):
         assert old in pb, desc
@@ -140,6 +157,7 @@ def main():
     mutant("sampler stopped by name", 'kill "$GUARD_SAMPLER" 2>/dev/null || true', "pkill -f guard-sampler || true",
            "pid_stop", "static")
     mutant("epoch rotation not required", '[ "$(guard_current_canary)" != "$c0" ] ||', 'true ||', "same_epoch")
+    mutant("runtime directory recreation not required", '[ "${r1%% *}" != "${r0%% *}" ] && [ "${r1##* }" != "${r0##* }" ]', 'true', "same_rtdir")
     mutant("exit path without capture", "guard_capture failure-before-rescue; guard_rescue", "guard_rescue", "exit")
     print("\n%d failure(s)" % len(FAILS))
     return 1 if FAILS else 0

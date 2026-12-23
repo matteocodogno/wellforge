@@ -89,9 +89,11 @@ for addr in ("2001:1::1", "2001:1::2", "2001:3::1", "2001:4:112::1", "2001:20::1
 
 
 _UM = "user@%d.service" % UID
-WOK = {"enabled": "enabled", "user_requires": "basic.target %s" % EG.GUARD_UNIT, "node_requires": EG.GUARD_UNIT,
-       "guard_before": "%s %s" % (_UM, EG.NODE_UNIT), "node_after": "network.target %s" % EG.GUARD_UNIT,
-       "reload": {EG.GUARD_UNIT: "no", _UM: "no", EG.NODE_UNIT: "no"}}
+_RD = EG.runtime_dir_unit(UID)
+WOK = {"enabled": "enabled", "user_requires": "basic.target %s" % EG.GUARD_UNIT,
+       "node_requires": "%s %s" % (EG.GUARD_UNIT, _UM), "rtdir_partof": EG.GUARD_UNIT,
+       "guard_before": "%s %s" % (_UM, EG.NODE_UNIT), "node_after": "network.target %s %s" % (EG.GUARD_UNIT, _UM),
+       "reload": {EG.GUARD_UNIT: "no", _UM: "no", EG.NODE_UNIT: "no", _RD: "no"}}
 C.check("wiring: enabled, required by both, ordered before both, reloaded", EG.judge_wiring(WOK, UID), [])
 for desc, ch in (("enabled-runtime is not enabled (a runtime link does not survive a reboot)", {"enabled": "enabled-runtime"}),
                  ("static is not enabled", {"enabled": "static"}),
@@ -99,13 +101,28 @@ for desc, ch in (("enabled-runtime is not enabled (a runtime link does not survi
                  ("the guard not ordered before the user manager (Requires alone starts both in parallel)",
                   {"guard_before": EG.NODE_UNIT}),
                  ("the guard not ordered before the node", {"guard_before": _UM}),
-                 ("the node not ordered after the guard", {"node_after": "network.target"}),
+                 ("the node not ordered after the guard", {"node_after": "network.target %s" % _UM}),
                  ("the guard's loaded config differs from disk (NeedDaemonReload yes)",
                   {"reload": dict(WOK["reload"], **{EG.GUARD_UNIT: "yes"})}),
                  ("the node needs a daemon-reload", {"reload": dict(WOK["reload"], **{EG.NODE_UNIT: "yes"})}),
                  ("NeedDaemonReload unread for the user manager", {"reload": {EG.GUARD_UNIT: "no", EG.NODE_UNIT: "no"}}),
-                 ("a near-miss name in Before", {"guard_before": "%s.bak %s" % (_UM, EG.NODE_UNIT)})):
+                 ("a near-miss name in Before", {"guard_before": "%s.bak %s" % (_UM, EG.NODE_UNIT)}),
+                 # §7.64: the node requires and follows the user manager; the runtime directory is part of the guard
+                 ("the node only Wants the user manager (no Requires)", {"node_requires": EG.GUARD_UNIT}),
+                 ("the node not ordered after the user manager", {"node_after": "network.target %s" % EG.GUARD_UNIT}),
+                 ("the runtime directory not part of the guard", {"rtdir_partof": ""}),
+                 ("the runtime directory's PartOf unreadable", {"rtdir_partof": None}),
+                 ("the runtime directory part of another unit", {"rtdir_partof": "wellforge-node.service"}),
+                 ("another uid's runtime directory part of the guard (a near-miss is not this uid's)",
+                  {"rtdir_partof": "%s.bak" % EG.GUARD_UNIT}),
+                 ("the runtime directory needs a daemon-reload", {"reload": dict(WOK["reload"], **{_RD: "yes"})}),
+                 ("NeedDaemonReload unread for the runtime directory",
+                  {"reload": {EG.GUARD_UNIT: "no", _UM: "no", EG.NODE_UNIT: "no"}})):
     C.check("wiring: %s -> exactly one problem" % desc, len(EG.judge_wiring(dict(WOK, **ch), UID)), 1)
+C.true("§7.64: the runtime-directory drop-in is this uid's alone and names the guard as PartOf",
+       EG.runtime_dir_dropin(UID) == "/etc/systemd/system/user-runtime-dir@%d.service.d/zz-wellforge-guard.conf" % UID
+       and "[Unit]\nPartOf=%s\n" % EG.GUARD_UNIT in EG.RUNTIME_DIR_DROPIN_TEXT
+       and "user-runtime-dir@.service" not in EG.runtime_dir_dropin(UID))
 
 
 for addr, why in (("192.168.5.2", "the Lima host gateway (5.2b)"), ("192.168.5.3", "Lima's host resolver"),
@@ -484,10 +501,11 @@ class Host:
         um = "user@%d.service" % UID
         self.props = {("Requires", um): user_requires if user_requires is not None else "basic.target %s\n" % EG.GUARD_UNIT,
                       ("Requires", EG.NODE_UNIT): node_requires if node_requires is not None else
-                      "sysinit.target %s\n" % EG.GUARD_UNIT,
+                      "sysinit.target %s %s\n" % (EG.GUARD_UNIT, um),
                       ("Before", EG.GUARD_UNIT): "%s %s\n" % (um, EG.NODE_UNIT),
-                      ("After", EG.NODE_UNIT): "network.target %s\n" % EG.GUARD_UNIT}
-        for u in (EG.GUARD_UNIT, um, EG.NODE_UNIT):
+                      ("After", EG.NODE_UNIT): "network.target %s %s\n" % (EG.GUARD_UNIT, um),
+                      ("PartOf", EG.runtime_dir_unit(UID)): "%s\n" % EG.GUARD_UNIT}
+        for u in (EG.GUARD_UNIT, um, EG.NODE_UNIT, EG.runtime_dir_unit(UID)):
             self.props[("NeedDaemonReload", u)] = "no\n"
         self.props.update(props or {})
         self.stop_raises = stop_raises
@@ -674,6 +692,9 @@ for desc, kw in (("the table gone (nft rc 1)", {"nft_list": 1}),
                  ("the guard no longer ordered before the user manager (re-check MEDIUM-1)",
                   {"props": {("Before", EG.GUARD_UNIT): EG.NODE_UNIT + "\n"}}),
                  ("the node no longer ordered after the guard", {"props": {("After", EG.NODE_UNIT): "network.target\n"}}),
+                 ("the runtime directory no longer part of the guard (§7.64)",
+                  {"props": {("PartOf", EG.runtime_dir_unit(UID)): "\n"}}),
+                 ("the node no longer requiring the user manager (§7.64)", {"node_requires": "sysinit.target %s\n" % EG.GUARD_UNIT}),
                  ("a second subordinate range of the account outside the guarded one (review M1)",
                   {"subuid": "wellforge:%d:65536\nwellforge:2000000:65536\n" % SLO}),
                  ("a subordinate range by uid beyond the guarded one", {"subuid": "401:%d:70000\n" % SLO}),

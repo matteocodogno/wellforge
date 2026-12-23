@@ -109,6 +109,25 @@ USER_STOP_DROPIN_TEXT = ("# Managed by forge-node install (WF-008C): the WellFor
 def user_stop_dropin(uid):
     """The drop-in's path, for user@<uid>.service alone."""
     return "/etc/systemd/system/user@%d.service.d/%s" % (int(uid), USER_STOP_DROPIN_NAME)
+
+
+# WF-008C §7.63/§7.64: the service identity's runtime directory (/run/user/<uid>) is part of the guard. A guard restart (or
+# stop, fail-closed included) stops user@<uid> and then user-runtime-dir@<uid> (user@ is ordered after it), and the next
+# start creates a FRESH runtime directory before the user manager starts. A user manager restarted on its predecessor's
+# runtime directory hung 90 s on the distribution's socket units and failed (CI run 51291075592). Nothing is deleted by
+# hand: systemd's own user-runtime-dir@ removes the directory when it stops. This uid only, never the template.
+RUNTIME_DIR_DROPIN_NAME = "zz-wellforge-guard.conf"
+RUNTIME_DIR_DROPIN_TEXT = ("# Managed by forge-node install (WF-008C): the WellForge service identity's runtime directory only.\n"
+                           "[Unit]\nPartOf=%s\n" % GUARD_UNIT)
+
+
+def runtime_dir_unit(uid):
+    return "user-runtime-dir@%d.service" % int(uid)
+
+
+def runtime_dir_dropin(uid):
+    """The drop-in's path, for user-runtime-dir@<uid>.service alone."""
+    return "/etc/systemd/system/%s.d/%s" % (runtime_dir_unit(uid), RUNTIME_DIR_DROPIN_NAME)
 SO_MARK = getattr(socket, "SO_MARK", 36)
 
 
@@ -961,20 +980,25 @@ def split_pending_reload(problems):
 def judge_wiring(w, uid):
     """The guard's boot wiring (security re-review M1 and re-check MEDIUM-1), from `systemctl` answers `w`:
     - `enabled`: is-enabled of the guard, exactly "enabled" (a runtime-only link does not survive a reboot);
-    - `user_requires` / `node_requires`: the loaded Requires of user@<uid> and of the node, each naming the guard;
+    - `user_requires` / `node_requires`: the loaded Requires of user@<uid> and of the node, each naming the guard (the
+      node's also naming user@<uid>: a failed user manager never leaves the node running without a runtime, §7.64);
+    - `rtdir_partof`: the loaded PartOf of user-runtime-dir@<uid>, naming the guard (its restart recreates the runtime
+      directory, §7.64);
     - `guard_before`: the guard's Before, naming user@<uid> and the node; `node_after`: the node's After, naming the guard
       (Requires alone starts them in parallel);
     - `reload`: NeedDaemonReload of the guard, user@<uid> and the node, each exactly "no" (the loaded configuration is the
       one on disk, so the next boot sees the same wiring).
     A value of None means systemctl gave no answer."""
     um = "user@%d.service" % uid
+    rd = runtime_dir_unit(uid)
     out = []
     if w.get("enabled") != "enabled":
         out.append("the guard unit is not enabled (is-enabled: %s)" % (w.get("enabled") or "no answer"))
-    for key, unit, need in (("user_requires", um, (GUARD_UNIT,)), ("node_requires", NODE_UNIT, (GUARD_UNIT,)),
-                            ("guard_before", GUARD_UNIT, (um, NODE_UNIT)), ("node_after", NODE_UNIT, (GUARD_UNIT,))):
+    for key, unit, need in (("user_requires", um, (GUARD_UNIT,)), ("node_requires", NODE_UNIT, (GUARD_UNIT, um)),
+                            ("guard_before", GUARD_UNIT, (um, NODE_UNIT)), ("node_after", NODE_UNIT, (GUARD_UNIT, um)),
+                            ("rtdir_partof", rd, (GUARD_UNIT,))):
         val = w.get(key)
-        prop = key.split("_")[1].capitalize()
+        prop = {"rtdir_partof": "PartOf"}.get(key) or key.split("_")[1].capitalize()
         if val is None:
             out.append("%s %s could not be read" % (unit, prop))
             continue
@@ -987,7 +1011,7 @@ def judge_wiring(w, uid):
         elif val != "no":
             out.append("%s %s (NeedDaemonReload: %s): the loaded wiring may not be the one on disk"
                        % (unit, PENDING_RELOAD, val))
-    if set((w.get("reload") or {})) != {GUARD_UNIT, um, NODE_UNIT}:
+    if set((w.get("reload") or {})) != {GUARD_UNIT, um, NODE_UNIT, rd}:
         out.append("NeedDaemonReload was not read for every unit")
     return out
 
@@ -1004,7 +1028,8 @@ def _wiring(host, uid):
         "enabled": out.strip(),
         "user_requires": _show(host, "Requires", um), "node_requires": _show(host, "Requires", NODE_UNIT),
         "guard_before": _show(host, "Before", GUARD_UNIT), "node_after": _show(host, "After", NODE_UNIT),
-        "reload": {u: _show(host, "NeedDaemonReload", u) for u in (GUARD_UNIT, um, NODE_UNIT)}}, uid)
+        "rtdir_partof": _show(host, "PartOf", runtime_dir_unit(uid)),
+        "reload": {u: _show(host, "NeedDaemonReload", u) for u in (GUARD_UNIT, um, NODE_UNIT, runtime_dir_unit(uid))}}, uid)
 
 
 def subid_ranges(text, name, uid):
