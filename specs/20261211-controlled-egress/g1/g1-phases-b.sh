@@ -116,13 +116,14 @@ guard_failclosed_hold() {
     st="$(systemctl is-active wellforge-egress-guard.service wellforge-egress-guard-check.timer "user@$WF_UID.service" wellforge-node.service | tr '\n' ' ' || true)"
     [ -f "$GUARD_MARKER" ] && [ ! -e "$guard_status_file" ] \
       && units_inactive wellforge-egress-guard.service wellforge-egress-guard-check.timer "user@$WF_UID.service" wellforge-node.service \
+        "user-runtime-dir@$WF_UID.service" && [ ! -d "/run/user/$WF_UID" ] \
       && ! pgrep -u "$WF_UID" -x slirp4netns > /dev/null && ! pgrep -u "$WF_UID" -x rootlesskit > /dev/null \
       && ! pgrep -u "$WF_UID" -x containerd-shim-runc-v2 > /dev/null \
       || die "$step" "the fail-closed state did not hold after $(( (i + 1) * 5 )) s: marker $( [ -f "$GUARD_MARKER" ] && echo present || echo absent ), status $( [ -e "$guard_status_file" ] && echo present || echo absent ), $st, slirp4netns $(pgrep -u "$WF_UID" -x slirp4netns | wc -l), rootlesskit $(pgrep -u "$WF_UID" -x rootlesskit | wc -l)"
   done
   # the timer is stopped too, so no check runs in these 20 s: this proves the stop held (was not replaced); the marker
   # itself is proven by the refused starts below
-  ev "$step" PASS "held 20 s: the marker stays, no status, guard, timer, user@$WF_UID and the node stopped ($st), no slirp4netns, rootlesskit or container shim of the service identity"
+  ev "$step" PASS "held 20 s: the marker stays, no status, guard, timer, user@$WF_UID, user-runtime-dir@$WF_UID (/run/user/$WF_UID gone, §7.64) and the node stopped ($st), no slirp4netns, rootlesskit or container shim of the service identity"
   if systemctl start wellforge-egress-guard.service > /dev/null 2>&1; then die "$step" "a plain guard start re-armed a failed-closed guard"; fi
   journalctl -u wellforge-egress-guard.service -n 20 --no-pager -o cat 2>/dev/null | grep -q 'failed_closed' \
     || die "$step" "the refused guard start does not name failed_closed in its journal"
@@ -159,7 +160,9 @@ guard_restore() {
     || die "$1" "recover refused: $(tail -c 600 "$G1/work/guard-recover-$1.err" | tr '\n' ' ')"
   [ ! -e "$GUARD_MARKER" ] || die "$1" "recover succeeded but the marker is still there"
   wait_for 240 svc_serving || die "$1" "the service did not reach ready after recover: $(status_json | head -c 400)"
-  units_active "${GUARD_UNITS[@]}" "user@$WF_UID.service" wellforge-node.service || die "$1" "after recover a unit is not active"
+  units_active "${GUARD_UNITS[@]}" "user@$WF_UID.service" wellforge-node.service "user-runtime-dir@$WF_UID.service" \
+    || die "$1" "after recover a unit is not active"
+  [ -d "/run/user/$WF_UID" ] && canary_judge > /dev/null || die "$1" "after recover the runtime directory or the canaries are not back"
   fn egress-guard recover > "$G1/work/guard-recover-$1-again.json" 2>&1 || die "$1" "a second recover on a running guard failed"
   ev "$1" PASS "recovered: forge-node egress-guard recover verified enforcement, cleared the marker, the guard, timer, user@$WF_UID and the node ready ($(grep -o 'enforcement verified[^"]*' "$G1/work/guard-recover-$1.err" | head -1 | cut -c1-120))"
 }
@@ -200,7 +203,11 @@ guard_rescue() {
   wait_for 120 svc_serving || true          # the next phase starts on a serving node, or reports its own cause
   ev guard OBSERVED "rescue after a failed phase: $(systemctl is-active wellforge-egress-guard.service "user@$WF_UID.service" wellforge-node.service | tr '\n' ' ')"
 }
-guard_exit() { local rc="$1"; [ "$rc" = 0 ] || { guard_sampler_stop; guard_capture failure-before-rescue; guard_rescue
+# §7.64 security LOW: the failed-start fault (a /run drop-in) is removed on every exit path, not only inline
+guard_fault_clear() { local f="/run/systemd/system/user@${WF_UID:-x}.service.d/zz-wf-g1-failstart.conf"
+  [ -e "$f" ] || return 0; rm -f "$f"; rmdir "${f%/*}" 2>/dev/null || true; systemctl daemon-reload || true
+  ev guard OBSERVED "the failed-start fault drop-in was removed on exit"; }
+guard_exit() { local rc="$1"; guard_fault_clear; [ "$rc" = 0 ] || { guard_sampler_stop; guard_capture failure-before-rescue; guard_rescue
   guard_capture failure-after-rescue; }; on_exit "$rc"; }
 
 # §7.62/§7.63: the guard restart's runtime continuity, recorded durably on success and on every failure path. Root reads
@@ -333,8 +340,9 @@ phase_guard() {
   systemd-analyze verify wellforge-egress-guard.service "user-runtime-dir@$WF_UID.service" "user@$WF_UID.service" \
     wellforge-node.service > "$G1/work/guard-analyze.txt" 2>&1 || true
   ! grep -qi 'cycle' "$G1/work/guard-analyze.txt" || die guard "startup: systemd-analyze reports a cycle: $(grep -i cycle "$G1/work/guard-analyze.txt" | head -3 | tr '\n' ' ')"
-  ! journalctl -b -p warning --no-pager -o cat 2>/dev/null | grep -qi 'ordering cycle' \
-    || die guard "startup: the boot journal names an ordering cycle: $(journalctl -b --no-pager -o cat | grep -i 'ordering cycle' | head -2 | tr '\n' ' ')"
+  journalctl -b -p warning --no-pager -o cat > "$G1/work/guard-boot-warnings.txt" 2>&1 || true
+  ! grep -qi 'ordering cycle' "$G1/work/guard-boot-warnings.txt" \
+    || die guard "startup: the boot journal names an ordering cycle: $(grep -i 'ordering cycle' "$G1/work/guard-boot-warnings.txt" | head -2 | tr '\n' ' ')"
   ev guard PASS "startup: no ordering cycle (systemd-analyze verify of the guard, user-runtime-dir@$WF_UID, user@$WF_UID and the node; the boot journal)"
   doctor_rows > "$G1/work/guard-doctor.txt" || die guard "doctor: $(head -c 300 "$G1/work/guard-doctor.txt")"
   grep -q '^egress_guard|ok|' "$G1/work/guard-doctor.txt" || die guard "doctor egress_guard: $(grep '^egress_guard|' "$G1/work/guard-doctor.txt" | head -1)"
@@ -369,8 +377,9 @@ phase_guard() {
   SINCE="$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)"
   guard_restart_observed
   ( for _ in $(seq 40); do sleep 60; client reconcile "$RUN" >> "$G1/work/reconcile-guardact.log" 2>&1 || true; done ) & RECON=$!
+  trap 'rc=$?; kill "$RECON" 2>/dev/null || true; guard_exit "$rc"' EXIT
   wait_closed guard "$RUN" 2400
-  kill "$RECON" 2>/dev/null || true; wait "$RECON" 2>/dev/null || true
+  kill "$RECON" 2>/dev/null || true; wait "$RECON" 2>/dev/null || true; trap 'guard_exit $?' EXIT
   facts "$RUN" "$G1/work/facts-guardact.json" || die guard "facts guardact"
   judge guard restart "$G1/work/facts-guardact.json" --digest "$RD" --since "$SINCE" \
     || die guard "mid-attempt guard restart: recovery (lines above)"
@@ -382,7 +391,8 @@ phase_guard() {
   local fd="/run/systemd/system/user@$WF_UID.service.d"
   install -d -m 0755 "$fd"; printf '[Service]\nExecStartPre=/bin/false\n' > "$fd/zz-wf-g1-failstart.conf"; systemctl daemon-reload
   systemctl restart wellforge-egress-guard.service > "$G1/work/guard-failstart.txt" 2>&1 || true
-  sleep 10
+  wait_for 60 bash -c "[ \"\$(systemctl is-active user@$WF_UID.service)\" = failed ]" || true
+  sleep 5
   local us ns; us="$(systemctl is-active "user@$WF_UID.service" || true)"; ns="$(systemctl is-active wellforge-node.service || true)"
   rm -f "$fd/zz-wf-g1-failstart.conf"; rmdir "$fd" 2>/dev/null || true; systemctl daemon-reload
   [ "$us" != active ] && [ "$ns" != active ] && [ "$ns" != activating ] \

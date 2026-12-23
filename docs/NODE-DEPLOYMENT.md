@@ -350,7 +350,9 @@ nothing else on the guest manages. The host firewall (on macOS, the Mac's) is ne
   with it, so the node never waits without a runtime while its status names an old phase, and the gateway is closed.
   After a failed start nothing restarts the node by itself: fix the cause, then `systemctl start wellforge-node.service`
   (it pulls the user manager and its runtime directory). The guard's wiring check requires both, so an edited or removed
-  drop-in fails closed. Uninstall removes the file, and its directory only if nothing else is in it.
+  drop-in fails closed. As for `user@<uid>`, a pending daemon-reload of `user-runtime-dir@<uid>` (a distribution update of
+  its template, or a drop-in written but not loaded) also fails closed at apply: run `systemctl daemon-reload`, then
+  `forge-node egress-guard recover`. Uninstall removes the file, and its directory only if nothing else is in it.
 - **Residual window.** After a root-level change to the table (including a `flush ruleset` by another tool), up to
   about 12 s pass before the check acts: the 5 s interval, timer accuracy and the check's own run. Only root can
   change the table, and root is trusted (D1). Nothing else on the node may manage nftables.

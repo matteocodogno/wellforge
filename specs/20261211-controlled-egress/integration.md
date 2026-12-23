@@ -3502,3 +3502,44 @@ So the confirmed cause of the gap is a user-manager start that hangs when it res
 directory, amplified by the node's 300 s runtime wait and its 30 s restart delay. Not proven: why the two `systemctl
 --user` helpers block on the stale directory (the journals hold nothing more), and why the Lima guest (20 such restarts,
 §7.61) never hung. The product is unchanged in this round; a correction needs a product round.
+
+### 7.64 Product round: a fresh runtime directory per guard restart; the node requires its user manager
+
+Operator authorization 2026-12-23: one bounded product round, one targeted diagnostic CI execution, then one full
+integration execution only after the diagnostic one passes; the final protected-PR execution stays reserved; no G1
+guest until the integration run is green.
+
+Product (`forgenode`):
+1. `user-runtime-dir@<uid>.service.d/zz-wellforge-guard.conf` (`PartOf=wellforge-egress-guard.service`), written by the
+   installer for the service identity only (uninstall removes it, and its directory only if empty). A guard restart or
+   stop, fail-closed included, stops the node, `user@<uid>` and then the runtime directory (the distribution orders
+   `user@` after it); the next start creates `/run/user/<uid>` fresh before the user manager. systemd removes the
+   directory; nothing deletes it by hand. PartOf propagates stop and restart only: it starts nothing, so nothing runs
+   before the guard (the guard stays `Before=` `user@<uid>` and the node; `user@<uid>` still requires it).
+2. The node unit `Requires=` (was `Wants=`) and follows `user@<uid>`: a user manager that fails to start or stops takes
+   the node with it; the gateway closes and no status reads ready. After a failed start nothing restarts the node by
+   itself (operator: fix, then `systemctl start wellforge-node.service`).
+3. The guard's wiring judge requires both (node Requires and After `user@<uid>`; the runtime directory PartOf the
+   guard) and `NeedDaemonReload=no` for `user-runtime-dir@<uid>` too: an edited or removed drop-in fails closed.
+4. Docs: `NODE-DEPLOYMENT.md`, `README.md`, `site/index.html`.
+
+Driver (guard phase), all on the installed node through CI: no ordering cycle (`systemd-analyze verify` of the four units
+and the boot journal); the node's Requires/After and the runtime directory's PartOf as loaded, the template untouched;
+every guard restart proves a new epoch, provenance of every canary, and a recreated runtime directory (new
+`user-runtime-dir@<uid>` invocation id and a new `/run/user/<uid>` mount id); three restarts in a row; an authorized run
+accepted after them; a guard restart while an execute attempt's worker runs (judged as the node-restart recovery: every
+attempt terminal, recovery journaled before any dispatch, nothing left); a failed user-manager start (fault: a runtime
+`ExecStartPre=/bin/false` drop-in under `/run` for this uid, removed on every exit path) leaves the node not active, not
+serving and the gateway closed, then starting the node brings everything back; each fail-closed hold now also requires
+the runtime directory stopped and `/run/user/<uid>` gone, each recover requires it back with proven canaries.
+
+Reviews: security CONSISTENT WITH NOTES (no critical/high/medium; LOW: a pending daemon-reload of the runtime-directory
+unit now fails closed like `user@`'s, documented; LOW: the fault drop-in removal moved into the phase's exit handler;
+INFO: identity-process absence across a restart rests on recover's existing check). QE READY WITH NOTES (10 product
+mutants all caught; driver fixes applied: the boot-journal cycle grep reads a file, not a pipe that SIGPIPE could
+invert; the failed-start wait waits for `failed`; the mid-attempt reconcile loop is trapped).
+
+Unresolved, recorded: **reboot** with the new drop-in is not exercised (CI cannot reboot; the wiring judge's
+`enabled`/`NeedDaemonReload` checks and §7.61's reboot-while-failed-closed on the previous bundle are the only evidence)
+and stays for the next G1 window; the ordering semantics are proven only by the CI driver, not by unit tests; why the
+distribution's socket helpers hung on the stale directory (§7.63) is still not explained, only avoided.
