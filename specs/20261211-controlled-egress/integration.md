@@ -3477,3 +3477,28 @@ Tests: `wf008c-g1-canaries.test.py` (16 checks: positive, eight negative control
 judge each caught), `wf008c-g1-guardcapture.test.py` (20 checks: the restart observed on five paths with stubs, static
 safety of the capture, seven mutants caught), `node-diagnostic-workflow.test.py` (8), the egress-guard suite (310). Every
 earlier G1 driver suite passes.
+
+**Diagnostic execution** (node-diagnostic run 51291075592 on 128785d, branch `diagnostic/node-wf008c-763`; the only CI
+execution of this round): `forgenode-linux-e2e` passed in full. That runner's image already listed the stub alone, so the
+real negative control recorded "nothing to refuse"; the three-nameserver shape of §7.62 is covered by the unit negative
+only. `forgenode-installed-acceptance`: 199 PASS, 1 FAIL (the guard restart, 441 s to ready). Every later phase passed,
+including tamper, wiring, k7, revoke and 5.7 with the provenance judge ("one running, the record's current; 1 earlier
+exited, journaled; unproven none").
+
+The captured journals (`guard-restart-timeout`) give the sequence of the CI-only gap:
+
+1. 09:00:57 the guard restart stops the node, then `user@300` (dockerd shut down, one container killed after 10 s); 09:01:09
+   the guard restarts. `user-runtime-dir@300` is **not** stopped: `/run/user/300` stays, with the old manager's, dbus's,
+   gnupg's and the rootless Docker daemon's entries.
+2. 09:01:11 the new `user@300` starts. Its default target pulls the distribution's user socket units; the control
+   processes of two of them (`dbus.socket`, `gpg-agent-ssh.socket`, both a `systemctl --user` helper) never finish. No
+   other line is logged. 09:02:41 the start times out (the 90 s default), the helpers are SIGKILLed, `user@300` fails,
+   `user-runtime-dir@300` is stopped.
+3. The node does not require the user manager: it started at 09:02:42, waited its 300 s for the runtime, exited 75; 30 s
+   later its restart pulled `user-runtime-dir@300` and `user@300` again, with a **fresh** `/run/user/300`: the same two
+   socket units' helpers finished at once and the manager was up in 916 ms; ready at 441 s.
+
+So the confirmed cause of the gap is a user-manager start that hangs when it restarts on the previous manager's runtime
+directory, amplified by the node's 300 s runtime wait and its 30 s restart delay. Not proven: why the two `systemctl
+--user` helpers block on the stale directory (the journals hold nothing more), and why the Lima guest (20 such restarts,
+§7.61) never hung. The product is unchanged in this round; a correction needs a product round.
