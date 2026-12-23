@@ -3573,3 +3573,32 @@ integration run was therefore NOT dispatched (operator condition: only after the
   the InvocationID change and the journal's Stopped/Started lines for `user-runtime-dir@300` between the
   two samples. A regression test with negative controls (file survives; no Stopped line; unchanged
   InvocationID). Needs operator approval, plus one more targeted diagnostic run, before integration.
+
+#### 7.64.2 Driver-only round: recreation proven by marker, invocation and PID 1's journal; targeted run 51389927804 PASS
+
+Operator-approved driver-only round (no product change, no criterion changed), commits cc2b8f0 and 429cf50.
+
+- The mount-id comparison is replaced by three independent facts: a unique (128 random bits), exclusively created,
+  root-owned 0600 synthetic marker in `/run/user/<uid>` that must be gone after the restart; a new InvocationID of
+  `user-runtime-dir@<uid>`; and the helper's `rtdircycle` judge, which requires PID 1's own journal records (trusted
+  `_PID=1`, `UNIT=` the unit), read after a cursor taken before the restart, to show the old invocation's completed stop
+  job strictly before the new invocation's completed start job. The marker is removed on every exit path, only at its
+  exact path. Tests: `wf008c-g1-rtdir.test.py` (19 checks, 4 judge mutants caught) and new negatives in
+  `wf008c-g1-guardcapture.test.py` (marker survives, unchanged invocation, journal never ordered, marker written late).
+- Independent QE audit of all remaining assertions (identifier reuse, lifetimes, ordering, transient state): READY WITH
+  NOTES. One MEDIUM fixed: the "no container shim" checks used `pgrep -x containerd-shim-runc-v2`, which can never match
+  because the kernel comm is truncated to 15 characters, so they were vacuous; now matched by the comm `containerd-shim`
+  (command names only), with a static check that no `pgrep -x` pattern in the driver exceeds 15 characters. One LOW
+  fixed: the marker is never re-owned (no chown that a symlink swap could redirect) and must not be a symlink.
+- Full local checks on 429cf50 passed (4 skipped as usual).
+- Targeted run 51389927804 on 429cf50 (node jobs only): both jobs success; installed acceptance 274 PASS, 0 FAIL. Four
+  guard restarts, each ready in 17-18 s, each with a new epoch, canaries proven by provenance and the runtime directory
+  proven recreated; an authorized run dispatched and closed accepted after the restarts; the mid-attempt restart closed
+  with recovery journaled before any dispatch; failed start kept the node inactive with the gateway closed, then
+  recovered; fail-closed holds and `recover` (including its negative control) passed; the active-run loss left no shim
+  or slirp4netns. No `user@300` stop or start timed out in any capture (the user `gpg-agent-ssh.socket` fails at once
+  and does not block). This is the first evidence that the four-minute gap no longer occurs on CI; it is four restarts
+  on one runner, not a proof for every environment.
+- Still open: a literal reboot is not exercised in CI (no reboot step exists there); it belongs to the next G1 window.
+  The mechanism of the original stale-runtime-dir hang remains unexplained (§7.64).
+- The full integration run 51396241879 on 429cf50, dispatched as authorized: success (65 jobs succeeded, 3 skipped as usual: Homebrew formula, prompt evals, release guard). The final-PR run stays reserved.
