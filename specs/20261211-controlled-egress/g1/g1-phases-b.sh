@@ -118,7 +118,7 @@ guard_failclosed_hold() {
       && units_inactive wellforge-egress-guard.service wellforge-egress-guard-check.timer "user@$WF_UID.service" wellforge-node.service \
         "user-runtime-dir@$WF_UID.service" && [ ! -d "/run/user/$WF_UID" ] \
       && ! pgrep -u "$WF_UID" -x slirp4netns > /dev/null && ! pgrep -u "$WF_UID" -x rootlesskit > /dev/null \
-      && ! pgrep -u "$WF_UID" -x containerd-shim-runc-v2 > /dev/null \
+      && ! guard_shim_running \
       || die "$step" "the fail-closed state did not hold after $(( (i + 1) * 5 )) s: marker $( [ -f "$GUARD_MARKER" ] && echo present || echo absent ), status $( [ -e "$guard_status_file" ] && echo present || echo absent ), $st, slirp4netns $(pgrep -u "$WF_UID" -x slirp4netns | wc -l), rootlesskit $(pgrep -u "$WF_UID" -x rootlesskit | wc -l)"
   done
   # the timer is stopped too, so no check runs in these 20 s: this proves the stop held (was not replaced); the marker
@@ -276,12 +276,15 @@ print((json.load(open(r[0])).get("canary") or {}).get("id", "") if len(r) == 1 e
 # (2) user-runtime-dir@<uid> has a new InvocationID; (3) PID 1's journal records, after a cursor taken before the
 # restart, the stop job of the old invocation finishing BEFORE the start job of the new one (judged by the helper).
 GUARD_MARK=""
+# §7.64.1 QE: pgrep -x compares the kernel comm, truncated to 15 characters, so "containerd-shim-runc-v2" never matched;
+# the shim's comm is "containerd-shim". Command names only, never argv.
+guard_shim_running() { ps -u "$WF_UID" -o comm= 2>/dev/null | grep -qx 'containerd-shim'; }
 guard_rtdir_inv() { systemctl show -p InvocationID --value "user-runtime-dir@$WF_UID.service" 2>/dev/null; }
 guard_rtdir_mark() { local tok
   tok="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"; [[ "$tok" =~ ^[0-9a-f]{32}$ ]] || return 1
   GUARD_MARK="/run/user/$WF_UID/.wf-g1-rtdir-$tok"
   ( set -C; umask 077; printf 'wf-g1 synthetic runtime-directory marker %s\n' "$tok" > "$GUARD_MARK" ) || return 1
-  chown 0:0 "$GUARD_MARK" && [ "$(stat -c '%u %g %a %F' "$GUARD_MARK")" = "0 0 600 regular file" ]
+  [ ! -L "$GUARD_MARK" ] && [ "$(stat -c '%u %g %a %F' "$GUARD_MARK")" = "0 0 600 regular file" ]   # created by root: already 0:0, never re-owned
 }
 guard_mark_present() { [ -n "$GUARD_MARK" ] && { [ -e "$GUARD_MARK" ] || [ -L "$GUARD_MARK" ]; }; }
 guard_mark_clear() { [[ "$GUARD_MARK" =~ ^/run/user/[0-9]+/\.wf-g1-rtdir-[0-9a-f]{32}$ ]] || return 0
@@ -496,7 +499,7 @@ phase_guard() {
   nft delete table $EGT || die guard "active-run loss: nft delete table"
   gone=no; for ((n = 0; n < 40; n++)); do
     if [ ! -e "$guard_status_file" ] && units_inactive wellforge-egress-guard.service "user@$WF_UID.service" wellforge-node.service \
-       && ! pgrep -u "$WF_UID" -x slirp4netns > /dev/null && ! pgrep -u "$WF_UID" -x containerd-shim-runc-v2 > /dev/null; then
+       && ! pgrep -u "$WF_UID" -x slirp4netns > /dev/null && ! guard_shim_running; then
       gone=yes; break; fi; sleep 1; done
   [ "$gone" = yes ] || die guard "active-run loss: not fail-closed within 40 s: $(systemctl is-active wellforge-egress-guard.service "user@$WF_UID.service" wellforge-node.service | tr '\n' ' ')"
   ev guard PASS "active-run loss: within ${n} s the guard, user@$WF_UID and the node stopped, no container shim or slirp4netns of the service identity runs (the held worker is gone)"

@@ -162,6 +162,19 @@ def main():
     check("the marker is unique (128 random bits), created exclusively (noclobber), root-owned 0600, synthetic content",
           "/dev/urandom" in mk and "set -C" in mk and "umask 077" in mk and '"0 0 600 regular file"' in mk
           and "synthetic" in mk)
+    def long_pgrep(texts):
+        return [m for t in texts for m in re.findall(r"pgrep[^|;&\n]*?-x\s+'?\"?([A-Za-z0-9_.@-]+)", t) if len(m) > 15]
+    drv = [open(os.path.join(G1, f)).read() for f in ("g1-guest.sh", "g1-phases-a.sh", "g1-phases-b.sh")]
+    check("no pgrep -x pattern longer than the kernel's 15-character comm anywhere in the driver (it could never match)",
+          long_pgrep(drv) == [])
+    check("NEGATIVE mutant caught: a 23-character pgrep -x pattern is reported",
+          long_pgrep(['! pgrep -u "$WF_UID" -x containerd-shim-runc-v2 > /dev/null']) == ["containerd-shim-runc-v2"])
+    check("the shim is matched by its truncated comm, command names only",
+          "guard_shim_running() { ps -u \"$WF_UID\" -o comm= 2>/dev/null | grep -qx 'containerd-shim'; }" in phases
+          and phases.count("! guard_shim_running") == 2)
+    mk2 = phases[phases.index("guard_rtdir_mark() {"):phases.index("guard_mark_present() {")]
+    check("the marker is never chowned (a symlink swap cannot redirect a chown) and must not be a symlink",
+          "chown" not in mk2 and '[ ! -L "$GUARD_MARK" ]' in mk2)
     check("dispatch after the restarts and recovery after a mid-attempt guard restart are judged by the run's facts",
           "judge guard accepted" in phases and "judge guard restart" in phases)
 
