@@ -3543,3 +3543,33 @@ Unresolved, recorded: **reboot** with the new drop-in is not exercised (CI canno
 `enabled`/`NeedDaemonReload` checks and §7.61's reboot-while-failed-closed on the previous bundle are the only evidence)
 and stays for the next G1 window; the ordering semantics are proven only by the CI driver, not by unit tests; why the
 distribution's socket helpers hung on the stale directory (§7.63) is still not explained, only avoided.
+
+#### 7.64.1 Targeted diagnostic run 51372551851 on bb7fc08: FAIL (driver proxy), product fix behaved as intended
+
+The one authorized targeted run (branch `diagnostic/node-wf008c-764`, node jobs only) ended non-green:
+`forgenode-linux-e2e` passed; `forgenode-installed-acceptance` recorded 202 PASS and 1 FAIL. The full
+integration run was therefore NOT dispatched (operator condition: only after the targeted run passes).
+
+- Passed before the failure: every startup wiring check (the node Requires and follows `user@300`;
+  `user-runtime-dir@300` PartOf the guard through its own root 0644 drop-in, template untouched; no ordering
+  cycle in `systemd-analyze verify` or the boot journal; doctor ok), the node restart, and the first guard
+  restart: ready in about 17 s, a new epoch, every canary proven by provenance.
+- The FAIL: "the runtime directory was not recreated (invocation and mount id before: f9e3… 62, after:
+  4737… 62)". The InvocationID of `user-runtime-dir@300` changed; the mount id of `/run/user/300` did not.
+- The durable capture (`guard-restart-ok-…/system-units.log`) shows the intended sequence, in order:
+  Stopping/Stopped `user@300` (11.2 s, inside its 30 s stop timeout), Stopping/"Deactivated successfully"/
+  Stopped `user-runtime-dir@300` (its ExecStop is `systemd-user-runtime-dir stop`, which unmounts the
+  directory), Starting/Finished `user-runtime-dir@300` 1.5 ms later, then Starting/Started `user@300`;
+  the new manager reported "Startup finished in 714ms". There was no 90 s helper hang this time (no
+  "timed out" or "Failed with result" for `user@300`), unlike every hang in §7.62/§7.63.
+- Reading: the directory was recreated, and the proxy was wrong. Linux mount ids are allocated from an id
+  allocator that hands back the lowest free id, so an unmount followed 1.5 ms later by a mount reuses the
+  same id. The QE note that reuse was unlikely was mistaken; I accepted it without checking. This is a
+  driver defect, not a product one. It is not yet proof that the four-minute gap is resolved: one clean
+  restart is one sample, and the later restart cases (three in a row, mid-attempt, failed start,
+  fail-closed hold and recovery) never ran because the phase stopped.
+- Proposed correction (driver only, not applied): replace the mount-id comparison with a root-owned probe
+  file written into `/run/user/300` before the restart, which must be absent afterwards, together with
+  the InvocationID change and the journal's Stopped/Started lines for `user-runtime-dir@300` between the
+  two samples. A regression test with negative controls (file survives; no Stopped line; unchanged
+  InvocationID). Needs operator approval, plus one more targeted diagnostic run, before integration.
