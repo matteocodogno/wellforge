@@ -1233,6 +1233,50 @@ def k3_events_judge(text, granted, ungranted, refused, worker):
 
 
 # ── §7.62: the runtime's canaries, judged by ownership provenance (not by names or counts alone) ──────────────────
+
+# §7.64.1: PID 1's own journal records of one runtime-directory cycle. Only entries whose trusted _PID is 1 and whose
+# UNIT is the given unit count; the stop job of the OLD invocation must be recorded done strictly before the start job
+# of the NEW one (journal sequence number when the entries share a sequence id, else the order journalctl returned).
+# A job record is recognised by systemd's message id or by its JOB_TYPE/JOB_RESULT fields (both written by PID 1).
+UNIT_STOPPED, UNIT_STARTED = "9d1aaa27d60140bd96365438aad20286", "39f53479d3a045ac8e11786248231fbf"
+
+
+def rtdir_cycle(unit, inv0, inv1, journal_lines):
+    hexid = re.compile(r"^[0-9a-f]{32}$")
+    if not (hexid.match(inv0 or "") and hexid.match(inv1 or "")):
+        return ["an invocation id is not 32 hex characters (%r, %r)" % (inv0, inv1)]
+    if inv0 == inv1:
+        return ["the invocation did not change (%s)" % inv0[:8]]
+    stops, starts, ids = [], [], set()
+    for pos, line in enumerate(journal_lines):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            return ["an unreadable journal line at %d" % pos]
+        if str(e.get("_PID")) != "1" or e.get("UNIT") != unit:
+            continue
+        mid, jt, jr = e.get("MESSAGE_ID"), e.get("JOB_TYPE"), e.get("JOB_RESULT")
+        seq = (e.get("__SEQNUM_ID"), int(e["__SEQNUM"])) if str(e.get("__SEQNUM", "")).isdigit() else None
+        ids.add(seq[0] if seq else None)
+        rec = (seq[1] if seq else None, pos, e.get("INVOCATION_ID"))
+        if mid == UNIT_STOPPED or (jt == "stop" and jr == "done"):
+            stops.append(rec)
+        elif mid == UNIT_STARTED or (jt == "start" and jr == "done"):
+            starts.append(rec)
+    stop = [r for r in stops if r[2] == inv0]
+    start = [r for r in starts if r[2] == inv1]
+    if len(stop) != 1:
+        return ["PID 1 recorded %d completed stop job(s) of the old invocation %s (one expected)" % (len(stop), inv0[:8])]
+    if len(start) != 1:
+        return ["PID 1 recorded %d completed start job(s) of the new invocation %s (one expected)" % (len(start), inv1[:8])]
+    order = 0 if (len(ids) == 1 and None not in ids) else 1
+    if not stop[0][order] < start[0][order]:
+        return ["the old invocation's stop is not recorded before the new invocation's start"]
+    return []
+
 def canary_provenance(record, journal_lines, containers):
     """`record` is the runtime's runtime.json, `journal_lines` its rt.journal lines, `containers` the daemon's inspect of
     every container carrying the canary role or a canary name. Exactly one canary runs, and it is the record's current
@@ -1345,6 +1389,11 @@ def main(argv):
     s.add_argument("--parent", type=int)
     s.add_argument("--seconds", type=float, default=7200)
     s.add_argument("paths", nargs="+")
+    s = sub.add_parser("rtdircycle")
+    s.add_argument("--unit", required=True)
+    s.add_argument("--inv0", required=True)
+    s.add_argument("--inv1", required=True)
+    s.add_argument("--journal", required=True)
     s = sub.add_parser("canaries")
     s.add_argument("--record", required=True)
     s.add_argument("--journal", required=True)
@@ -1356,6 +1405,10 @@ def main(argv):
     s.add_argument("--t1", type=float, required=True)
     s.add_argument("--require", action="append", default=[])
     a = ap.parse_args(argv)
+    if a.cmd == "rtdircycle":
+        problems = rtdir_cycle(a.unit, a.inv0, a.inv1, open(a.journal).read().splitlines())
+        print(json.dumps({"problems": problems}))
+        return 1 if problems else 0
     if a.cmd == "canaries":
         with open(a.inspect) as f:
             raw = f.read().strip()

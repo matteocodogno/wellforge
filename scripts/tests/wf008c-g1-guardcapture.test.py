@@ -45,9 +45,14 @@ die() { echo "die $*" >> "$LOG"; exit 1; }
 status_json() { echo '{}'; }
 guard_current_canary() { if [ ! -e "$TMP/can" ]; then : > "$TMP/can"; echo old; else echo "${NEWCAN:-new}"; fi; }
 canary_judge() { echo '{"problems": []}'; [ "${CJ_RC:-0}" = 0 ]; }
-guard_rtdir_id() { local n=0; [ -e "$TMP/rt" ] && n=$(cat "$TMP/rt"); echo $((n + 1)) > "$TMP/rt"
-  if [ "${SAME_RT:-0}" = 1 ]; then echo "0123456789abcdef0123456789abcdef 41"
-  else printf '%032x %d' "$((n + 1))" "$((40 + n))"; fi; }
+guard_rtdir_inv() { local n=0; [ -e "$TMP/rt" ] && n=$(cat "$TMP/rt"); echo $((n + 1)) > "$TMP/rt"
+  if [ "${SAME_RT:-0}" = 1 ]; then echo "0123456789abcdef0123456789abcdef"; else printf '%032x\n' "$((n + 1))"; fi; }
+guard_rtdir_mounted() { true; }
+guard_rtdir_mark() { GUARD_MARK="$TMP/mark"; : > "$GUARD_MARK"; echo "mark" >> "$LOG"; }
+guard_rtdir_cursor() { echo "s=cursor"; }
+guard_rtdir_judge() { echo "rtjudge $1 $2 $3" >> "$LOG"; [ "${RTJ_RC:-0}" = 0 ]; }
+# the restart removes the marker with the runtime directory, unless the test keeps it
+systemctl() { echo "systemctl $*" >> "$LOG"; [ "$*" = "restart wellforge-egress-guard.service" ] && [ "${KEEP_MARK:-0}" != 1 ] && rm -f "$TMP/mark"; return 0; }
 N=0
 svc_serving() { N=$((N + 1)); [ "$N" -ge "$READY_AFTER" ]; }
 wait_for() { local i; for i in 1 2 3; do svc_serving && return 0; done; return 1; }
@@ -73,7 +78,14 @@ def scenarios(pb_text, label=""):
     rc, log, err = run(pb_text, "guard_restart_observed", 2, {"NEWCAN": "old"})
     res["same_epoch"] = rc == 1 and "still names the epoch" in log
     rc, log, err = run(pb_text, "guard_restart_observed", 2, {"SAME_RT": "1"})
-    res["same_rtdir"] = rc == 1 and "runtime directory was not recreated" in log
+    res["same_rtdir"] = rc == 1 and "has no new invocation" in log
+    rc, log, err = run(pb_text, "guard_restart_observed", 2, {"KEEP_MARK": "1"})
+    res["mark_kept"] = rc == 1 and "the synthetic marker survived" in log
+    rc, log, err = run(pb_text, "guard_restart_observed", 2, {"RTJ_RC": "1"})
+    res["journal_bad"] = rc == 1 and "does not show the old runtime directory stopped" in log and log.count("rtjudge") == 15
+    rc, log, err = run(pb_text, "guard_restart_observed", 2)
+    res["order"] = "mark" in log and log.index("mark") < log.index("systemctl restart wellforge-egress-guard.service") \
+        and "rtjudge s=cursor" in log
     rc, log, err = run(pb_text, "guard_restart_observed", 2, {"CJ_RC": "1"})
     res["unproven"] = rc == 1 and "not proven after the restart" in log
     rc, log, err = run(pb_text, "guard_restart_observed", 6)
@@ -112,7 +124,10 @@ def main():
     check("ready in time: restart issued, capture restart-ok, sampler stopped, no die", res["ok"])
     check("ready but the record still names the old epoch: the phase fails", res["same_epoch"])
     check("ready but a canary unproven by provenance: the phase fails", res["unproven"])
-    check("ready but the runtime directory not recreated (same invocation and mount id): the phase fails", res["same_rtdir"])
+    check("ready but user-runtime-dir has the same invocation: the phase fails", res["same_rtdir"])
+    check("ready but the synthetic marker survived the restart: the phase fails", res["mark_kept"])
+    check("ready but PID 1's journal never shows stop-before-start: retried 15 times, then the phase fails", res["journal_bad"])
+    check("the marker is written and the journal cursor taken before the restart command", res["order"])
     check("timeout then ready during the extra observation: recorded as a late recovery, captured, then the phase dies",
           res["late"])
     check("never ready: recorded, captured before die, no intervention (no rescue) inside the observation", res["never"])
@@ -139,6 +154,14 @@ def main():
           and "/etc/systemd" not in fs and "user@.service.d" not in fs)
     check("failed start: judged by the units, the readiness probe AND a closed gateway (no dispatch), not the status alone",
           "! svc_serving" in fs and "! client ping" in fs and '[ "$ns" != active ]' in fs)
+    mc = phases[phases.index("guard_mark_clear() {"):phases.index("guard_rtdir_cursor() {")]
+    check("the marker is removed on every exit path, only at its exact unique path (no glob, no other file)",
+          "guard_exit() { local rc=\"$1\"; guard_fault_clear; guard_mark_clear;" in phases
+          and "^/run/user/[0-9]+/\\.wf-g1-rtdir-[0-9a-f]{32}$" in mc and 'rm -f -- "$GUARD_MARK"' in mc and "*" not in mc)
+    mk = phases[phases.index("guard_rtdir_mark() {"):phases.index("guard_mark_present() {")]
+    check("the marker is unique (128 random bits), created exclusively (noclobber), root-owned 0600, synthetic content",
+          "/dev/urandom" in mk and "set -C" in mk and "umask 077" in mk and '"0 0 600 regular file"' in mk
+          and "synthetic" in mk)
     check("dispatch after the restarts and recovery after a mid-attempt guard restart are judged by the run's facts",
           "judge guard accepted" in phases and "judge guard restart" in phases)
 
@@ -157,7 +180,10 @@ def main():
     mutant("sampler stopped by name", 'kill "$GUARD_SAMPLER" 2>/dev/null || true', "pkill -f guard-sampler || true",
            "pid_stop", "static")
     mutant("epoch rotation not required", '[ "$(guard_current_canary)" != "$c0" ] ||', 'true ||', "same_epoch")
-    mutant("runtime directory recreation not required", '[ "${r1%% *}" != "${r0%% *}" ] && [ "${r1##* }" != "${r0##* }" ]', 'true', "same_rtdir")
+    mutant("new invocation not required", '[ "$r1" != "$r0" ] \\\n', 'true \\\n', "same_rtdir")
+    mutant("marker survival not checked", '! guard_mark_present || die guard', 'true || die guard', "mark_kept")
+    mutant("journal order not judged", 'until guard_rtdir_judge "$jc" "$r0" "$r1" "$rj"', 'until true', "journal_bad")
+    mutant("marker written after the restart", '  guard_rtdir_mark || die guard', '  true || die guard', "order")
     mutant("exit path without capture", "guard_capture failure-before-rescue; guard_rescue", "guard_rescue", "exit")
     print("\n%d failure(s)" % len(FAILS))
     return 1 if FAILS else 0

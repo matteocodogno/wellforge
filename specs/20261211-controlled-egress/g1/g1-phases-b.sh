@@ -207,7 +207,7 @@ guard_rescue() {
 guard_fault_clear() { local f="/run/systemd/system/user@${WF_UID:-x}.service.d/zz-wf-g1-failstart.conf"
   [ -e "$f" ] || return 0; rm -f "$f"; rmdir "${f%/*}" 2>/dev/null || true; systemctl daemon-reload || true
   ev guard OBSERVED "the failed-start fault drop-in was removed on exit"; }
-guard_exit() { local rc="$1"; guard_fault_clear; [ "$rc" = 0 ] || { guard_sampler_stop; guard_capture failure-before-rescue; guard_rescue
+guard_exit() { local rc="$1"; guard_fault_clear; guard_mark_clear; [ "$rc" = 0 ] || { guard_sampler_stop; guard_capture failure-before-rescue; guard_rescue
   guard_capture failure-after-rescue; }; on_exit "$rc"; }
 
 # §7.62/§7.63: the guard restart's runtime continuity, recorded durably on success and on every failure path. Root reads
@@ -270,14 +270,37 @@ r = glob.glob("/var/lib/wellforge/state/runtimes/*/runtime.json")
 print((json.load(open(r[0])).get("canary") or {}).get("id", "") if len(r) == 1 else "")'; }
 # §7.64: the runtime directory's identity: user-runtime-dir@<uid>'s invocation and the mount id of /run/user/<uid> (a fresh
 # tmpfs has a new one). Root reads only (systemctl show, /proc/self/mountinfo).
-guard_rtdir_id() {
-  printf '%s %s' "$(systemctl show -p InvocationID --value "user-runtime-dir@$WF_UID.service" 2>/dev/null)" \
-    "$(awk -v m="/run/user/$WF_UID" '$5 == m {print $1}' /proc/self/mountinfo | tail -1)"
+# §7.64.1: the runtime directory's recreation is proven by three independent facts, never by an identifier the kernel may
+# reuse (a mount id is handed back as the lowest free one, so an unmount and a remount 1.5 ms apart keep the same number):
+# (1) a unique root-owned synthetic marker written into /run/user/<uid> before the restart is gone afterwards;
+# (2) user-runtime-dir@<uid> has a new InvocationID; (3) PID 1's journal records, after a cursor taken before the
+# restart, the stop job of the old invocation finishing BEFORE the start job of the new one (judged by the helper).
+GUARD_MARK=""
+guard_rtdir_inv() { systemctl show -p InvocationID --value "user-runtime-dir@$WF_UID.service" 2>/dev/null; }
+guard_rtdir_mark() { local tok
+  tok="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"; [[ "$tok" =~ ^[0-9a-f]{32}$ ]] || return 1
+  GUARD_MARK="/run/user/$WF_UID/.wf-g1-rtdir-$tok"
+  ( set -C; umask 077; printf 'wf-g1 synthetic runtime-directory marker %s\n' "$tok" > "$GUARD_MARK" ) || return 1
+  chown 0:0 "$GUARD_MARK" && [ "$(stat -c '%u %g %a %F' "$GUARD_MARK")" = "0 0 600 regular file" ]
+}
+guard_mark_present() { [ -n "$GUARD_MARK" ] && { [ -e "$GUARD_MARK" ] || [ -L "$GUARD_MARK" ]; }; }
+guard_mark_clear() { [[ "$GUARD_MARK" =~ ^/run/user/[0-9]+/\.wf-g1-rtdir-[0-9a-f]{32}$ ]] || return 0
+  if guard_mark_present; then rm -f -- "$GUARD_MARK"; ev guard OBSERVED "the runtime-directory marker was removed on exit"; fi; }
+guard_rtdir_cursor() { journalctl -q -n 1 --show-cursor -o cat 2>/dev/null | sed -n 's/^-- cursor: //p' | tail -1; }
+guard_rtdir_mounted() { [ "$(findmnt -n -o FSTYPE --mountpoint "/run/user/$WF_UID" 2>/dev/null)" = tmpfs ] \
+  && [ "$(stat -c '%u %a' "/run/user/$WF_UID" 2>/dev/null)" = "$WF_UID 700" ]; }
+# $1 cursor, $2 old invocation, $3 new invocation, $4 output file; the journal is read after the cursor only
+guard_rtdir_judge() {
+  journalctl --after-cursor "$1" -u "user-runtime-dir@$WF_UID.service" -o json > "$4" 2>/dev/null || true
+  /usr/bin/python3 -I "$HELPER" rtdircycle --unit "user-runtime-dir@$WF_UID.service" --inv0 "$2" --inv1 "$3" --journal "$4"
 }
 guard_restart_observed() {
-  local t0 t1 extra=0 c0 cj r0 r1
+  local t0 t1 extra=0 c0 cj r0 r1 jc rj n
   c0="$(guard_current_canary)"; [ -n "$c0" ] || die guard "guard restart: no current canary in the runtime record before the restart"
-  r0="$(guard_rtdir_id)"; [[ "$r0" =~ ^[0-9a-f]{32}\ [0-9]+$ ]] || die guard "guard restart: the runtime directory's identity before the restart is unreadable ($r0)"
+  r0="$(guard_rtdir_inv)"; [[ "$r0" =~ ^[0-9a-f]{32}$ ]] || die guard "guard restart: the runtime directory's invocation before the restart is unreadable ($r0)"
+  guard_rtdir_mounted || die guard "guard restart: /run/user/$WF_UID is not the identity's own tmpfs before the restart"
+  guard_rtdir_mark || die guard "guard restart: the synthetic runtime-directory marker could not be created root-owned 0600"
+  jc="$(guard_rtdir_cursor)"; [ -n "$jc" ] || die guard "guard restart: no journal cursor before the restart"
   guard_sampler_start restart; sleep 4
   t0="$(date +%s)"
   systemctl restart wellforge-egress-guard.service || { guard_sampler_stop; guard_capture restart-command-failed; die guard "systemctl restart of the guard"; }
@@ -289,10 +312,19 @@ guard_restart_observed() {
     cj="$(canary_judge)" || die guard "guard restart: the canaries are not proven after the restart: $(printf '%s' "$cj" | head -c 600)"
     [ "$(guard_current_canary)" != "$c0" ] || die guard "guard restart: the runtime record still names the epoch from before the restart"
     ev guard PASS "guard restart: a new epoch runs (the record's current canary changed) and every canary is proven by provenance"
-    r1="$(guard_rtdir_id)"
-    [[ "$r1" =~ ^[0-9a-f]{32}\ [0-9]+$ ]] && [ "${r1%% *}" != "${r0%% *}" ] && [ "${r1##* }" != "${r0##* }" ] \
-      || die guard "guard restart: the runtime directory was not recreated (invocation and mount id before: $r0, after: $r1)"
-    ev guard PASS "guard restart: the runtime directory was recreated (new user-runtime-dir@$WF_UID invocation, new /run/user/$WF_UID mount id ${r0##* } -> ${r1##* })"
+    r1="$(guard_rtdir_inv)"
+    [[ "$r1" =~ ^[0-9a-f]{32}$ ]] && [ "$r1" != "$r0" ] \
+      || die guard "guard restart: user-runtime-dir@$WF_UID has no new invocation (before $r0, after $r1)"
+    ! guard_mark_present || die guard "guard restart: the runtime directory was not recreated (the synthetic marker survived the restart)"
+    guard_rtdir_mounted || die guard "guard restart: /run/user/$WF_UID is not the identity's own tmpfs after the restart"
+    install -d -m 0700 "$G1/evidence/diag"
+    rj="$G1/evidence/diag/guard-rtdir-journal-$(date -u +%Y-%m-%dT%H-%M-%SZ).json"; n=0
+    until guard_rtdir_judge "$jc" "$r0" "$r1" "$rj" > "$rj.verdict" 2>&1; do   # journald may lag the units by a moment
+      n=$((n + 1)); [ "$n" -lt 15 ] || die guard "guard restart: PID 1's journal does not show the old runtime directory stopped before the new one started: $(head -c 600 "$rj.verdict")"
+      sleep 2
+    done
+    ev guard PASS "guard restart: the runtime directory was recreated (the root-owned synthetic marker is gone; new user-runtime-dir@$WF_UID invocation ${r0:0:8} -> ${r1:0:8}; PID 1's journal: old invocation stopped before the new one started; /run/user/$WF_UID is a fresh tmpfs owned by the identity)"
+    GUARD_MARK=""
     return 0
   fi
   ev guard OBSERVED "guard restart: not ready after 240 s; observing without intervention up to 360 s more ($(guard_states | grep -E "^(user@|wellforge-node)" | cut -c1-200 | tr '\n' ' '))"
@@ -300,6 +332,7 @@ guard_restart_observed() {
   t1="$(date +%s)"
   if svc_serving; then ev guard OBSERVED "guard restart: the node became ready by itself $((t1 - t0)) s after the restart command"
   else ev guard OBSERVED "guard restart: still not ready $((t1 - t0)) s after the restart command"; fi
+  ev guard OBSERVED "guard restart: the synthetic runtime-directory marker is $(guard_mark_present && echo present || echo gone); user-runtime-dir@$WF_UID invocation $(guard_rtdir_inv | cut -c1-8) (before ${r0:0:8})"
   guard_sampler_stop; guard_capture restart-timeout
   die guard "guard restart: the node did not come back ready within 240 s ($((t1 - t0)) s observed): $(status_json | head -c 400)"
 }
