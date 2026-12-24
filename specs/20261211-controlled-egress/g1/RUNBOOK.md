@@ -376,14 +376,16 @@ built from the exact candidate by `.github/workflows/test-image.yml` (a push to 
 linux/arm64; a 1-day private workflow artifact, never a registry push). Every other G1 check reuses the §7.64.4 window's
 evidence, only if independent QE confirms the installed bundle is unchanged and the driver changes do not invalidate it.
 
-1. The CI job prints `TEST-IMAGE git=<sha> run=<id> image=<sha256:...> tar_sha256=<hex> ...`; download the
-   `worker-test-image` artifact into a new empty directory (`gh run download <id> -n worker-test-image -D <dir>`).
-2. `G1_SHA=<sha> G1_TEST_IMAGE_SHA256=<hex> G1_TEST_IMAGE_ID=<sha256:...> G1_TEST_IMAGE_RUN=<id> g1-host.sh testimage <dir>`
-   checks the tar against the log values and the candidate's definition.json in git, the config digest, labels,
-   linux/arm64, user, no command of its own, no credential-like Env, no restricted file (Claude Code or other harness
-   binary, credential configuration) and no credential-shaped value in any layer; only then is it kept for push.
+1. The CI job prints `TEST-IMAGE git=<sha> run=<id> image=<sha256:...> tar_sha256=<hex> ...`.
+2. `G1_SHA=<sha> G1_TEST_IMAGE_SHA256=<hex> G1_TEST_IMAGE_ID=<sha256:...> G1_TEST_IMAGE_RUN=<id> g1-host.sh testimage`
+   checks the run through gh (the test-image workflow, a push of a `diagnostic/test-image-*` branch, head sha = G1_SHA,
+   success) and that its own TEST-IMAGE line equals the given values, downloads the artifact into a fresh private
+   directory, then checks the tar against those values and the candidate's definition.json in git: config digest,
+   labels, linux/arm64, user, no command of its own, no credential-like Env, the Dockerfile's two added layers, no
+   restricted file (harness binaries, credential configuration) and no credential-shaped value in any layer. Only then
+   is it kept for push.
 3. `G1_WINDOW=suites`: 3 h, operator step within 70 min; `pre` as usual (push re-checks the kept tar, its candidate and
-   its arrival digest); the operator step pulls the pinned images; `post` runs `register suites final summary`.
+   its arrival digest); the operator step pulls the pinned images; `post` runs `reuse register suites final summary`; `reuse` re-stages 8d91469 in the guest, requires the §7.64.4 digest, and requires the candidate's bundle to equal it except `wellforge_commit` in release.json.
 4. In the guest the suites phase re-checks the staged tar's sha256, Id and candidate, uses it through the suite's
    prebuilt mode (images.verify against definition.json), then removes it from the node's daemon by its Id and checks the
    pinned worker image remains. H1-H7 run again in the same phase.

@@ -3696,6 +3696,19 @@ protected-PR CI run stays reserved.
 - **Window.** `G1_WINDOW=suites` (3 h): `register suites final summary`; the suites phase refuses outside a suites
   window, re-checks the staged tar, never uses the pinned worker image, removes the test image afterwards and checks the
   pinned image remains (`wf008c-g1-suites.test.py`, 19 checks and 14 mutants).
-- **Reuse boundary.** Since 8d91469 the candidate changes only `.github/workflows/`, `scripts/tests/` and `specs/`: no
-  file of the forge-node bundle (wellforge-plugin without tests, adapters/runtime, adapters/worker-image). The suites
-  window's own `stage` evidence must show the same bundle digest as §7.64.4 (`1413ce10…`), or reuse is void.
+- **Reuse boundary (restated after independent QE, finding F1).** Since 8d91469 the candidate changes only
+  `.github/workflows/`, `scripts/tests/` and `specs/`, none of them a forge-node bundle input (forgenode/bundle.py
+  SOURCES, the gate-runtime closure, plugin.json). The bundle digest itself must differ, because release.json records
+  `wellforge_commit` and is listed in SHA256SUMS; "the same digest" was unattainable as first written. The window's
+  first phase, `reuse`, therefore re-stages 8d91469 in the same guest and requires (1) that it reproduces the §7.64.4
+  digest `1413ce10…` exactly (stage is deterministic), and (2) that the candidate's bundle equals it file for file except
+  `./release.json`, and release.json equals it except `wellforge_commit`. Any other difference voids the reuse and stops
+  the window.
+- **QE review (2d88b44): reuse CONFIRMED WITH NOTES; driver hunks touch no non-suites phase (CONFIRMED).** Further
+  findings, fixed before the CI run: F2, the run's identity rested on the operator's transcription. `testimage` now
+  checks the run through gh (test-image workflow, push of a `diagnostic/test-image-*` branch, head sha = candidate,
+  success), reads its TEST-IMAGE line itself and requires it to equal the given values, and downloads the artifact
+  into a fresh private directory. F3, the containerd image-store layout: CI now fails if the saved config blob's digest
+  is not the image Id. F4, the narrow name list: more harness names, and the two layers the Dockerfile adds (identified
+  from the image history) may write nothing under usr/local/ or opt/ except the bootstrap. Open notes, not fixable
+  before running: `suites` straight after `register`, and `final` on a node that ran no attempt, are new orders.

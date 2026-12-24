@@ -9,8 +9,8 @@
 #
 # Usage: G1_SHA=<full sha> [G1_AUTHORIZED_BY='...'] specs/20261211-controlled-egress/g1/g1-host.sh <command>
 #   preflight   tool versions, template sha256 + validate, host resources, host-invariant snapshot "before"
-#   testimage DIR  SUITES WINDOW: verify the downloaded CI test-image artifact against the CI log's TEST-IMAGE line
-#               (G1_TEST_IMAGE_SHA256, G1_TEST_IMAGE_ID, G1_TEST_IMAGE_RUN) and keep it for push (§7.64.5)
+#   testimage   SUITES WINDOW: check the CI run (gh), its TEST-IMAGE log line against G1_TEST_IMAGE_SHA256/_ID/_RUN,
+#               download and verify the test-image artifact, and keep it for push (§7.64.5)
 #   stage       the source archive of G1_SHA (the bundle itself is staged in the guest: a macOS host refuses the Linux one)
 #   create      a fresh instance wfg1-<8 hex> from the template; starts the window clock (3 h bound)
 #   push        the guest marker, the source archive, the sha and the authorization text (the guest stages the bundle)
@@ -60,7 +60,7 @@ esac
 PRE_PHASES=(stage prereq install k1 catalogue predoctor)
 POST_PHASES=(register harness loopback suites a1 run k3 k3dual k4n k5d h2 h3 k5c h4 h6 h7i h5r k6 k8x restart cancel enforcement fwdkill exitslice cancelloss resolver net guard nonglobal crash crashrl n1s n1c tamper wiring k7 reboot evidence final revoke summary)
 [ "$WINDOW" != g2 ] || POST_PHASES=(register harness d7config d7n3 d7run d7n5 final summary)
-[ "$WINDOW" != suites ] || POST_PHASES=(register suites final summary)
+[ "$WINDOW" != suites ] || POST_PHASES=(reuse register suites final summary)
 
 say() { printf 'g1-host: %s\n' "$*"; }
 die() { printf 'g1-host: REFUSED: %s\n' "$*" >&2; exit 1; }
@@ -147,18 +147,33 @@ stage)
   ;;
 
 testimage)
-  # §7.64.5: the CI-built adapters/worker-image test image, checked against INDEPENDENT values (the CI job's log line and
-  # the candidate's definition.json in git), never against the artifact alone; restricted files and credential shapes refused
+  # §7.64.5: the CI-built adapters/worker-image test image, checked against INDEPENDENT values, never the artifact alone:
+  # the run itself (gh: the test-image workflow, a push of a diagnostic/test-image-* branch, head sha = G1_SHA, success),
+  # its TEST-IMAGE log line (read through gh, and equal to the values the operator passes), and the candidate's
+  # definition.json in git; restricted files and credential shapes refused. The artifact is downloaded here into a fresh
+  # private directory, verified, and only then kept for push (QE F2, 2026-12-24).
   need_sha
-  ART="${1:-}"; [ -d "$ART" ] || die "testimage ARTIFACT_DIR (the downloaded worker-test-image artifact)"
   for v in G1_TEST_IMAGE_SHA256 G1_TEST_IMAGE_ID G1_TEST_IMAGE_RUN; do [ -n "${!v:-}" ] || die "$v (from the CI job's TEST-IMAGE log line) is required"; done
   [[ "$G1_TEST_IMAGE_SHA256" =~ ^[0-9a-f]{64}$ && "$G1_TEST_IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ && "$G1_TEST_IMAGE_RUN" =~ ^[0-9]+$ ]] || die "malformed TEST-IMAGE values"
+  GHR="$(git -C "$REPO" remote get-url origin)"
+  RV="$(gh run view "$G1_TEST_IMAGE_RUN" -R "$GHR" --json headSha,workflowName,conclusion,event,headBranch \
+    --jq '[.headSha, .workflowName, .conclusion, .event, .headBranch] | join(" ")')" || die "gh run view $G1_TEST_IMAGE_RUN"
+  read -r R_SHA R_WF R_CONC R_EV R_BR <<< "$RV"
+  [ "$R_SHA" = "$G1_SHA" ] && [ "$R_WF" = test-image ] && [ "$R_CONC" = success ] && [ "$R_EV" = push ] && [[ "$R_BR" == diagnostic/test-image-* ]] \
+    || die "run $G1_TEST_IMAGE_RUN is not a successful test-image push run of $G1_SHA ($RV)"
+  LOGL="$(gh run view "$G1_TEST_IMAGE_RUN" -R "$GHR" --log | grep -oE 'TEST-IMAGE git=[0-9a-f]{40} run=[0-9]+ image=sha256:[0-9a-f]{64} tar_sha256=[0-9a-f]{64}' | sort -u)"
+  [ "$(printf '%s\n' "$LOGL" | grep -c .)" = 1 ] || die "the run's log has no single TEST-IMAGE line"
+  [ "$LOGL" = "TEST-IMAGE git=$G1_SHA run=$G1_TEST_IMAGE_RUN image=$G1_TEST_IMAGE_ID tar_sha256=$G1_TEST_IMAGE_SHA256" ] \
+    || die "the run's TEST-IMAGE line ($LOGL) differs from the values given"
+  ART="$(mktemp -d)"; chmod 0700 "$ART"; trap 'rm -rf "$ART"' EXIT
+  gh run download "$G1_TEST_IMAGE_RUN" -R "$GHR" -n worker-test-image -D "$ART" || die "gh run download"
   /usr/bin/python3 -I "$REPO/scripts/tests/wf008c-g1-testimage.py" "$REPO" "$G1_SHA" "$ART" "$G1_TEST_IMAGE_SHA256" "$G1_TEST_IMAGE_ID" "$G1_TEST_IMAGE_RUN" > "$STATE/testimage-check.txt"
   rc=$?; cat "$STATE/testimage-check.txt"; [ "$rc" = 0 ] || die "the test image failed verification"
+  printf 'TESTIMAGE PASS run: %s\n' "$RV" >> "$STATE/testimage-check.txt"
   install -m 0600 "$ART/worker-test-image.tar" "$STATE/test-image.tar"
   [ "$(sha "$STATE/test-image.tar")" = "$G1_TEST_IMAGE_SHA256" ] || die "the staged copy differs"
   printf '%s %s %s %s\n' "$G1_TEST_IMAGE_SHA256" "$G1_TEST_IMAGE_ID" "$G1_TEST_IMAGE_RUN" "$G1_SHA" > "$STATE/test-image.expect"
-  say "test image verified and kept for push: tar $G1_TEST_IMAGE_SHA256, image $G1_TEST_IMAGE_ID (CI run $G1_TEST_IMAGE_RUN)"
+  say "test image verified and kept for push: tar $G1_TEST_IMAGE_SHA256, image $G1_TEST_IMAGE_ID (CI run $G1_TEST_IMAGE_RUN on $R_BR)"
   ;;
 
 create)

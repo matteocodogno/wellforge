@@ -58,7 +58,7 @@ jobs:
           # restricted content: no Claude Code (or any harness) binary, no credential-shaped value, no credential configuration
           C="$(docker create "$TAG" /bin/true)"
           docker export "$C" > "$RUNNER_TEMP/fs.tar"; docker rm "$C" >/dev/null
-          if tar -tf "$RUNNER_TEMP/fs.tar" | grep -iE '(^|/)(\.claude|\.anthropic)(/|$)|(^|/)claude[^/]*$|(^|/)(\.docker/config\.json|\.git-credentials|\.netrc|\.npmrc|\.pypirc)$'; then
+          if tar -tf "$RUNNER_TEMP/fs.tar" | grep -iE '(^|/)(\.claude|\.anthropic|\.codex|\.gemini)(/|$)|(^|/)(claude|codex|gemini|aider|opencode|goose|cursor-agent|copilot)[^/]*$|(^|/)(\.docker/config\.json|\.git-credentials|\.netrc|\.npmrc|\.pypirc)$'; then
             echo "::error::restricted file in the test image"; exit 1; fi
           HITS="$(grep -a -c -E 'sk-ant-[A-Za-z0-9_-]{8}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20}|gh[ousr]_[A-Za-z0-9]{36}' "$RUNNER_TEMP/fs.tar" || true)"
           test "$HITS" = 0 || { echo "::error::credential-shaped value in the test image ($HITS)"; exit 1; }
@@ -68,6 +68,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/out"
           docker save -o "$RUNNER_TEMP/out/worker-test-image.tar" "$TAG"
           TSHA="$(sha256sum "$RUNNER_TEMP/out/worker-test-image.tar" | cut -c1-64)"
+          # the host verifier needs the classic save layout, where the image Id is the config blob's digest (QE F3): fail here,
+          # not in the G1 window, if this daemon's image store answers otherwise
+          tar -xOf "$RUNNER_TEMP/out/worker-test-image.tar" manifest.json > "$RUNNER_TEMP/save-manifest.json"
+          CFG="$(python3 -I -c 'import json, sys; m = json.load(open(sys.argv[1])); assert len(m) == 1; print(m[0]["Config"])' "$RUNNER_TEMP/save-manifest.json")"
+          test "sha256:$(tar -xOf "$RUNNER_TEMP/out/worker-test-image.tar" "$CFG" | sha256sum | cut -c1-64)" = "$IID" \
+            || { echo "::error::the saved config blob's digest is not the image Id (image store layout)"; exit 1; }
           docker image inspect -f '{{json .Config.Labels}}' "$TAG" > "$RUNNER_TEMP/labels.json"
           TSHA="$TSHA" IID="$IID" TAG="$TAG" PINS="$PINS" python3 -I -c '
           import json, os, sys

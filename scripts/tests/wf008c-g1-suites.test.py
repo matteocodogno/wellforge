@@ -56,11 +56,13 @@ def judge_host(text):
     r["host_verifier"] = 'wf008c-g1-testimage.py" "$REPO" "$G1_SHA" "$ART" "$G1_TEST_IMAGE_SHA256" "$G1_TEST_IMAGE_ID" "$G1_TEST_IMAGE_RUN"' in ti \
         and '[ "$rc" = 0 ] || die' in ti and ti.index('[ "$rc" = 0 ]') < ti.index("install -m 0600")
     r["host_ci_values_required"] = "G1_TEST_IMAGE_SHA256 G1_TEST_IMAGE_ID G1_TEST_IMAGE_RUN" in ti and "is required" in ti
+    r["host_run_checked"] = '[ "$R_SHA" = "$G1_SHA" ] && [ "$R_WF" = test-image ] && [ "$R_CONC" = success ] && [ "$R_EV" = push ]' in ti \
+        and "differs from the values given" in ti and ti.index("gh run view") < ti.index("gh run download") < ti.index("wf008c-g1-testimage.py")
     push = text[text.index("push)\n"):text.index("guest)\n")]
     r["push_rechecks"] = 'test-image.tar arrived as' in push and 'the kept test image changed since testimage' in push \
         and 'was verified for $TI_GIT, not the staged' in push
     r["window"] = "suites) WALL_S=10800; OPERATOR_LATEST_S=4200 ;;" in text and \
-        '[ "$WINDOW" != suites ] || POST_PHASES=(register suites final summary)' in text
+        '[ "$WINDOW" != suites ] || POST_PHASES=(reuse register suites final summary)' in text
     return r
 
 
@@ -82,8 +84,9 @@ def main():
     h = judge_host(host)
     check("host testimage runs the independent verifier and refuses on failure before keeping the tar", h["host_verifier"])
     check("host testimage requires the CI log's TEST-IMAGE values", h["host_ci_values_required"])
+    check("host testimage checks the run (workflow, push, head sha, success) and its own log line before downloading", h["host_run_checked"])
     check("push re-checks the kept tar, its candidate and its arrival digest", h["push_rechecks"])
-    check("the suites window: 3 h, phases register suites final summary", h["window"])
+    check("the suites window: 3 h, phases reuse register suites final summary", h["window"])
     suite = open(SUITE).read()
     lp = suite[suite.index("def load_prebuilt("):suite.index("def provision_image(")]
     check("the suite's prebuilt mode loads the tar and rebuilds provenance from the image's own labels (no network)",
@@ -120,6 +123,7 @@ def main():
     mut("a rebuild on the node", 'install -m 0644 -o 0 -g 0 "$TIN" "$WTAR"\n',
         'install -m 0644 -o 0 -g 0 "$TIN" "$WTAR"\n    wfdocker build -t x adapters/worker-image\n', "no_exception")
     mut("host keeps the tar despite a failed verification", '[ "$rc" = 0 ] || die', 'true || die', "host_verifier", host, judge_host)
+    mut("host accepts a run of another commit", '[ "$R_SHA" = "$G1_SHA" ]', '[ x = x ]', "host_run_checked", host, judge_host)
     mut("push without the arrival check", 'test-image.tar arrived as', 'x', "push_rechecks", host, judge_host)
     print("wf008c-g1-suites: %d failure(s)" % len(FAILS))
     return 1 if FAILS else 0

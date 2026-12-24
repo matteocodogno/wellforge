@@ -31,7 +31,7 @@ def layer(files):
 
 
 def build(d, *, labels=None, arch="arm64", user="10001:10001", env=None, cmd=("python3",), entry=None, files=None,
-          extra_images=False):
+          extra_images=False, history=None, base_files=None):
     lab = {"org.wellforge.provenance.dockerfile-sha256": DEFN["dockerfile_sha256"],
            "org.wellforge.provenance.base-image-digest": DEFN["base_image_digest"],
            "org.wellforge.provenance.packages": "ca-certificates=20230311,git=1:2.39.5-0+deb12u2",
@@ -39,18 +39,23 @@ def build(d, *, labels=None, arch="arm64", user="10001:10001", env=None, cmd=("p
            "org.wellforge.provenance.builder-node-id": "ci-test-image-1"}
     if labels is not None:
         lab = labels
-    cfg = {"os": "linux", "architecture": arch, "config": {"User": user, "Env": env or ["PATH=/usr/bin", "LANG=C.UTF-8"],
+    hist = history if history is not None else [{"created_by": "ADD rootfs"}, {"created_by": "LABEL x", "empty_layer": True},
+                                                 {"created_by": "RUN |5 /bin/sh -c set -eux; apt-get install -y git"},
+                                                 {"created_by": "COPY bootstrap.py /opt/wellforge/bootstrap.py"}]
+    cfg = {"os": "linux", "architecture": arch, "history": hist, "config": {"User": user, "Env": env or ["PATH=/usr/bin", "LANG=C.UTF-8"],
            "Cmd": list(cmd) if cmd else None, "Entrypoint": entry, "Labels": dict(lab, **{"other": "x"})}}
     cb = json.dumps(cfg).encode()
     cid = hashlib.sha256(cb).hexdigest()
-    l1 = layer(files or [("opt/wellforge/bootstrap.py", b"print('hi')\n"), ("usr/bin/git", b"\x7fELF")])
-    lname = "blobs/sha256/" + hashlib.sha256(l1).hexdigest()
-    man = [{"Config": "blobs/sha256/" + cid, "RepoTags": ["wf-g1-test-worker:abc"], "Layers": [lname]}]
+    l0 = layer(base_files or [("usr/local/bin/python3.12", b"\x7fELF"), ("usr/local/bin/pip3", b"#!")])
+    l1 = layer([("usr/bin/git", b"\x7fELF")])
+    l2 = layer(files or [("opt/wellforge/bootstrap.py", b"print('hi')\n")])
+    blobs = [(("blobs/sha256/" + hashlib.sha256(x).hexdigest()), x) for x in (l0, l1, l2)]
+    man = [{"Config": "blobs/sha256/" + cid, "RepoTags": ["wf-g1-test-worker:abc"], "Layers": [n for n, _x in blobs]}]
     if extra_images:
         man.append(dict(man[0]))
     tp = os.path.join(d, "worker-test-image.tar")
     with tarfile.open(tp, "w") as t:
-        for name, data in (("blobs/sha256/" + cid, cb), (lname, l1), ("manifest.json", json.dumps(man).encode())):
+        for name, data in [("blobs/sha256/" + cid, cb)] + blobs + [("manifest.json", json.dumps(man).encode())]:
             ti = tarfile.TarInfo(name)
             ti.size = len(data)
             t.addfile(ti, io.BytesIO(data))
@@ -70,7 +75,7 @@ def run(name, mutate=None, expect_fail=None, **kw):
         res = TI.check(tp, mp, **args)
         failed = {n for ok, n, _d in res if not ok}
         if expect_fail is None:
-            ok = not failed and len(res) >= 12
+            ok = not failed and len(res) >= 13
         else:
             ok = expect_fail in failed
         print("%s %s%s" % ("ok  " if ok else "FAIL", name, "" if ok else "  (failed: %s)" % sorted(failed)))
@@ -107,6 +112,19 @@ run("negative: root user", user="0", expect_fail="user")
 run("negative: an Entrypoint of its own", entry=["/bin/sh"], expect_fail="no-own-command")
 run("negative: a credential-like Env name", env=["PATH=/usr/bin", "GH_TOKEN=x"], expect_fail="env")
 run("negative: a Claude Code binary in a layer", files=[("usr/local/bin/claude", b"\x7fELF")], expect_fail="restricted-files")
+run("the base image's own /usr/local and /opt content passes", base_files=[("usr/local/bin/python3.12", b"\x7fELF"),
+    ("usr/local/bin/anything-the-base-ships", b"#!"), ("opt/base/x", b"x")])
+run("negative: a codex binary", files=[("usr/bin/codex", b"\x7fELF")], expect_fail="restricted-files")
+run("negative: a codex binary in a base layer", base_files=[("usr/bin/codex", b"\x7fELF")], expect_fail="restricted-files")
+run("negative: a .gemini directory", files=[("home/x/.gemini/settings.json", b"{}")], expect_fail="restricted-files")
+run("negative: an added binary in /usr/local/bin", files=[("opt/wellforge/bootstrap.py", b"x"), ("usr/local/bin/node", b"\x7fELF")],
+    expect_fail="restricted-files")
+run("negative: an added file under /opt besides the bootstrap", files=[("opt/wellforge/bootstrap.py", b"x"), ("opt/wellforge/run", b"x")],
+    expect_fail="restricted-files")
+run("negative: the history does not end with the Dockerfile's RUN and COPY", history=[{"created_by": "ADD rootfs"},
+    {"created_by": "RUN curl x | sh"}, {"created_by": "COPY bootstrap.py /opt/wellforge/bootstrap.py"}], expect_fail="added-layers")
+run("negative: more layers than history entries", history=[{"created_by": "RUN apt-get install git"},
+    {"created_by": "COPY bootstrap.py /opt/wellforge/bootstrap.py"}], expect_fail="added-layers")
 run("negative: a .claude directory in a layer", files=[("root/.claude/settings.json", b"{}")], expect_fail="restricted-files")
 run("negative: a docker client config in a layer", files=[("root/.docker/config.json", b"{}")], expect_fail="restricted-files")
 run("negative: a credential-shaped value in a layer", files=[("etc/x", b"ghp_" + b"A" * 36)], expect_fail="credential-values")

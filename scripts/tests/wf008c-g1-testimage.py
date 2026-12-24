@@ -22,11 +22,13 @@ import sys
 import tarfile
 
 PREFIX = "org.wellforge.provenance."
-RESTRICTED = re.compile(r"(^|/)(\.claude|\.anthropic)(/|$)|(^|/)claude[^/]*$"
+RESTRICTED = re.compile(r"(^|/)(\.claude|\.anthropic|\.codex|\.gemini)(/|$)|(^|/)(claude|codex|gemini|aider|opencode|goose|cursor-agent|copilot)[^/]*$"
                         r"|(^|/)(\.docker/config\.json|\.git-credentials|\.netrc|\.npmrc|\.pypirc)$", re.IGNORECASE)
 SECRET = re.compile(rb"sk-ant-[A-Za-z0-9_-]{8}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20}|gh[ousr]_[A-Za-z0-9]{36}")
 CRED_ENV = re.compile(r"token|secret|password|api_?key|credential", re.IGNORECASE)
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+# QE F4: the two layers adapters/worker-image's Dockerfile adds (its one RUN, its one COPY) may write nothing under
+# usr/local/ or opt/ except the bootstrap; any other added path there is refused, whatever its name
 
 
 def sha256_file(path):
@@ -37,12 +39,18 @@ def sha256_file(path):
     return h.hexdigest()
 
 
-def _layer_scan(data):
-    """(restricted names, credential-shaped hit count) of one layer tar (plain or compressed)."""
+ADDED_OK = {"opt/wellforge/bootstrap.py"}
+
+
+def _layer_scan(data, added=False):
+    """(restricted names, credential-shaped hit count) of one layer tar (plain or compressed); `added`: a layer of our own."""
     names, hits = [], 0
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as lt:
         for m in lt:
-            if RESTRICTED.search(m.name.lstrip("./")):
+            rel = m.name.lstrip("./").rstrip("/")
+            if RESTRICTED.search(rel):
+                names.append(m.name)
+            elif added and not m.isdir() and (rel.startswith("usr/local/") or rel.startswith("opt/")) and rel not in ADDED_OK:
                 names.append(m.name)
             if m.isfile():
                 f = lt.extractfile(m)
@@ -102,12 +110,18 @@ def check(tar_path, manifest_path, *, expect_sha256, expect_image_id, expect_git
             "Entrypoint %r Cmd %r (the base image's python3 Cmd only)" % (c.get("Entrypoint"), c.get("Cmd")))
         env_bad = [e.split("=", 1)[0] for e in (c.get("Env") or []) if CRED_ENV.search(e.split("=", 1)[0])]
         rec(not env_bad, "env", "credential-like Env names: %s" % (env_bad or "none"))
+        hist = [h for h in (cfg.get("history") or []) if not h.get("empty_layer")]
+        ours = [h.get("created_by", "") for h in hist[-2:]]
+        rec(len(dm[0]["Layers"]) == len(hist) and len(ours) == 2 and "apt-get install" in ours[0] and "bootstrap.py" in ours[1],
+            "added-layers", "the last two layers are the Dockerfile's RUN and COPY (%d layers, %d non-empty history entries)"
+            % (len(dm[0]["Layers"]), len(hist)))
         restricted, hits = [], 0
-        for layer in dm[0]["Layers"]:
-            n, h = _layer_scan(t.extractfile(layer).read())
+        nl = len(dm[0]["Layers"])
+        for i, layer in enumerate(dm[0]["Layers"]):
+            n, h = _layer_scan(t.extractfile(layer).read(), added=i >= nl - 2)
             restricted += n
             hits += h
-        rec(not restricted, "restricted-files", "restricted names in layers: %s" % (restricted[:10] or "none"))
+        rec(not restricted, "restricted-files", "restricted or unexpected names in layers (harness binaries, credential files, /usr/local/bin beyond the base's python tools): %s" % (restricted[:10] or "none"))
         rec(hits == 0, "credential-values", "credential-shaped values in layers: %d" % hits)
     return out
 
@@ -126,7 +140,7 @@ def main(argv):
                 expect_image_id=iid, expect_git=sha, expect_run=run, definition=definition_at(repo, sha))
     for ok, name, detail in res:
         print("TESTIMAGE %s %s: %s" % ("PASS" if ok else "FAIL", name, detail))
-    return 0 if res and all(ok for ok, _n, _d in res) and len(res) >= 12 else 1
+    return 0 if res and all(ok for ok, _n, _d in res) and len(res) >= 13 else 1
 
 
 if __name__ == "__main__":
