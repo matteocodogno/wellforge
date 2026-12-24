@@ -994,3 +994,82 @@ phase_evidence() {
   ev step8 INFO "§2.3 step 8 (leave or destroy the guest) = g1-host.sh destroy: limactl stop, delete --force, the dedicated LIMA_HOME removed, the host-invariant line (E7)"
   mark evidence
 }
+
+# ── §7.64.3 real reboot (operator authorization 2026-12-24; driver only) ───────────────────────────────────────────
+# A host-driven reboot of the guest: `rebootpre` records the boot id, the runtime directory's invocation, the current
+# canary and a unique root-owned marker in /run/user/<uid>, on an idle serving node; the host then runs `systemctl
+# reboot` in the guest and waits for a new boot id; `rebootpost` requires, from the evidence of the NEW boot (never from
+# the status file alone): a new boot id; the guard, its timer, user@<uid>, user-runtime-dir@<uid> and the node active;
+# the marker gone and /run/user/<uid> the identity's own tmpfs; a new runtime-dir invocation whose start job PID 1 of
+# this boot recorded; a new epoch (the record's current canary changed) with every canary proven by provenance; no
+# failed-closed marker; verify clean; and an authorized run dispatched through the installed gateway, closed accepted,
+# nothing left. Durable captures before any cleanup, on success and on failure.
+REBOOT_STATE="${G1:-/var/lib/wf-g1}/state/reboot-pre.env"
+reboot_exit() { local rc="$1"; guard_mark_clear; [ "$rc" = 0 ] || { guard_capture "reboot-${PHASE:-?}-failure"; }; on_exit "$rc"; }
+phase_rebootpre() {
+  trap 'reboot_exit $?' EXIT
+  need guard wiring k7; load_node
+  skip_if_done rebootpre
+  local b r c
+  wait_for 240 svc_serving || die reboot "before the reboot: the node is not serving: $(status_json | head -c 300)"
+  [ -z "$(left_wf)" ] || die reboot "before the reboot: workload containers are left on the node: $(left_wf | head -c 300)"
+  canary_judge > /dev/null || die reboot "before the reboot: the canaries are not proven"
+  b="$(cat /proc/sys/kernel/random/boot_id | tr -d '-')"; [[ "$b" =~ ^[0-9a-f]{32}$ ]] || die reboot "boot id unreadable"
+  r="$(guard_rtdir_inv)"; [[ "$r" =~ ^[0-9a-f]{32}$ ]] || die reboot "runtime-dir invocation unreadable ($r)"
+  c="$(guard_current_canary)"; [ -n "$c" ] || die reboot "no current canary before the reboot"
+  guard_rtdir_mounted || die reboot "before the reboot: /run/user/$WF_UID is not the identity's own tmpfs"
+  guard_rtdir_mark || die reboot "the synthetic runtime-directory marker could not be created root-owned 0600"
+  printf 'RB_BOOT=%s\nRB_INV=%s\nRB_CANARY=%s\nRB_MARK=%s\n' "$b" "$r" "$c" "$GUARD_MARK" > "$REBOOT_STATE"; chmod 0600 "$REBOOT_STATE"
+  guard_capture reboot-before
+  ev reboot OBSERVED "before the reboot: boot ${b:0:8}, user-runtime-dir@$WF_UID invocation ${r:0:8}, canary ${c:0:12}, marker written"
+  GUARD_MARK=""            # it must survive this phase's exit: the reboot, not the driver, is what removes it
+  mark rebootpre
+}
+phase_rebootpost() {
+  trap 'reboot_exit $?' EXIT
+  need rebootpre; load_node
+  skip_if_done reboot
+  local b r1 cj rj X RUN RD
+  # shellcheck disable=SC1090
+  . "$REBOOT_STATE"; GUARD_MARK="$RB_MARK"
+  [[ "$GUARD_MARK" =~ ^/run/user/[0-9]+/\.wf-g1-rtdir-[0-9a-f]{32}$ ]] || die reboot "the recorded marker path is malformed"
+  b="$(cat /proc/sys/kernel/random/boot_id | tr -d '-')"
+  [[ "$b" =~ ^[0-9a-f]{32}$ ]] && [ "$b" != "$RB_BOOT" ] || die reboot "no new boot (boot id before ${RB_BOOT:0:8}, now ${b:0:8})"
+  ev reboot PASS "a real reboot: new boot id ${RB_BOOT:0:8} -> ${b:0:8}"
+  if ! wait_for 300 svc_serving; then
+    guard_capture reboot-not-ready
+    die reboot "after the reboot the node is not serving within 300 s: $(systemctl is-active "${GUARD_UNITS[@]}" "user@$WF_UID.service" wellforge-node.service | tr '\n' ' ')"
+  fi
+  guard_capture reboot-ok
+  [ ! -e "$GUARD_MARKER" ] || die reboot "after the reboot the failed-closed marker exists"
+  units_active "${GUARD_UNITS[@]}" "user@$WF_UID.service" "user-runtime-dir@$WF_UID.service" wellforge-node.service \
+    || die reboot "after the reboot a unit is not active: $(systemctl is-active "${GUARD_UNITS[@]}" "user@$WF_UID.service" "user-runtime-dir@$WF_UID.service" wellforge-node.service | tr '\n' ' ')"
+  ev reboot PASS "after the reboot: the guard, its timer, user@$WF_UID, user-runtime-dir@$WF_UID and the node are active and serving"
+  r1="$(guard_rtdir_inv)"
+  [[ "$r1" =~ ^[0-9a-f]{32}$ ]] && [ "$r1" != "$RB_INV" ] || die reboot "user-runtime-dir@$WF_UID has no new invocation (before ${RB_INV:0:8}, after ${r1:0:8})"
+  ! guard_mark_present || die reboot "the runtime directory was not recreated (the synthetic marker survived the reboot)"
+  guard_rtdir_mounted || die reboot "after the reboot /run/user/$WF_UID is not the identity's own tmpfs"
+  install -d -m 0700 "$G1/evidence/diag"
+  rj="$G1/evidence/diag/reboot-rtdir-journal-$(date -u +%Y-%m-%dT%H-%M-%SZ).json"
+  journalctl -b -u "user-runtime-dir@$WF_UID.service" -o json > "$rj" 2>/dev/null || true
+  /usr/bin/python3 -I "$HELPER" rtdirboot --unit "user-runtime-dir@$WF_UID.service" --inv1 "$r1" --boot-id "$b" --journal "$rj" > "$rj.verdict" 2>&1 \
+    || die reboot "PID 1 of this boot did not record the runtime directory's start: $(head -c 400 "$rj.verdict")"
+  ev reboot PASS "after the reboot the runtime directory was recreated (the marker is gone; new invocation ${RB_INV:0:8} -> ${r1:0:8}, started by PID 1 of this boot; a fresh tmpfs owned by the identity)"
+  GUARD_MARK=""
+  cj="$(canary_judge)" || die reboot "after the reboot the canaries are not proven: $(printf '%s' "$cj" | head -c 600)"
+  [ "$(guard_current_canary)" != "$RB_CANARY" ] || die reboot "after the reboot the runtime record still names the epoch from before"
+  ev reboot PASS "after the reboot a new epoch runs (the record's current canary changed) and every canary is proven by provenance"
+  fn verify > "$G1/work/reboot-verify.json" || die reboot "verify after the reboot: $(head -c 300 "$G1/work/reboot-verify.json")"
+  X="$(authorized_run rebootrun 1)"; RUN="${X%% *}"; RD="${X##* }"
+  wait_closed reboot "$RUN" 1800
+  facts "$RUN" "$G1/work/facts-rebootrun.json" || die reboot "facts rebootrun"
+  judge reboot accepted "$G1/work/facts-rebootrun.json" --digest "$RD" --hv-image "$HID" --slot "$SLOT" --host "$SHOST" \
+    || die reboot "after the reboot an authorized run did not close accepted (lines above)"
+  [ -z "$(left_wf)" ] || die reboot "after the reboot run workload containers are left: $(left_wf | head -c 300)"
+  ev reboot PASS "after the reboot an authorized run was dispatched through the installed gateway, closed accepted, nothing left"
+  # K7 ran before the reboot (the reboot empties /run and /tmp); this run used the slot after it, so the same search again
+  k7_search K7
+  ev K7 INFO "searched again after the reboot step's authorized run (same locations, journal of every boot, live processes)"
+  rm -f "$REBOOT_STATE"
+  mark reboot
+}

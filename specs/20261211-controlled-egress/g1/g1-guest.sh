@@ -444,6 +444,14 @@ canary_judge() { local rtd ids f
   /usr/bin/python3 -I "$HELPER" canaries --record "$rtd/runtime.json" --journal "$rtd/rt.journal" --inspect "$f"; local rc=$?
   rm -f "$f"; return "$rc"; }
 # what of an attempt or a suite is left: every wf-* container except the canaries whose provenance canary_judge proves
+# K7's search (also repeated after the reboot step's run, §7.64.3): $1 is the evidence label
+k7_search() {
+  CF="/etc/wellforge/credentials/$SLOT.cred"
+  [ "$(systemd-creds decrypt --name="wellforge_$SLOT.cred" "$CF" - 2>/dev/null | sha256sum | cut -c1-64)" = "$(cat "$G1/evidence/k-expected.sha256")" ] || die "$1" "the stored value is not the expected one"
+  systemd-creds decrypt --name="wellforge_$SLOT.cred" "$CF" - 2>/dev/null | /usr/bin/python3 -I "$HELPER" leaks --label synthetic --journal --proc \
+    /var/lib/wellforge /etc/wellforge /run/wellforge "/run/user/$WF_UID" /var/log /tmp /var/tmp /root /home /opt/wellforge "$G1" /opt/wf-g1 \
+    | tee -a "$EVF" || die "$1" "the synthetic value (or an aligned encoding) was found"
+}
 left_wf() { local out keep; out=$(wfdocker ps -a --no-trunc --format '{{.ID}} {{.Names}}' < /dev/null) || die "left_wf: the node daemon's container listing failed"
   keep="$(canary_judge 2>/dev/null | /usr/bin/python3 -I -c 'import json,sys
 d = json.load(sys.stdin); print(" ".join([d.get("current") or ""] + d.get("historical", [])))' 2>/dev/null || true)"
@@ -1332,11 +1340,7 @@ wiring)
 k7)
   need register; load_node
   skip_if_done k7
-  CF="/etc/wellforge/credentials/$SLOT.cred"
-  [ "$(systemd-creds decrypt --name="wellforge_$SLOT.cred" "$CF" - 2>/dev/null | sha256sum | cut -c1-64)" = "$(cat "$G1/evidence/k-expected.sha256")" ] || die K7 "the stored value is not the expected one"
-  systemd-creds decrypt --name="wellforge_$SLOT.cred" "$CF" - 2>/dev/null | /usr/bin/python3 -I "$HELPER" leaks --label synthetic --journal --proc \
-    /var/lib/wellforge /etc/wellforge /run/wellforge "/run/user/$WF_UID" /var/log /tmp /var/tmp /root /home /opt/wellforge "$G1" /opt/wf-g1 \
-    | tee -a "$EVF" || die K7 "the synthetic value (or an aligned encoding) was found"
+  k7_search K7
   ev K7 INFO "searched after the run phases: the node's daemon data root (image layers, removed containers), the attempt logs, egress.log and results under /var/lib/wellforge"
   mark k7
   ;;

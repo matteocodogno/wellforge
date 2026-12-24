@@ -53,7 +53,7 @@ case "$WINDOW" in
   *) printf 'g1-host: REFUSED: G1_WINDOW must be acceptance, diagnostic or g2\n' >&2; exit 1 ;;
 esac
 PRE_PHASES=(stage prereq install k1 catalogue predoctor)
-POST_PHASES=(register harness loopback suites a1 run k3 k3dual k4n k5d h2 h3 k5c h4 h6 h7i h5r k6 k8x restart cancel enforcement fwdkill exitslice cancelloss resolver net guard nonglobal crash crashrl n1s n1c tamper wiring k7 evidence final revoke summary)
+POST_PHASES=(register harness loopback suites a1 run k3 k3dual k4n k5d h2 h3 k5c h4 h6 h7i h5r k6 k8x restart cancel enforcement fwdkill exitslice cancelloss resolver net guard nonglobal crash crashrl n1s n1c tamper wiring k7 reboot evidence final revoke summary)
 [ "$WINDOW" != g2 ] || POST_PHASES=(register harness d7config d7n3 d7run d7n5 final summary)
 
 say() { printf 'g1-host: %s\n' "$*"; }
@@ -66,7 +66,7 @@ lsh() { limactl shell --workdir / "$(inst)" "$@"; }
 # evidence in the same window; the open runs are reconciled after each failure (the guest's non-destructive wrapup) before
 # the next phase starts; phases named in G1_SKIP_PHASES (an already-failed phase whose rerun would repeat a host-directed
 # probe) are recorded NOT-RUN with the reason and never run. The command exits non-zero when anything failed or was skipped.
-guest_phase() { "$0" guest "$1"; }
+guest_phase() { if [ "$1" = reboot ]; then "$0" reboot; else "$0" guest "$1"; fi; }
 guest_note() { printf '%s\n' "$1" | lsh sudo /usr/bin/tee -a /var/lib/wf-g1/evidence/evidence.txt > /dev/null; }
 post_diagnostic() { local run="$1" p failed=() skipped=(); shift
   # QE condition A: a skip name that is not a phase (a typo) would silently let that phase run: refuse before anything runs
@@ -214,8 +214,27 @@ post)
   if [ "${G1_DIAGNOSTIC_CONTINUE:-}" = 1 ]; then
     post_diagnostic guest_phase "${POST_PHASES[@]}"
   else
-    for p in "${POST_PHASES[@]}"; do "$0" guest "$p" || die "phase $p failed: stop here (collect, then destroy)"; done
+    for p in "${POST_PHASES[@]}"; do guest_phase "$p" || die "phase $p failed: stop here (collect, then destroy)"; done
   fi
+  ;;
+reboot)
+  # §7.64.3: a real reboot of the guest, driven from the host. The guest records its pre-reboot facts, the guest itself
+  # runs `systemctl reboot`, the host waits for a NEW boot id (never for a time alone), then the guest judges the new boot.
+  clock
+  "$0" guest rebootpre || die "rebootpre failed: stop here (collect, then destroy)"
+  b0="$(lsh cat /proc/sys/kernel/random/boot_id | tr -d '-')"; [[ "$b0" =~ ^[0-9a-f]{32}$ ]] || die "the guest's boot id is unreadable"
+  say "rebooting the guest (boot ${b0:0:8})"
+  lsh sudo /usr/bin/systemctl reboot > "$STATE/log-reboot-cmd.txt" 2>&1 || true   # the connection drops with the reboot
+  b1=""; t0="$(date +%s)"
+  while [ $(( $(date +%s) - t0 )) -lt 600 ]; do
+    sleep 10
+    b1="$(lsh cat /proc/sys/kernel/random/boot_id 2>/dev/null | tr -d '-')" || b1=""
+    [[ "$b1" =~ ^[0-9a-f]{32}$ ]] && [ "$b1" != "$b0" ] && break
+    b1=""
+  done
+  [ -n "$b1" ] || die "the guest did not come back with a new boot id within 600 s (collect, then destroy)"
+  say "the guest is back: boot ${b1:0:8}, $(( $(date +%s) - t0 )) s after the reboot command"
+  "$0" guest rebootpost
   ;;
 collect)
   N="$(inst)"

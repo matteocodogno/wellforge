@@ -102,6 +102,7 @@ Also recorded:
 | `restart`, `cancel`, `enforcement`, `tamper` (held turns of 120 s) | autonomous | 40 min |
 | `wiring` (five pieces, two restarts each) | autonomous | 15 min |
 | `k7` (leak search over state, image layers, journald, /proc) | autonomous | 10 min |
+| `reboot` (§7.64.3: a real guest reboot driven from the host, the new boot judged, an authorized run, K7 again) | autonomous | 15 min |
 | round 13: `k3`, `k3dual`, `k4n`, `k5d`, `h2`–`h7i`, `h5r`, `k6`, `k8x` | autonomous | about 2 h 30 min |
 | round 13: `fwdkill`, `exitslice`, `cancelloss`, `net`, `nonglobal`, `crash`, `crashrl`, `n1s`, `n1c`, `evidence` | autonomous | about 1 h 10 min |
 | round 22: `resolver` (before `net`), `guard` (after `net`: restarts, loss, tamper, stale) | autonomous | about 15 min |

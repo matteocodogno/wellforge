@@ -1277,6 +1277,32 @@ def rtdir_cycle(unit, inv0, inv1, journal_lines):
         return ["the old invocation's stop is not recorded before the new invocation's start"]
     return []
 
+
+# §7.64.3 reboot: after a real reboot only the new boot's start record exists (the old boot's stop may never reach the
+# journal). Required: exactly one completed start job of the new invocation, written by PID 1 of the CURRENT boot.
+def rtdir_boot_start(unit, inv1, boot_id, journal_lines):
+    hexid = re.compile(r"^[0-9a-f]{32}$")
+    if not (hexid.match(inv1 or "") and hexid.match(boot_id or "")):
+        return ["the invocation or boot id is not 32 hex characters (%r, %r)" % (inv1, boot_id)]
+    starts = 0
+    for pos, line in enumerate(journal_lines):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            return ["an unreadable journal line at %d" % pos]
+        if str(e.get("_PID")) != "1" or e.get("UNIT") != unit or e.get("INVOCATION_ID") != inv1:
+            continue
+        if e.get("MESSAGE_ID") == UNIT_STARTED or (e.get("JOB_TYPE") == "start" and e.get("JOB_RESULT") == "done"):
+            if e.get("_BOOT_ID") != boot_id:
+                return ["the start record of %s belongs to another boot" % inv1[:8]]
+            starts += 1
+    if starts != 1:
+        return ["PID 1 of this boot recorded %d completed start job(s) of %s (one expected)" % (starts, inv1[:8])]
+    return []
+
 def canary_provenance(record, journal_lines, containers):
     """`record` is the runtime's runtime.json, `journal_lines` its rt.journal lines, `containers` the daemon's inspect of
     every container carrying the canary role or a canary name. Exactly one canary runs, and it is the record's current
@@ -1394,6 +1420,11 @@ def main(argv):
     s.add_argument("--inv0", required=True)
     s.add_argument("--inv1", required=True)
     s.add_argument("--journal", required=True)
+    s = sub.add_parser("rtdirboot")
+    s.add_argument("--unit", required=True)
+    s.add_argument("--inv1", required=True)
+    s.add_argument("--boot-id", dest="boot_id", required=True)
+    s.add_argument("--journal", required=True)
     s = sub.add_parser("canaries")
     s.add_argument("--record", required=True)
     s.add_argument("--journal", required=True)
@@ -1407,6 +1438,10 @@ def main(argv):
     a = ap.parse_args(argv)
     if a.cmd == "rtdircycle":
         problems = rtdir_cycle(a.unit, a.inv0, a.inv1, open(a.journal).read().splitlines())
+        print(json.dumps({"problems": problems}))
+        return 1 if problems else 0
+    if a.cmd == "rtdirboot":
+        problems = rtdir_boot_start(a.unit, a.inv1, a.boot_id, open(a.journal).read().splitlines())
         print(json.dumps({"problems": problems}))
         return 1 if problems else 0
     if a.cmd == "canaries":
