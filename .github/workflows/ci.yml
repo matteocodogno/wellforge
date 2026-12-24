@@ -1699,6 +1699,7 @@ jobs:
       - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-guardcapture.test.py
       - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-rtdir.test.py
       - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-reboot.test.py
+      - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-suites.test.py
       - run: uv run --managed-python --python 3.13 python scripts/tests/node-diagnostic-workflow.test.py
       - run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/wf008c-g1-judges.test.py
       - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-k7ctl.test.py
