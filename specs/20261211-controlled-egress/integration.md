@@ -3602,3 +3602,37 @@ Operator-approved driver-only round (no product change, no criterion changed), c
 - Still open: a literal reboot is not exercised in CI (no reboot step exists there); it belongs to the next G1 window.
   The mechanism of the original stale-runtime-dir hang remains unexplained (§7.64).
 - The full integration run 51396241879 on 429cf50, dispatched as authorized: success (65 jobs succeeded, 3 skipped as usual: Homebrew formula, prompt evals, release guard). The final-PR run stays reserved.
+
+#### 7.64.3 Real-reboot step for the G1 window (driver only); pre-provisioning checks
+
+Operator authorization 2026-12-24: one fresh 8-hour G1 window on 93d6d23 including a driver-only reboot step. Adding
+the step makes the window's candidate 8d91469 (93d6d23 plus driver and test commits 630b22f and 8d91469; no product
+change, so the CI evidence of 429cf50 for the product stands; the final-PR run validates the driver tests).
+
+- **Step.** POST_PHASES gain `reboot` after `k7` and before `evidence`. Guest `rebootpre` (idle serving node, nothing
+  left, canaries proven) records the boot id, the `user-runtime-dir@<uid>` invocation, the current canary and a unique
+  root-owned marker in `/run/user/<uid>`; the host runs `systemctl reboot` inside the guest and waits (up to 600 s) for
+  a NEW boot id; guest `rebootpost` requires: the new boot id; the guard, its timer, `user@<uid>`,
+  `user-runtime-dir@<uid>` and the node active and serving; no failed-closed marker; the synthetic marker gone and a
+  fresh tmpfs owned by the identity; a new invocation whose completed start job PID 1 of this boot recorded
+  (`rtdirboot` judge, `_BOOT_ID` bound); a new epoch with every canary proven by provenance; `verify` clean; an
+  authorized run through the installed gateway closed accepted, nothing left; then the K7 search again (K7 itself runs
+  before the reboot, which empties `/run` and `/tmp`). Durable captures: `reboot-before`, `reboot-ok` or
+  `reboot-not-ready`, and on any failure `reboot-<phase>-failure`.
+- **Tests.** `wf008c-g1-reboot.test.py`: judge cases and three judge mutants; ten stubbed `rebootpost` scenarios with
+  four driver mutants; the real `guard_capture` in both phases (and a mutant that writes nothing); static checks of the
+  host step and the phase order.
+- **Independent QE:** first NOT READY on one finding (F1: the reboot phases never set the capture's journal start, so
+  every capture silently wrote nothing; the stubbed test hid it). Fixed in 8d91469 with a test of the real capture;
+  re-check READY WITH NOTES. Notes: the shutdown sequence itself is not captured on a volatile journal (the pre-reboot
+  state is, by `reboot-before`); the first real boot will show whether the product registers exactly one runtime after
+  a reboot (product behaviour, judged as is).
+- **Threat model (independent security assessment):** CONSISTENT WITH NOTES. No limitation outside the approved model;
+  none gives a compromised relay or worker a route to the host, other users, the provider or a credential; the latest
+  product changes add none. Notes: 5.2b has no closure record yet, so this window's `net` pass is its closing evidence
+  and must be recorded explicitly; the spec's threat model does not mention the guard (the D1 amendment is in
+  decisions.md), so the PR reviewer reads both; the stale-runtime-dir hang rests on four clean CI restarts; the §7.39
+  condition (human review of the spec.md diff) remains a merge-time condition.
+- **Time.** The last full acceptance window ran 26 post phases (register to net) in 62 minutes. The remaining phases
+  (guard about 15 min in CI, nonglobal through wiring, k7, reboot about 15 min, evidence, final, revoke, summary) fit
+  well inside the 8-hour bound with its 20-minute teardown reserve; the watchdog collects and destroys at the end.
