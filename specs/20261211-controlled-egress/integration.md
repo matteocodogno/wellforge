@@ -3636,3 +3636,41 @@ change, so the CI evidence of 429cf50 for the product stands; the final-PR run v
 - **Time.** The last full acceptance window ran 26 post phases (register to net) in 62 minutes. The remaining phases
   (guard about 15 min in CI, nonglobal through wiring, k7, reboot about 15 min, evidence, final, revoke, summary) fit
   well inside the 8-hour bound with its 20-minute teardown reserve; the watchdog collects and destroys at the end.
+
+#### 7.64.4 G1 acceptance window on 8d91469 (guest wfg1-96e8106e, 2026-12-24): NOT GREEN, suites not passed
+
+Installed bundle from `8d914695fb82f26f010357e86a475fdee206f6da`; driver source updated in the same guest to
+`610a176688fda1737320bc1a6f56afedb845f7a7` (suites on the pinned image, operator decision), both recorded in the
+evidence. Operator GHCR step exit 0, token revoked by the operator. 1480 evidence lines and 55 run diagnostics
+collected; 47 runs closed with `unreconciled=[]`; guest destroyed; watchdog exited; host invariants unchanged.
+
+- **Suites FAIL (5.4-5.6 x-egress, 5.7 g-crash), retained.**
+  - First attempt (0 passed/1 failed each; logs kept in the guest's `diag/suites-first-attempt-8d91469/`): each suite
+    builds its own test image with `apt-get update` in a plain container on the node's rootless Docker. Docker hands
+    containers the upstream resolver (it bypasses the 127.0.0.53 stub), and the egress guard correctly drops that for
+    the service identity (147 packets on the non-global set). The guard is working as designed.
+  - Second attempt, pinned image (3 passed/14 failed; 10 passed/7 failed): the suite's launch check correctly refuses
+    the pinned image with `image_unverified`: it is built from `adapters/worker-image-gate` (Dockerfile sha
+    `abdc34e6…`), while the suites require `adapters/worker-image` (`8eff95b2…`).
+  - Bounded remediation check (operator authorization 2026-12-24): no CI run publishes or uploads an
+    `adapters/worker-image` image (CI builds it ephemerally in linux-e2e; the published set is worker-gate, egress and
+    history-verifier). Independent QE confirmed: the refusal is correct, no provenance-matching image exists, and no
+    driver-only route fits the constraints. Per the operator's fallback, the window continued as a diagnostic
+    continuation (`suites` NOT-RUN on the third pass, FAIL retained).
+- **Everything else passed** (1858 PASS lines), including:
+  - **5.2b closure evidence:** the relay probe (as uid 10002) reached none of 22 guest-loopback, Lima host
+    (192.168.5.2), gateway, metadata and daemon-port targets; the guard dropped them in the kernel independently of
+    the relay (`drop_v4 +58`), and relay TCP to the netns resolver was dropped by the local-address rule
+    (`drop_local +9`); UDP DNS to every other resolver-shaped target got no answer; AF_VSOCK refused at `socket()`;
+    positive control 1.1.1.1:443 connected. The pod probe failed all 22 direct targets.
+  - **Guard lifecycle:** four guard restarts each with a new `user-runtime-dir@300` invocation, the root-owned marker
+    gone and PID 1's journal ordering; new epoch canary; dispatch after restart; active-run loss, interrupted check,
+    failed start and negative controls (plain start refused, recover refused beside a stray process).
+  - **Real reboot:** the guest came back in 21 s on a new boot id; runtime directory recreated (new invocation,
+    marker gone, PID 1 start record on the new boot), canary changed, an authorized run dispatched and closed
+    accepted, nothing left on the node, K7 search clean after the reboot.
+- **Recorded NOT-RUN / BLOCKED (unchanged dispositions):** 5.2c's two host-directed probes (169.254.169.254,
+  192.168.5.2) withheld under the 5.2b containment constraint (verified never contacted); 5.8 / I12b literal
+  `ownership_mismatch` BLOCKED (not producible driver-only; X9-covered per the earlier decision).
+- **Verdict:** G1 is not green. No merge, no final CI, no D7 rerun. The suites need a provenance-matching
+  `adapters/worker-image` test image; options are listed in the report to the operator.
