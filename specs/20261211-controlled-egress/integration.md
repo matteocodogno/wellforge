@@ -3717,3 +3717,11 @@ protected-PR CI run stays reserved.
   has run; N2, `suites` now requires `reuse`; N3, the scratch re-stage is removed on every failure path without
   replacing the driver's global EXIT trap; N4, the verifier's output survives a failure; N5, the verifier stripped every
   leading `.`/`/` (so `./.netrc` read as `netrc`): it now removes only the `./` prefix, with two negative controls.
+- **Test-image CI run 51687516826 on f6c8fe5: FAILED (false positive in the driver's own check; the authorized run is
+  consumed).** The image built (pins resolved, `docker build` succeeded), then the restricted-name step refused it on
+  `usr/share/zoneinfo/America/Goose_Bay`: the F4 widening matched `goose*` case-insensitively. No artifact was uploaded.
+  Fix (driver/test only, same in the workflow and the host verifier): exact harness names with an optional
+  `-<version>`, case-sensitive, and dot-directories `.claude`/`.Claude`, `.anthropic`, `.codex`, `.gemini`; new cases
+  for Goose_Bay and other names that merely contain a harness word (pass) and for `claude-2.1.0` and `goose` binaries
+  (refused). Its later checks (credential values, Env, the layout check) did not run in that attempt. A rebuild needs
+  a further CI run, which needs operator authorization.

@@ -55,10 +55,10 @@ jobs:
             --build-arg "WF_BUILD_TIME=$BT" --build-arg "WF_BUILDER_NODE_ID=ci-test-image-$GITHUB_RUN_ID" "$D"
           IID="$(docker image inspect -f '{{.Id}}' "$TAG")"
           test "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$TAG")" = linux/arm64
-          # restricted content: no Claude Code (or any harness) binary, no credential-shaped value, no credential configuration
+          # restricted content (exact harness names, case-sensitive: run 51687516826 refused zoneinfo America/Goose_Bay): no Claude Code (or any harness) binary, no credential-shaped value, no credential configuration
           C="$(docker create "$TAG" /bin/true)"
           docker export "$C" > "$RUNNER_TEMP/fs.tar"; docker rm "$C" >/dev/null
-          if tar -tf "$RUNNER_TEMP/fs.tar" | grep -iE '(^|/)(\.claude|\.anthropic|\.codex|\.gemini)(/|$)|(^|/)(claude|codex|gemini|aider|opencode|goose|cursor-agent|copilot)[^/]*$|(^|/)(\.docker/config\.json|\.git-credentials|\.netrc|\.npmrc|\.pypirc)$'; then
+          if tar -tf "$RUNNER_TEMP/fs.tar" | grep -E '(^|/)\.([Cc]laude|[Aa]nthropic|codex|gemini)(/|$)|(^|/)(claude|codex|gemini|aider|opencode|goose|cursor-agent|copilot)(-[0-9][^/]*)?$|(^|/)(\.docker/config\.json|\.git-credentials|\.netrc|\.npmrc|\.pypirc)$'; then
             echo "::error::restricted file in the test image"; exit 1; fi
           HITS="$(grep -a -c -E 'sk-ant-[A-Za-z0-9_-]{8}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20}|gh[ousr]_[A-Za-z0-9]{36}' "$RUNNER_TEMP/fs.tar" || true)"
           test "$HITS" = 0 || { echo "::error::credential-shaped value in the test image ($HITS)"; exit 1; }

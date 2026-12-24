@@ -114,6 +114,11 @@ run("negative: a credential-like Env name", env=["PATH=/usr/bin", "GH_TOKEN=x"],
 run("negative: a Claude Code binary in a layer", files=[("usr/local/bin/claude", b"\x7fELF")], expect_fail="restricted-files")
 run("the base image's own /usr/local and /opt content passes", base_files=[("usr/local/bin/python3.12", b"\x7fELF"),
     ("usr/local/bin/anything-the-base-ships", b"#!"), ("opt/base/x", b"x")])
+run("timezone and other base names that only contain a harness word pass", base_files=[("usr/share/zoneinfo/America/Goose_Bay", b"TZif"),
+    ("usr/lib/python3.12/site-packages/claude_notes.txt", b"x"), ("usr/share/doc/geminid/README", b"x")])
+run("negative: a versioned claude binary", files=[("opt/wellforge/bootstrap.py", b"x"), ("usr/bin/claude-2.1.0", b"\x7fELF")],
+    expect_fail="restricted-files")
+run("negative: a goose binary", base_files=[("usr/bin/goose", b"\x7fELF")], expect_fail="restricted-files")
 run("negative: a codex binary", files=[("usr/bin/codex", b"\x7fELF")], expect_fail="restricted-files")
 run("negative: a codex binary in a base layer", base_files=[("usr/bin/codex", b"\x7fELF")], expect_fail="restricted-files")
 run("negative: a .gemini directory", files=[("home/x/.gemini/settings.json", b"{}")], expect_fail="restricted-files")

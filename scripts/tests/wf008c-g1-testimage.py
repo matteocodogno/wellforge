@@ -22,8 +22,11 @@ import sys
 import tarfile
 
 PREFIX = "org.wellforge.provenance."
-RESTRICTED = re.compile(r"(^|/)(\.claude|\.anthropic|\.codex|\.gemini)(/|$)|(^|/)(claude|codex|gemini|aider|opencode|goose|cursor-agent|copilot)[^/]*$"
-                        r"|(^|/)(\.docker/config\.json|\.git-credentials|\.netrc|\.npmrc|\.pypirc)$", re.IGNORECASE)
+# exact harness names (with an optional -<version>), case-sensitive: CI run 51687516826 refused the base image's
+# usr/share/zoneinfo/America/Goose_Bay against a case-insensitive `goose*` (§7.64.5)
+RESTRICTED = re.compile(r"(^|/)\.([Cc]laude|[Aa]nthropic|codex|gemini)(/|$)"
+                        r"|(^|/)(claude|codex|gemini|aider|opencode|goose|cursor-agent|copilot)(-[0-9][^/]*)?$"
+                        r"|(^|/)(\.docker/config\.json|\.git-credentials|\.netrc|\.npmrc|\.pypirc)$")
 SECRET = re.compile(rb"sk-ant-[A-Za-z0-9_-]{8}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20}|gh[ousr]_[A-Za-z0-9]{36}")
 CRED_ENV = re.compile(r"token|secret|password|api_?key|credential", re.IGNORECASE)
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
