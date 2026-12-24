@@ -3693,7 +3693,7 @@ protected-PR CI run stays reserved.
   the first pattern): tar sha256 and image Id against the CI log line, the config blob's digest is the Id, labels against
   the candidate's definition.json read from git, linux/arm64, user 10001:10001, no command of its own, no credential-like
   Env, every layer scanned for restricted names and credential shapes.
-- **Window.** `G1_WINDOW=suites` (3 h): `register suites final summary`; the suites phase refuses outside a suites
+- **Window.** `G1_WINDOW=suites` (3 h): pre phases with `reuse` right after `stage`, post phases `register suites final summary`; the suites phase refuses outside a suites
   window, re-checks the staged tar, never uses the pinned worker image, removes the test image afterwards and checks the
   pinned image remains (`wf008c-g1-suites.test.py`, 19 checks and 14 mutants).
 - **Reuse boundary (restated after independent QE, finding F1).** Since 8d91469 the candidate changes only
@@ -3712,3 +3712,8 @@ protected-PR CI run stays reserved.
   is not the image Id. F4, the narrow name list: more harness names, and the two layers the Dockerfile adds (identified
   from the image history) may write nothing under usr/local/ or opt/ except the bootstrap. Open notes, not fixable
   before running: `suites` straight after `register`, and `final` on a node that ran no attempt, are new orders.
+- **QE re-check (64edf93): F1-F4 RESOLVED WITH NOTES, no HIGH.** Its notes, fixed: N1, the re-stage needs the network
+  and ran after install (the guard): `reuse` now runs right after `stage`, before `install`, and refuses once install
+  has run; N2, `suites` now requires `reuse`; N3, the scratch re-stage is removed on every failure path without
+  replacing the driver's global EXIT trap; N4, the verifier's output survives a failure; N5, the verifier stripped every
+  leading `.`/`/` (so `./.netrc` read as `netrc`): it now removes only the `./` prefix, with two negative controls.

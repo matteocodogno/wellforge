@@ -47,7 +47,7 @@ def _layer_scan(data, added=False):
     names, hits = [], 0
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as lt:
         for m in lt:
-            rel = m.name.lstrip("./").rstrip("/")
+            rel = m.name.removeprefix("./").lstrip("/").rstrip("/")
             if RESTRICTED.search(rel):
                 names.append(m.name)
             elif added and not m.isdir() and (rel.startswith("usr/local/") or rel.startswith("opt/")) and rel not in ADDED_OK:

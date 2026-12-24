@@ -385,7 +385,7 @@ evidence, only if independent QE confirms the installed bundle is unchanged and 
    restricted file (harness binaries, credential configuration) and no credential-shaped value in any layer. Only then
    is it kept for push.
 3. `G1_WINDOW=suites`: 3 h, operator step within 70 min; `pre` as usual (push re-checks the kept tar, its candidate and
-   its arrival digest); the operator step pulls the pinned images; `post` runs `reuse register suites final summary`; `reuse` re-stages 8d91469 in the guest, requires the §7.64.4 digest, and requires the candidate's bundle to equal it except `wellforge_commit` in release.json.
+   its arrival digest); the operator step pulls the pinned images; `pre` runs `reuse` right after `stage` (before `install` puts the guard in place) and `post` runs `register suites final summary`; `reuse` re-stages 8d91469 in the guest, requires the §7.64.4 digest, and requires the candidate's bundle to equal it except `wellforge_commit` in release.json.
 4. In the guest the suites phase re-checks the staged tar's sha256, Id and candidate, uses it through the suite's
    prebuilt mode (images.verify against definition.json), then removes it from the node's daemon by its Id and checks the
    pinned worker image remains. H1-H7 run again in the same phase.

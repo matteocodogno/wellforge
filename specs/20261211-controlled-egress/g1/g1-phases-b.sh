@@ -1087,6 +1087,7 @@ REUSE_REF_SHA=8d914695fb82f26f010357e86a475fdee206f6da
 REUSE_REF_DIGEST=1413ce103ee048aeabb6e3b78c83c7472074fdd2e2bd4afc8e5ae7a1b3356fca
 phase_reuse() {
   need stage
+  ! done_p install || die reuse "reuse runs before install (QE N1): the guard must not yet be in place"
   skip_if_done reuse
   [ "$WMODE" = suites ] || die reuse "the reuse check belongs to a suites window"
   [ "$CI_MODE" = 0 ] || die reuse "G1 guest only"
@@ -1096,16 +1097,17 @@ phase_reuse() {
   [ "$SHA" != "$REUSE_REF_SHA" ] || die reuse "the candidate is the reference commit itself"
   install -d -m 0755 -o root -g root /usr/lib/wf-stage
   T="$(mktemp -d /usr/lib/wf-stage/ref.XXXXXX)"; chown "$OP" "$T"; chmod 0755 "$T"
+  rdie() { rm -rf "$T"; die reuse "$@"; }   # the scratch re-stage goes on every failure path (QE N3); the global EXIT trap stays
   asop() { (cd / && sudo -u "$OP" env -i PATH=/usr/bin:/bin HOME="$T" /bin/sh -c 'umask 022 && exec "$@"' asop "$@"); }
   install -m 0644 -o "$OP" /var/lib/wf-g1-in/src.gitbundle "$T/src.gitbundle"
   asop git clone --quiet --no-checkout "$T/src.gitbundle" "$T/src"
-  asop git -C "$T/src" merge-base --is-ancestor "$REUSE_REF_SHA" "$SHA" || die reuse "$REUSE_REF_SHA is not an ancestor of the candidate $SHA"
+  asop git -C "$T/src" merge-base --is-ancestor "$REUSE_REF_SHA" "$SHA" || rdie "$REUSE_REF_SHA is not an ancestor of the candidate $SHA"
   asop git -C "$T/src" -c advice.detachedHead=false checkout --quiet --detach "$REUSE_REF_SHA"
-  [ "$(asop git -C "$T/src" rev-parse HEAD)" = "$REUSE_REF_SHA" ] || die reuse "cannot check out the reference commit"
+  [ "$(asop git -C "$T/src" rev-parse HEAD)" = "$REUSE_REF_SHA" ] || rdie "cannot check out the reference commit"
   asop /usr/bin/python3 -I -S -B "$T/src/wellforge-plugin/scripts/forge-node.py" stage --out "$T/bundle" --platform linux --arch arm64 \
-    --cache "$T/cache" > "$G1/work/stage-ref.json" || { head -c 1500 "$G1/work/stage-ref.json" >&2; die reuse "forge-node stage of the reference commit"; }
+    --cache "$T/cache" > "$G1/work/stage-ref.json" || { head -c 1500 "$G1/work/stage-ref.json" >&2; rdie "forge-node stage of the reference commit"; }
   local RD; RD="$(sha256sum "$T/bundle/SHA256SUMS" | cut -c1-64)"
-  [ "$RD" = "$REUSE_REF_DIGEST" ] || { ev reuse FAIL "the reference commit re-stages to $RD, not the §7.64.4 digest $REUSE_REF_DIGEST"; rm -rf "$T"; die reuse "reference re-stage differs"; }
+  [ "$RD" = "$REUSE_REF_DIGEST" ] || { ev reuse FAIL "the reference commit re-stages to $RD, not the §7.64.4 digest $REUSE_REF_DIGEST"; rdie "reference re-stage differs"; }
   ev reuse PASS "the reference commit ${REUSE_REF_SHA:0:12} re-stages in this guest to the §7.64.4 bundle digest $RD (deterministic stage)"
   local CD; CD="$(cat "$G1/state/bundle.digest")"
   local SUMDIFF; SUMDIFF="$(diff <(grep -v '  \./release\.json$' "$T/bundle/SHA256SUMS") <(grep -v '  \./release\.json$' "$G1/bundle/SHA256SUMS") | head -20 || true)"
@@ -1122,7 +1124,7 @@ print("" if a == b else "fields differ: %s" % sorted(k for k in set(a) | set(b) 
   rm -rf "$T"
   if [ -n "$SUMDIFF" ] || [ -n "$TREEDIFF" ] || [ -n "$RELDIFF" ] || [ "$NREF" != "$NCAND" ]; then
     ev reuse FAIL "the candidate's bundle ($CD) is not the reference bundle modulo wellforge_commit: sums ${SUMDIFF:-same} | tree ${TREEDIFF:-same} | release.json ${RELDIFF:-same} | files $NREF/$NCAND"
-    die reuse "the product changed: the §7.64.4 evidence cannot be reused"
+    rdie "the product changed: the §7.64.4 evidence cannot be reused"
   fi
   ev reuse PASS "the candidate ${SHA:0:12}'s bundle ($CD) equals the §7.64.4 bundle file for file ($NCAND SHA256SUMS lines; only ./release.json differs, and in it only wellforge_commit): the installed product is unchanged"
   mark reuse

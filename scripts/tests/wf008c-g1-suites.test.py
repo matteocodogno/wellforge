@@ -37,6 +37,7 @@ def judge(text):
     r["both_test_image"] = len(runs) == 2 and all('"${PIN_ENV[@]}"' in a for _n, a in runs)
     r["pin_env"] = 'PIN_ENV=("WF_DOCKER_IMAGE_TAR=$WTAR" "WF_DOCKER_IMAGE_TAG=$TI_ID" WF_DOCKER_EGRESS_IMAGE=published)' in blk
     r["suites_window_only"] = '[ "$WMODE" = suites ] || die' in blk and blk.index('[ "$WMODE" = suites ]') < blk.index("svc_run")
+    r["needs_reuse"] = "    need reuse\n" in blk and blk.index("need reuse") < blk.index("svc_run")
     r["sha_checked"] = '[ "$(sha256sum "$TIN" | cut -c1-64)" = "$TI_SHA" ] || die' in blk and \
         blk.index('sha256sum "$TIN"') < blk.index("install -m 0644")
     r["candidate_checked"] = '[ "$TI_GIT" = "$(cat "$G1/state/sha")" ] || die' in blk
@@ -62,7 +63,7 @@ def judge_host(text):
     r["push_rechecks"] = 'test-image.tar arrived as' in push and 'the kept test image changed since testimage' in push \
         and 'was verified for $TI_GIT, not the staged' in push
     r["window"] = "suites) WALL_S=10800; OPERATOR_LATEST_S=4200 ;;" in text and \
-        '[ "$WINDOW" != suites ] || POST_PHASES=(reuse register suites final summary)' in text
+        '[ "$WINDOW" != suites ] || { PRE_PHASES=(stage reuse prereq install k1 catalogue predoctor); POST_PHASES=(register suites final summary); }' in text
     return r
 
 
@@ -72,6 +73,7 @@ def main():
     check("both fixture-controller suites run with the CI test-image environment", r["both_test_image"])
     check("the environment: the staged tar, the test image id as its tag, the published enforcement image", r["pin_env"])
     check("only a suites window runs them (the test image is staged only there)", r["suites_window_only"])
+    check("the suites refuse to run unless the reuse proof passed", r["needs_reuse"])
     check("the staged tar's sha256 is re-checked in the guest before use", r["sha_checked"])
     check("the test image must be for this candidate", r["candidate_checked"])
     check("never the node's pinned (worker-image-gate) image", r["not_pinned"])
@@ -86,7 +88,7 @@ def main():
     check("host testimage requires the CI log's TEST-IMAGE values", h["host_ci_values_required"])
     check("host testimage checks the run (workflow, push, head sha, success) and its own log line before downloading", h["host_run_checked"])
     check("push re-checks the kept tar, its candidate and its arrival digest", h["push_rechecks"])
-    check("the suites window: 3 h, phases reuse register suites final summary", h["window"])
+    check("the suites window: 3 h, reuse after stage, post phases register suites final summary", h["window"])
     suite = open(SUITE).read()
     lp = suite[suite.index("def load_prebuilt("):suite.index("def provision_image(")]
     check("the suite's prebuilt mode loads the tar and rebuilds provenance from the image's own labels (no network)",
@@ -111,6 +113,7 @@ def main():
         '"${DOCKER_ENV[@]}" "WF_DOCKER_LABEL=WF-008C G1 protected guest, installed node rootless dockerd" \\\n      WF_ONLY=G', "both_test_image")
     mut("the pinned image as the tag", '"WF_DOCKER_IMAGE_TAG=$TI_ID"', '"WF_DOCKER_IMAGE_TAG=$WID"', "pin_env")
     mut("any window", '[ "$WMODE" = suites ] || die', 'true || die', "suites_window_only")
+    mut("no reuse requirement", "    need reuse\n", "", "needs_reuse")
     mut("no sha256 re-check", '[ "$(sha256sum "$TIN" | cut -c1-64)" = "$TI_SHA" ] || die', 'true || die', "sha_checked")
     mut("no candidate check", '[ "$TI_GIT" = "$(cat "$G1/state/sha")" ] || die', 'true || die', "candidate_checked")
     mut("the pinned image allowed", '"$TI_ID" != "$WID"', '"$TI_ID" != x', "not_pinned")

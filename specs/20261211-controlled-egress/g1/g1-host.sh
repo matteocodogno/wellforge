@@ -60,7 +60,8 @@ esac
 PRE_PHASES=(stage prereq install k1 catalogue predoctor)
 POST_PHASES=(register harness loopback suites a1 run k3 k3dual k4n k5d h2 h3 k5c h4 h6 h7i h5r k6 k8x restart cancel enforcement fwdkill exitslice cancelloss resolver net guard nonglobal crash crashrl n1s n1c tamper wiring k7 reboot evidence final revoke summary)
 [ "$WINDOW" != g2 ] || POST_PHASES=(register harness d7config d7n3 d7run d7n5 final summary)
-[ "$WINDOW" != suites ] || POST_PHASES=(reuse register suites final summary)
+# §7.64.5 (QE N1): reuse runs right after stage, before install puts the egress guard in place, and before the operator step
+[ "$WINDOW" != suites ] || { PRE_PHASES=(stage reuse prereq install k1 catalogue predoctor); POST_PHASES=(register suites final summary); }
 
 say() { printf 'g1-host: %s\n' "$*"; }
 die() { printf 'g1-host: REFUSED: %s\n' "$*" >&2; exit 1; }
@@ -167,8 +168,8 @@ testimage)
     || die "the run's TEST-IMAGE line ($LOGL) differs from the values given"
   ART="$(mktemp -d)"; chmod 0700 "$ART"; trap 'rm -rf "$ART"' EXIT
   gh run download "$G1_TEST_IMAGE_RUN" -R "$GHR" -n worker-test-image -D "$ART" || die "gh run download"
-  /usr/bin/python3 -I "$REPO/scripts/tests/wf008c-g1-testimage.py" "$REPO" "$G1_SHA" "$ART" "$G1_TEST_IMAGE_SHA256" "$G1_TEST_IMAGE_ID" "$G1_TEST_IMAGE_RUN" > "$STATE/testimage-check.txt"
-  rc=$?; cat "$STATE/testimage-check.txt"; [ "$rc" = 0 ] || die "the test image failed verification"
+  rc=0; /usr/bin/python3 -I "$REPO/scripts/tests/wf008c-g1-testimage.py" "$REPO" "$G1_SHA" "$ART" "$G1_TEST_IMAGE_SHA256" "$G1_TEST_IMAGE_ID" "$G1_TEST_IMAGE_RUN" > "$STATE/testimage-check.txt" || rc=$?
+  cat "$STATE/testimage-check.txt"; [ "$rc" = 0 ] || die "the test image failed verification"
   printf 'TESTIMAGE PASS run: %s\n' "$RV" >> "$STATE/testimage-check.txt"
   install -m 0600 "$ART/worker-test-image.tar" "$STATE/test-image.tar"
   [ "$(sha "$STATE/test-image.tar")" = "$G1_TEST_IMAGE_SHA256" ] || die "the staged copy differs"

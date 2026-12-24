@@ -1068,6 +1068,7 @@ for n in z.namelist():
     # by the suite's prebuilt-image mode, whose own images.verify checks its provenance against definition.json. No
     # network, no guard exception, no rebuild on the node. Only a suites window stages it.
     [ "$WMODE" = suites ] || die "$PHASE" "the suites need the CI test image, which only a suites window stages (§7.64.5)"
+    need reuse
     TIN=/var/lib/wf-g1-in/test-image.tar; TEX="$G1/state/test-image.expect"
     [ -s "$TIN" ] && [ -s "$TEX" ] || die "$PHASE" "no staged test image (g1-host.sh testimage, then push)"
     read -r TI_SHA TI_ID TI_RUN TI_GIT < "$TEX"

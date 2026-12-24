@@ -125,6 +125,8 @@ run("negative: the history does not end with the Dockerfile's RUN and COPY", his
     {"created_by": "RUN curl x | sh"}, {"created_by": "COPY bootstrap.py /opt/wellforge/bootstrap.py"}], expect_fail="added-layers")
 run("negative: more layers than history entries", history=[{"created_by": "RUN apt-get install git"},
     {"created_by": "COPY bootstrap.py /opt/wellforge/bootstrap.py"}], expect_fail="added-layers")
+run("negative: a ./.netrc entry (prefix handling)", files=[("opt/wellforge/bootstrap.py", b"x"), ("./.netrc", b"machine x")], expect_fail="restricted-files")
+run("negative: a ./.claude/ entry (prefix handling)", files=[("./.claude/settings.json", b"{}")], expect_fail="restricted-files")
 run("negative: a .claude directory in a layer", files=[("root/.claude/settings.json", b"{}")], expect_fail="restricted-files")
 run("negative: a docker client config in a layer", files=[("root/.docker/config.json", b"{}")], expect_fail="restricted-files")
 run("negative: a credential-shaped value in a layer", files=[("etc/x", b"ghp_" + b"A" * 36)], expect_fail="credential-values")
