@@ -1,0 +1,89 @@
+# WF-008C integration.md §7.64.5 (operator authorization 2026-12-24): build the adapters/worker-image TEST image for the
+# G1 suites-only window. Under the installed egress guard the guest cannot build it (the guard drops apt's resolver for the
+# service identity, by design), and the node's pinned worker image is a different definition (worker-image-gate), which the
+# suites correctly refuse. This job builds exactly the candidate's adapters/worker-image for linux/arm64 (the G1 guest),
+# with the same pin resolution the suite uses, and keeps it ONLY as a short-lived private workflow artifact: nothing is
+# pushed to any registry. A push to a `diagnostic/test-image-*` branch runs it; it never replaces ci.yml.
+name: test-image
+
+on:
+  push:
+    branches:
+      - 'diagnostic/test-image-*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  worker-test-image:
+    name: adapters/worker-image test image (linux/arm64, artifact only)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build with the definition's pins
+        run: |
+          set -euo pipefail
+          D=adapters/worker-image
+          eval "$(python3 -I -c 'import json, shlex; d = json.load(open("adapters/worker-image/definition.json")); print("BASE=%s DIG=%s DSHA=%s PKGS=%s" % tuple(shlex.quote(x) for x in (d["base_image"], d["base_image_digest"], d["dockerfile_sha256"], " ".join(d["packages"]))))')"
+          SHA="$(sha256sum "$D/Dockerfile" | cut -c1-64)"
+          test "$SHA" = "$DSHA" || { echo "::error::definition.json does not pin this Dockerfile ($SHA != $DSHA)"; exit 1; }
+          docker pull --platform linux/arm64 "$BASE@$DIG"
+          # the suite's own pin resolution (forgeworker-docker.test.py provision_image): apt-cache policy in the pinned base
+          docker run --rm --platform linux/arm64 --user 0 --entrypoint sh "$BASE@$DIG" -c "apt-get update -qq >/dev/null 2>&1; apt-cache policy $PKGS" > "$RUNNER_TEMP/policy.txt"
+          PINS="$(PKGS="$PKGS" python3 -I -c '
+          import os, re, sys
+          want, cur, pins = os.environ["PKGS"].split(), None, []
+          for line in open(sys.argv[1]):
+              m = re.match(r"^(\S+):$", line.rstrip("\n"))
+              if m:
+                  cur = m.group(1)
+              m = re.match(r"^\s+Candidate: (\S+)$", line.rstrip("\n"))
+              if m and cur in want:
+                  pins.append("%s=%s" % (cur, m.group(1)))
+          if sorted(p.split("=")[0] for p in pins) != sorted(want) or any(p.endswith("=(none)") for p in pins):
+              sys.exit("cannot resolve the package pins")
+          print(",".join(sorted(pins)))' "$RUNNER_TEMP/policy.txt")"
+          TAG="wf-g1-test-worker:${GITHUB_SHA:0:12}"
+          BT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          DOCKER_BUILDKIT=1 docker build --platform linux/arm64 --quiet -t "$TAG" \
+            --build-arg "WF_DOCKERFILE_SHA256=$SHA" --build-arg "WF_BASE_IMAGE_DIGEST=$DIG" --build-arg "WF_PACKAGES=$PINS" \
+            --build-arg "WF_BUILD_TIME=$BT" --build-arg "WF_BUILDER_NODE_ID=ci-test-image-$GITHUB_RUN_ID" "$D"
+          IID="$(docker image inspect -f '{{.Id}}' "$TAG")"
+          test "$(docker image inspect -f '{{.Os}}/{{.Architecture}}' "$TAG")" = linux/arm64
+          # restricted content: no Claude Code (or any harness) binary, no credential-shaped value, no credential configuration
+          C="$(docker create "$TAG" /bin/true)"
+          docker export "$C" > "$RUNNER_TEMP/fs.tar"; docker rm "$C" >/dev/null
+          if tar -tf "$RUNNER_TEMP/fs.tar" | grep -iE '(^|/)(\.claude|\.anthropic)(/|$)|(^|/)claude[^/]*$|(^|/)(\.docker/config\.json|\.git-credentials|\.netrc|\.npmrc|\.pypirc)$'; then
+            echo "::error::restricted file in the test image"; exit 1; fi
+          HITS="$(grep -a -c -E 'sk-ant-[A-Za-z0-9_-]{8}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20}|gh[ousr]_[A-Za-z0-9]{36}' "$RUNNER_TEMP/fs.tar" || true)"
+          test "$HITS" = 0 || { echo "::error::credential-shaped value in the test image ($HITS)"; exit 1; }
+          ENVS="$(docker image inspect -f '{{join .Config.Env " "}}' "$TAG")"
+          if printf '%s' "$ENVS" | grep -iE '(token|secret|password|api_key|apikey|credential)'; then echo "::error::credential-like Env"; exit 1; fi
+          rm -f "$RUNNER_TEMP/fs.tar"
+          mkdir -p "$RUNNER_TEMP/out"
+          docker save -o "$RUNNER_TEMP/out/worker-test-image.tar" "$TAG"
+          TSHA="$(sha256sum "$RUNNER_TEMP/out/worker-test-image.tar" | cut -c1-64)"
+          docker image inspect -f '{{json .Config.Labels}}' "$TAG" > "$RUNNER_TEMP/labels.json"
+          TSHA="$TSHA" IID="$IID" TAG="$TAG" PINS="$PINS" python3 -I -c '
+          import json, os, sys
+          labels = json.load(open(sys.argv[1]))
+          json.dump({"schema": 1, "git_sha": os.environ["GITHUB_SHA"], "run_id": os.environ["GITHUB_RUN_ID"],
+                     "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"], "platform": "linux/arm64", "tag": os.environ["TAG"],
+                     "image_id": os.environ["IID"], "tar_sha256": os.environ["TSHA"], "packages": os.environ["PINS"].split(","),
+                     "labels": {k: v for k, v in labels.items() if k.startswith("org.wellforge.provenance.")}},
+                    open(sys.argv[2], "w"), indent=1, sort_keys=True)' "$RUNNER_TEMP/labels.json" "$RUNNER_TEMP/out/manifest.json"
+          # the log line is the independent record the host checks the downloaded artifact against
+          echo "TEST-IMAGE git=$GITHUB_SHA run=$GITHUB_RUN_ID image=$IID tar_sha256=$TSHA packages=$PINS dockerfile=$SHA"
+          { echo '### adapters/worker-image test image'; echo; echo '```'; cat "$RUNNER_TEMP/out/manifest.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          echo "OUT=$RUNNER_TEMP/out" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: worker-test-image
+          path: ${{ env.OUT }}
+          if-no-files-found: error
+          retention-days: 1

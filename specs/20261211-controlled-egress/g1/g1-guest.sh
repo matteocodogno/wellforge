@@ -1059,27 +1059,36 @@ for n in z.namelist():
   DOCKER_ENV=(WF_REQUIRE_DOCKER=1 "WF_DOCKER_SOCKET=$SOCK" WF_DOCKER_PROFILE=linux-rootless)
   T=0
   if [ "$PHASE" = suites ]; then
-    # §7.64.4 (operator decision 2026-12-24): under the installed egress guard the node's daemon hands a plain container
-    # the guest's non-global upstream resolver, which the guard drops for the service identity (by design), so the
-    # suites cannot build a worker image with apt. They run on the PINNED worker image instead, already pulled and
-    # digest-verified (phase images), in the suite's existing prebuilt-image mode with its provenance from the image's own
-    # labels; the enforcement image is the pinned published one for both. No network, no guard exception. Building the
-    # image from its Dockerfile is covered by CI's linux-e2e job, not by G1.
-    WTAR="$G1/run/worker-image-pinned.tar"; rm -f "$WTAR"
-    [[ "$WID" =~ ^sha256:[0-9a-f]{64}$ ]] || die "$PHASE" "the pinned worker image id is not recorded (node.env WID)"
-    [ "$(wfdocker image inspect --format '{{.Id}}' "$WID" 2>/dev/null)" = "$WID" ] || die "$PHASE" "the pinned worker image is not on the node's daemon"
-    wfdocker image save -o "$WTAR" "$WID" || die "$PHASE" "the pinned worker image could not be exported for the suites"
-    chmod 0644 "$WTAR"
-    ev "$PHASE" INFO "the two fixture-controller suites use the pinned worker image ${WID:0:19} (exported from the node's daemon as root, $(du -m "$WTAR" | cut -f1) MiB), not a fresh build (§7.64.4)"
-    PIN_ENV=("WF_DOCKER_IMAGE_TAR=$WTAR" "WF_DOCKER_IMAGE_TAG=$WID" WF_DOCKER_EGRESS_IMAGE=published)
+    # §7.64.4/§7.64.5 (operator decisions 2026-12-24): under the installed egress guard the node's daemon hands a plain
+    # container the guest's non-global upstream resolver, which the guard drops for the service identity (by design), so
+    # the suites cannot build their adapters/worker-image fixture with apt; the node's pinned worker image is another
+    # definition (worker-image-gate) and the suites correctly refuse it (image_unverified). They run on the CI-built
+    # adapters/worker-image TEST image instead: built from this candidate by the test-image workflow, verified on the host
+    # against the CI log and the candidate's definition (g1-host.sh testimage), re-checked here by sha256 and Id, and loaded
+    # by the suite's prebuilt-image mode, whose own images.verify checks its provenance against definition.json. No
+    # network, no guard exception, no rebuild on the node. Only a suites window stages it.
+    [ "$WMODE" = suites ] || die "$PHASE" "the suites need the CI test image, which only a suites window stages (§7.64.5)"
+    TIN=/var/lib/wf-g1-in/test-image.tar; TEX="$G1/state/test-image.expect"
+    [ -s "$TIN" ] && [ -s "$TEX" ] || die "$PHASE" "no staged test image (g1-host.sh testimage, then push)"
+    read -r TI_SHA TI_ID TI_RUN TI_GIT < "$TEX"
+    [ "$TI_GIT" = "$(cat "$G1/state/sha")" ] || die "$PHASE" "the test image was built for $TI_GIT, not this candidate"
+    [ "$(sha256sum "$TIN" | cut -c1-64)" = "$TI_SHA" ] || die "$PHASE" "the staged test image's sha256 differs from the verified one"
+    [[ "$TI_ID" =~ ^sha256:[0-9a-f]{64}$ && "$TI_ID" != "$WID" ]] || die "$PHASE" "the test image id is malformed or is the node's pinned worker image"
+    WTAR="$G1/run/worker-test-image.tar"; rm -f "$WTAR"; install -m 0644 -o 0 -g 0 "$TIN" "$WTAR"
+    ev "$PHASE" INFO "the two fixture-controller suites use the CI test image ${TI_ID:0:19} (CI run $TI_RUN, adapters/worker-image of $TI_GIT, tar ${TI_SHA:0:16}), not the pinned worker image (§7.64.5)"
+    PIN_ENV=("WF_DOCKER_IMAGE_TAR=$WTAR" "WF_DOCKER_IMAGE_TAG=$TI_ID" WF_DOCKER_EGRESS_IMAGE=published)
     SCEN=5.4-5.6; svc_run x-egress "${DOCKER_ENV[@]}" "${PIN_ENV[@]}" "WF_DOCKER_LABEL=WF-008C G1 protected guest, installed node rootless dockerd" \
       WF_ONLY=X -- "$VENV/bin/python3" "$SRC/wellforge-plugin/scripts/tests/forgeworker-docker.test.py" || T=1
     SCEN=5.7-generic; svc_run g-crash "${DOCKER_ENV[@]}" "${PIN_ENV[@]}" "WF_DOCKER_LABEL=WF-008C G1 protected guest, installed node rootless dockerd" \
       WF_ONLY=G -- "$VENV/bin/python3" "$SRC/wellforge-plugin/scripts/tests/forgeworker-docker.test.py" || T=1
     rm -f "$WTAR"
+    for x in x-egress g-crash; do grep -q "loaded from worker-test-image.tar" "$G1/run/$x/out.log" \
+      || die "$PHASE" "suite $x did not report the CI test image as its source"; done
+    # the test image is a suite fixture, not part of the node: removed by its Id; the pinned worker image must remain
+    wfdocker image rm -f "$TI_ID" >/dev/null 2>&1 || true
+    [ -z "$(wfdocker image inspect --format '{{.Id}}' "$TI_ID" 2>/dev/null)" ] || die "$PHASE" "the CI test image is still on the node's daemon"
     [ "$(wfdocker image inspect --format '{{.Id}}' "$WID" 2>/dev/null)" = "$WID" ] || die "$PHASE" "the pinned worker image is gone after the suites"
-    for x in x-egress g-crash; do grep -q "loaded from worker-image-pinned.tar" "$G1/run/$x/out.log" \
-      || die "$PHASE" "suite $x did not report the pinned image as its source"; done
+    ev "$PHASE" PASS "the CI test image was removed from the node's daemon; the pinned worker image ${WID:0:19} remains"
     SCEN=6-H1-H7; svc_run h1-h7 "${DOCKER_ENV[@]}" -- "$VENV/bin/python3" "$SRC/scripts/tests/forgesched-nativecontainer-docker.test.py" || T=1
     ev 5.4-5.6 INFO "these suites run fixture controllers (WF-008A controller_main, the real supervisor) on the INSTALLED node's daemon and pinned images; the installed service's own runs are phases run..revoke"
   else

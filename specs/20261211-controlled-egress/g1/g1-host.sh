@@ -9,6 +9,8 @@
 #
 # Usage: G1_SHA=<full sha> [G1_AUTHORIZED_BY='...'] specs/20261211-controlled-egress/g1/g1-host.sh <command>
 #   preflight   tool versions, template sha256 + validate, host resources, host-invariant snapshot "before"
+#   testimage DIR  SUITES WINDOW: verify the downloaded CI test-image artifact against the CI log's TEST-IMAGE line
+#               (G1_TEST_IMAGE_SHA256, G1_TEST_IMAGE_ID, G1_TEST_IMAGE_RUN) and keep it for push (§7.64.5)
 #   stage       the source archive of G1_SHA (the bundle itself is staged in the guest: a macOS host refuses the Linux one)
 #   create      a fresh instance wfg1-<8 hex> from the template; starts the window clock (3 h bound)
 #   push        the guest marker, the source archive, the sha and the authorization text (the guest stages the bundle)
@@ -50,11 +52,15 @@ case "$WINDOW" in
   acceptance) ;;
   diagnostic) WALL_S=28800; OPERATOR_LATEST_S=14400 ;;
   g2) WALL_S=10800; OPERATOR_LATEST_S=4200 ;;   # G2 keeps the 3-hour bound and the 70-minute operator limit
-  *) printf 'g1-host: REFUSED: G1_WINDOW must be acceptance, diagnostic or g2\n' >&2; exit 1 ;;
+  # §7.64.5 (operator authorization 2026-12-24): a short suites-only G1 window on the CI-built adapters/worker-image test
+  # image; every other G1 check reuses the §7.64.4 window's evidence, subject to independent QE (bundle unchanged)
+  suites) WALL_S=10800; OPERATOR_LATEST_S=4200 ;;
+  *) printf 'g1-host: REFUSED: G1_WINDOW must be acceptance, diagnostic, g2 or suites\n' >&2; exit 1 ;;
 esac
 PRE_PHASES=(stage prereq install k1 catalogue predoctor)
 POST_PHASES=(register harness loopback suites a1 run k3 k3dual k4n k5d h2 h3 k5c h4 h6 h7i h5r k6 k8x restart cancel enforcement fwdkill exitslice cancelloss resolver net guard nonglobal crash crashrl n1s n1c tamper wiring k7 reboot evidence final revoke summary)
 [ "$WINDOW" != g2 ] || POST_PHASES=(register harness d7config d7n3 d7run d7n5 final summary)
+[ "$WINDOW" != suites ] || POST_PHASES=(register suites final summary)
 
 say() { printf 'g1-host: %s\n' "$*"; }
 die() { printf 'g1-host: REFUSED: %s\n' "$*" >&2; exit 1; }
@@ -140,6 +146,21 @@ stage)
   say "src.tar and src.gitbundle of $G1_SHA, sha256 $(sha "$STATE/src.tar") / $(sha "$STATE/src.gitbundle") (the bundle is staged in the guest)"
   ;;
 
+testimage)
+  # §7.64.5: the CI-built adapters/worker-image test image, checked against INDEPENDENT values (the CI job's log line and
+  # the candidate's definition.json in git), never against the artifact alone; restricted files and credential shapes refused
+  need_sha
+  ART="${1:-}"; [ -d "$ART" ] || die "testimage ARTIFACT_DIR (the downloaded worker-test-image artifact)"
+  for v in G1_TEST_IMAGE_SHA256 G1_TEST_IMAGE_ID G1_TEST_IMAGE_RUN; do [ -n "${!v:-}" ] || die "$v (from the CI job's TEST-IMAGE log line) is required"; done
+  [[ "$G1_TEST_IMAGE_SHA256" =~ ^[0-9a-f]{64}$ && "$G1_TEST_IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ && "$G1_TEST_IMAGE_RUN" =~ ^[0-9]+$ ]] || die "malformed TEST-IMAGE values"
+  /usr/bin/python3 -I "$REPO/scripts/tests/wf008c-g1-testimage.py" "$REPO" "$G1_SHA" "$ART" "$G1_TEST_IMAGE_SHA256" "$G1_TEST_IMAGE_ID" "$G1_TEST_IMAGE_RUN" > "$STATE/testimage-check.txt"
+  rc=$?; cat "$STATE/testimage-check.txt"; [ "$rc" = 0 ] || die "the test image failed verification"
+  install -m 0600 "$ART/worker-test-image.tar" "$STATE/test-image.tar"
+  [ "$(sha "$STATE/test-image.tar")" = "$G1_TEST_IMAGE_SHA256" ] || die "the staged copy differs"
+  printf '%s %s %s %s\n' "$G1_TEST_IMAGE_SHA256" "$G1_TEST_IMAGE_ID" "$G1_TEST_IMAGE_RUN" "$G1_SHA" > "$STATE/test-image.expect"
+  say "test image verified and kept for push: tar $G1_TEST_IMAGE_SHA256, image $G1_TEST_IMAGE_ID (CI run $G1_TEST_IMAGE_RUN)"
+  ;;
+
 create)
   [ ! -s "$STATE/instance" ] || die "a guest is already recorded ($(cat "$STATE/instance"))"
   [ "$(sha "$TEMPLATE")" = "$TEMPLATE_SHA256" ] || die "template sha256 changed"
@@ -168,6 +189,19 @@ push)
     [ "$got" = "$(sha "$STATE/$f")" ] || die "$f arrived as $got"
     say "$f in the guest, sha256 $got"
   done
+  if [ "$WINDOW" = suites ]; then
+    # §7.64.5: the verified test image, re-checked on arrival; its expected values travel separately from the tar
+    [ -s "$STATE/test-image.tar" ] && [ -s "$STATE/test-image.expect" ] || die "a suites window needs testimage first"
+    read -r TI_SHA TI_ID TI_RUN TI_GIT < "$STATE/test-image.expect"
+    [ "$TI_GIT" = "$(cat "$STATE/sha")" ] || die "the test image was verified for $TI_GIT, not the staged $(cat "$STATE/sha")"
+    [ "$(sha "$STATE/test-image.tar")" = "$TI_SHA" ] || die "the kept test image changed since testimage"
+    lsh sudo /usr/bin/dd of=/var/lib/wf-g1-in/test-image.tar bs=1M status=none < "$STATE/test-image.tar"
+    got="$(lsh sudo /usr/bin/sha256sum /var/lib/wf-g1-in/test-image.tar | cut -c1-64)"
+    [ "$got" = "$TI_SHA" ] || die "test-image.tar arrived as $got"
+    printf '%s %s %s %s' "$TI_SHA" "$TI_ID" "$TI_RUN" "$TI_GIT" | lsh sudo /usr/bin/dd of=/var/lib/wf-g1/state/test-image.expect status=none
+    lsh sudo /usr/bin/chmod 0644 /var/lib/wf-g1/state/test-image.expect
+    say "test-image.tar in the guest, sha256 $got (CI run $TI_RUN)"
+  fi
   lsh sudo /usr/bin/rm -rf /opt/wf-g1/src
   lsh sudo /usr/bin/install -d -m 0755 /opt/wf-g1/src
   lsh sudo /usr/bin/tar -C /opt/wf-g1/src --no-same-owner -xf /var/lib/wf-g1-in/src.tar

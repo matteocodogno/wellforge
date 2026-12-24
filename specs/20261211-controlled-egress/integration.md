@@ -3674,3 +3674,28 @@ collected; 47 runs closed with `unreconciled=[]`; guest destroyed; watchdog exit
   `ownership_mismatch` BLOCKED (not producible driver-only; X9-covered per the earlier decision).
 - **Verdict:** G1 is not green. No merge, no final CI, no D7 rerun. The suites need a provenance-matching
   `adapters/worker-image` test image; options are listed in the report to the operator.
+
+#### 7.64.5 Suites-only G1 on a CI-built test image (operator authorization 2026-12-24, option 1)
+
+Authorized: one CI run building the exact adapters/worker-image test image with verified digest and provenance; a check
+that it holds no restricted binary or credential; a short suites-only G1 window; reuse of the §7.64.4 window's other
+evidence only if independent QE confirms the product bundle is unchanged and the driver changes do not invalidate it. All
+historical failures, BLOCKED checks and accepted exceptions are preserved; no policy or criterion is weakened; the final
+protected-PR CI run stays reserved.
+
+- **Image route.** `.github/workflows/test-image.yml` (push to `diagnostic/test-image-*`, ubuntu-24.04-arm): resolves the
+  package pins exactly as the suite does, builds `adapters/worker-image` with its provenance build arguments, refuses a
+  restricted file (`claude*`, `.claude/`, `.anthropic/`, docker/git/netrc/npm/pypi credential files) or a credential-shaped
+  value in the exported filesystem or Env, and uploads the `docker save` tar plus a manifest as a 1-day artifact. No
+  registry push. The image is python:3.12-slim + ca-certificates + git + the bootstrap; it holds no harness binary.
+- **Host verification** (`g1-host.sh testimage`, `scripts/tests/wf008c-g1-testimage.py`, 20 checks with negative
+  controls in `wf008c-g1-testimage.test.py`; the negative control for a file inside `.claude/` found and fixed a gap in
+  the first pattern): tar sha256 and image Id against the CI log line, the config blob's digest is the Id, labels against
+  the candidate's definition.json read from git, linux/arm64, user 10001:10001, no command of its own, no credential-like
+  Env, every layer scanned for restricted names and credential shapes.
+- **Window.** `G1_WINDOW=suites` (3 h): `register suites final summary`; the suites phase refuses outside a suites
+  window, re-checks the staged tar, never uses the pinned worker image, removes the test image afterwards and checks the
+  pinned image remains (`wf008c-g1-suites.test.py`, 19 checks and 14 mutants).
+- **Reuse boundary.** Since 8d91469 the candidate changes only `.github/workflows/`, `scripts/tests/` and `specs/`: no
+  file of the forge-node bundle (wellforge-plugin without tests, adapters/runtime, adapters/worker-image). The suites
+  window's own `stage` evidence must show the same bundle digest as §7.64.4 (`1413ce10…`), or reuse is void.
