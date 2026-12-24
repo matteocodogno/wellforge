@@ -160,6 +160,29 @@ def main():
     mut("epoch not checked", '[ "$(guard_current_canary)" != "$RB_CANARY" ] ||', 'true ||', "epoch")
     mut("no repeated K7", "  k7_search K7\n  ev K7 INFO \"searched again", "  ev K7 INFO \"searched again", "ok")
 
+    # QE F1: the REAL guard_capture, not a stub, must write a diag directory in both reboot phases
+    cap_stubs = STUBS.replace('guard_capture() { echo "capture $1" >> "$LOG"; }\n', "")
+    cap_stubs += (r'install() { local a; for a in "$@"; do case "$a" in /*) command mkdir -p "$a";; esac; done; }' "\n"
+                  r"journalctl() { echo j; }; loginctl() { :; }; ps() { :; }; stat() { :; }; du() { echo '1 x'; }" "\n"
+                  r'scan_diag_dir() { echo "scan $2" >> "$LOG"; }' "\n")
+
+    def capture_runs(pb_text, phase):
+        with tempfile.TemporaryDirectory() as tmp:
+            pbp = os.path.join(tmp, "pb.sh")
+            open(pbp, "w").write(pb_text.replace("/usr/bin/python3 -I \"$HELPER\" rtdirboot", "%s -I \"$HELPER\" rtdirboot" % sys.executable))
+            open(os.path.join(tmp, "helper.py"), "w").write(HELPER)
+            extra = 'guard_rtdir_mark() { GUARD_MARK=/run/user/300/.wf-g1-rtdir-0123456789abcdef0123456789abcdef; }\n'
+            subprocess.run(["bash", "-c", cap_stubs + extra + phase], env={"PATH": os.environ["PATH"], "TMP": tmp, "PB": pbp},
+                           capture_output=True, text=True)
+            d = os.path.join(tmp, "evidence", "diag")
+            return sorted(os.listdir(d)) if os.path.isdir(d) else []
+    pre_dirs, post_dirs = capture_runs(pb, "phase_rebootpre"), capture_runs(pb, "phase_rebootpost")
+    check("rebootpre writes a real diagnostic capture (guard-reboot-before-*)", any(x.startswith("guard-reboot-before-") for x in pre_dirs))
+    check("rebootpost writes a real diagnostic capture (guard-reboot-ok-*)", any(x.startswith("guard-reboot-ok-") for x in post_dirs))
+    nopre = pb.replace("  GUARD_SINCE=$(( $(date +%s) - 300 ))", "  :", 1)
+    check("NEGATIVE mutant caught: without a journal start the capture writes nothing",
+          not any(x.startswith("guard-reboot-before-") for x in capture_runs(nopre, "phase_rebootpre")))
+
     host = open(os.path.join(G1, "g1-host.sh")).read()
     phases = re.search(r"^POST_PHASES=\(([^)]*)\)", host, re.M).group(1).split()
     check("POST_PHASES: wiring and k7 before reboot, reboot before evidence/final/revoke",

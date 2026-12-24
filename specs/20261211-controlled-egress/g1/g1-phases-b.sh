@@ -1011,6 +1011,7 @@ phase_rebootpre() {
   need guard wiring k7; load_node
   skip_if_done rebootpre
   local b r c
+  GUARD_SINCE=$(( $(date +%s) - 300 ))   # QE F1: guard_capture writes nothing without a journal start
   wait_for 240 svc_serving || die reboot "before the reboot: the node is not serving: $(status_json | head -c 300)"
   [ -z "$(left_wf)" ] || die reboot "before the reboot: workload containers are left on the node: $(left_wf | head -c 300)"
   canary_judge > /dev/null || die reboot "before the reboot: the canaries are not proven"
@@ -1030,6 +1031,8 @@ phase_rebootpost() {
   need rebootpre; load_node
   skip_if_done reboot
   local b r1 cj rj X RUN RD
+  # QE F1: the captures read this boot's journal from its start (a volatile journal holds only this boot)
+  GUARD_SINCE=$(( $(date +%s) - $(cut -d. -f1 /proc/uptime) - 5 ))
   # shellcheck disable=SC1090
   . "$REBOOT_STATE"; GUARD_MARK="$RB_MARK"
   [[ "$GUARD_MARK" =~ ^/run/user/[0-9]+/\.wf-g1-rtdir-[0-9a-f]{32}$ ]] || die reboot "the recorded marker path is malformed"
