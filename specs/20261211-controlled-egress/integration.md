@@ -3762,3 +3762,12 @@ a representative image; then the authorized suites-only window, evidence reuse a
   unchanged product, except the dispositions already accepted: 5.2c's two host-directed probes withheld (verified never
   contacted) and 5.8 / I12b literal `ownership_mismatch` BLOCKED (X9-covered). The §7.64.4 suites FAILs and the first
   silent attempt stay in the history.
+- **Independent QE coverage verdict (63809df): G1 COMPLETE WITH NOTES, no HIGH or MEDIUM.** Every mandatory scenario in
+  TRACEABILITY.md maps to a PASS line in window A (§7.64.4) or B (§7.64.6); the only non-PASS lines are the accepted
+  dispositions (5.2c's two host-directed probes withheld and verified never contacted; 5.8/I12b BLOCKED, X9-covered; H8
+  CI-only; H5's two deterministic sub-cases). The 5.2b security finding is closed by window A's `net` evidence, which
+  holds for the 1144afa bundle through the file-for-file proof. Notes: window B reports suite totals, not per-section
+  counts, so the X9 coverage of 5.8 rests on x-egress passing 108/0 in full; the closure is two windows, not one green
+  window (window A: 6 suites FAIL superseded by B, 1 BLOCKED, 3 NOT-RUN; window B: none). G2/D7 is separate: the
+  conditional rerun on the new bundle (§7.57 item 4) is still owed and needs the operator's explicit confirmation of
+  the provider credentials and spending controls.
