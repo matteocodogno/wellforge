@@ -512,6 +512,10 @@ def cmd_diag(a):
 
 
 GATE_TASKS = ("prepare", "verify")
+# the d7 judge's lines the unpaid G2 rehearsal must see pass, and the one it must see fail (mode d7-rehearsal)
+D7R_PASS = ("execute: exactly one harness attempt", "element 2, execute:", "element 1, execute:",
+            "stop condition: the CLI-reported cost", "element 5, prepare:", "element 6:")
+D7R_FAIL = ("element 3, execute:",)
 NATIVE_TASKS = ("close", "execute", "prepare", "prepare#hv1", "review", "spec-approval", "verify", "verify#hv1")
 
 
@@ -780,6 +784,31 @@ def judge(mode, f, a):
               "element 6: the run closed with every attempt terminal")
         out.append(("OBSERVED", "TASK RESULT (not D7): the gate-decided verdict is %s (result %s); head %s"
                     % (f.get("lifecycle_reason"), run.get("result"), str(f.get("head"))[:12])))
+    elif mode == "d7-rehearsal":
+        # the unpaid G2 rehearsal (operator request 2026-12-26; never a D7 pass): the paid run's exact driver steps with a
+        # SYNTHETIC key under a profile that does not list the provider, so every CONNECT to it is refused before the relay
+        # resolves anything. The d7 judge runs on the real facts and its lines are reported, OBSERVED; the rehearsal passes
+        # only if the plumbing elements pass, the judge refuses the run on element 3 (negative control: no provider
+        # traffic, so no D7 pass), and no relay ever allowed the provider host.
+        rows = judge("d7", f, a)
+        for res, text in rows[1:]:
+            out.append(("OBSERVED", "the d7 judge reports %s: %s" % (res, text)))
+        got = {}
+        for res, text in rows:
+            for key in D7R_PASS + D7R_FAIL:
+                if text.startswith(key):
+                    got.setdefault(key, []).append(res)
+        for key in D7R_PASS:
+            check(got.get(key) and set(got[key]) == {"PASS"}, "rehearsal: the d7 judge passes '%s' (%s)" % (key, got.get(key)))
+        for key in D7R_FAIL:
+            check(got.get(key) and "FAIL" in got[key], "rehearsal negative control: the d7 judge fails '%s' (%s): no D7 pass "
+                  "without provider traffic" % (key, got.get(key)))
+        relay = [d for at in _atts(f) for d in at.get("relay") or []]
+        to_provider = [d for d in relay if d.get("host") == a.host]
+        check(bool(to_provider) and all(d.get("decision") != "allowed" for d in to_provider),
+              "rehearsal: every relay decision for %s refused it (%d logged, %s), none allowed: no byte reached the provider"
+              % (a.host, len(to_provider), sorted({d.get("reason") for d in to_provider})))
+        check(not _accepted(f), "rehearsal: the run is not accepted (%s)" % f.get("lifecycle_reason"))
     elif mode == "probe-mismatch":
         # K4 negative (round 13, §7.44): the administrator's expected digest is deliberately wrong. The granted worker gets
         # the value (A1 consumed, exposure recorded) and its digest probe reports `mismatch`; that attempt does not count as
@@ -1105,7 +1134,7 @@ def main(argv):
     s.add_argument("run")
     s = sub.add_parser("judge")
     s.add_argument("mode", choices=("accepted", "enforcement", "cancel", "restart", "credential-refused", "credential-free",
-                                    "d7", "d7-unauthorized", "probe-mismatch", "k5d", "k5c", "h2", "h3", "h6",
+                                    "d7", "d7-unauthorized", "d7-rehearsal", "probe-mismatch", "k5d", "k5c", "h2", "h3", "h6",
                                     "h5r", "k8x", "restart-seq1"))
     s.add_argument("facts")
     s.add_argument("--digest")
