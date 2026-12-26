@@ -409,5 +409,13 @@ with three differences, each confined to a `g2r` branch:
    paid window's; steps 2, 3, 5 and 6 (credential remove, restart with `credential_unavailable`, the A1 records,
    nothing left) run as there. `d7n5` searches for the synthetic key exactly as for the real one.
 
+What a rehearsal does NOT exercise, and could still fail in the paid run after the paid call: the operator's key prompt
+(`read -s`, the `sk-ant-` check, the terminal); a successful CLI session (element 4, the model list, `api_messages`,
+the CLI-reported cost parsing behind the USD 3.06 stop, which passes trivially at cost 0 here); the review attempt and
+its A1 record (execute fails, so review never runs); the verify task, its trusted verifier (element 5, verify) and the
+gate verdict on a real delivery; the fixture criterion on a real delivery; the console revocation and the 401 check.
+The paid judge's handling of those is covered only by the deterministic judge tests and by the earlier paid runs
+(§7.42 on 87ae3d3).
+
 A rehearsal is never a D7 pass. `wf008c-g1-g2rehearsal.test.py` judges the rehearsal mode with negative controls and
 checks statically that the paid window's phase list, key prompt, judge line and 401 check are unchanged.

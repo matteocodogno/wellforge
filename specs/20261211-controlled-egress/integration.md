@@ -3788,7 +3788,11 @@ resolution; the revocation's provider steps 1 and 4 left to the paid window). Th
 paid d7 judge on the real facts and requires its plumbing elements to pass and element 3 to fail (no D7 pass without
 provider traffic), and that no relay allowed the provider; the literal N1 judge of `n1c` runs after it. The rehearsal
 and the paid rerun use the same candidate commit. Steps the rehearsal cannot exercise: the provider's responses, the
-real key's delivery to a live provider session, the console revocation and its 401 check.
+real key's delivery to a live provider session, the console revocation and its 401 check. Independent QE (READY
+WITH NOTES, no HIGH) added the rest, recorded in RUNBOOK §9: the operator's key prompt; a successful CLI session
+(element 4, `api_messages`, the cost parsing behind the USD 3.06 stop, trivially passing at cost 0); the review attempt
+and its A1 record; verify, its trusted verifier and the gate verdict on a real delivery; the fixture on a real delivery.
+The judge also requires every provider refusal to be `host_denied`.
 
 **Cost reconciliation (the figures of §7.27 and §7.31, unchanged).**
 - **USD 3.73 is the worst case for one run**, set by the workspace's rate limits over the run's 11 minutes of bucket
@@ -3800,6 +3804,6 @@ real key's delivery to a live provider session, the console revocation and its 4
 - **The provider-side hard backstop is the workspace's USD 5 monthly limit.** The worst case fits under it while the
   workspace's spend for the month is at most USD 1.27 before the run. The CLI-reported spend of all five earlier paid
   attempts is about USD 0.029 (2026-12-17 to 2026-12-19); the console is the authority and the operator confirms it
-  before the run.
+  before the run; until then the budget compatibility is unconfirmed.
 - **Envelopes:** about USD 0.029 + 3.73 = USD 3.76 cumulative worst case, under the USD 5 operational stop and the
   USD 10 total envelope. The realistic cost is the earlier runs' order, USD 0.002 to 0.010.

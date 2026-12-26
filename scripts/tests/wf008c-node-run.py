@@ -805,8 +805,9 @@ def judge(mode, f, a):
                   "without provider traffic" % (key, got.get(key)))
         relay = [d for at in _atts(f) for d in at.get("relay") or []]
         to_provider = [d for d in relay if d.get("host") == a.host]
-        check(bool(to_provider) and all(d.get("decision") != "allowed" for d in to_provider),
-              "rehearsal: every relay decision for %s refused it (%d logged, %s), none allowed: no byte reached the provider"
+        check(bool(to_provider) and all(d.get("decision") != "allowed" and d.get("reason") == "host_denied"
+                                        for d in to_provider),
+              "rehearsal: every relay decision for %s refused it host_denied (%d logged, %s), none allowed: no byte reached the provider"
               % (a.host, len(to_provider), sorted({d.get("reason") for d in to_provider})))
         check(not _accepted(f), "rehearsal: the run is not accepted (%s)" % f.get("lifecycle_reason"))
     elif mode == "probe-mismatch":

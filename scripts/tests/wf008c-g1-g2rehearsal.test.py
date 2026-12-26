@@ -114,6 +114,9 @@ def judge_checks():
                 d.update(decision="allowed", reason="spliced")
         ex(m)["relay"] = [d for d in ex(m)["relay"] if d["host"] == PROVIDER]
 
+    def other_reason(m):
+        ex(m)["relay"][2]["reason"] = "upstream_error"
+
     def unconsumed(m):
         m["a1"][0]["consumed_at"] = None
 
@@ -143,6 +146,7 @@ def judge_checks():
 
     for desc, mut in (("one provider CONNECT allowed", allowed), ("no CONNECT to the provider logged at all", no_provider),
                       ("only provider traffic, all allowed (element 3 would pass)", all_provider_allowed),
+                      ("a provider CONNECT refused for another reason than host_denied", other_reason),
                       ("the execute A1 record not consumed", unconsumed), ("no exposure recorded", no_exposure),
                       ("the run accepted", accepted), ("prepare's trusted verifier did not run", no_verifier),
                       ("prepare's verifier not the pinned image", wrong_verifier),
