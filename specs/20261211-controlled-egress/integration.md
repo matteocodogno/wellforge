@@ -3725,3 +3725,40 @@ protected-PR CI run stays reserved.
   for Goose_Bay and other names that merely contain a harness word (pass) and for `claude-2.1.0` and `goose` binaries
   (refused). Its later checks (credential values, Env, the layout check) did not run in that attempt. A rebuild needs
   a further CI run, which needs operator authorization.
+
+#### 7.64.6 Suites-only G1 window on 1144afa (guest wfg1-ac1bf38d, 2026-12-26): PASS; evidence reuse proven
+
+Operator authorization 2026-12-25: one more test-image CI run on 1144afa, after validating the remaining image checks on
+a representative image; then the authorized suites-only window, evidence reuse and the closure gates.
+
+- **Representative-image validation (before the run).** No Docker build on the host (it would add state to the shared
+  Docker store): the pinned base `python:3.12-slim@sha256:5b5fe805…` (linux/arm64 manifest `d85015f0…`, 4 layers) was
+  fetched read-only from the registry with every digest checked, and Dockerfile-shaped RUN/COPY layers were added on top
+  in docker-save layout. The host verifier and the workflow's own patterns (read from test-image.yml) passed it,
+  including the real base layers (Goose_Bay among them), and refused each negative control: a claude binary, a
+  `.claude` file, a credential value, a credential-like Env and a docker client config (verifier and workflow), plus a
+  wrong Dockerfile label, amd64, root user and an added `/usr/local/bin` binary (verifier): 10/10 as expected. The RUN
+  layer's content was synthetic; the CI run covers the real apt output.
+- **Test-image CI run 51851993442 on 1144afa: success.** `TEST-IMAGE image=sha256:dbe24110… tar_sha256=3078fdb3…`,
+  pins `ca-certificates=20250419+deb13u1,git=1:2.47.3-0+deb13u1`, Dockerfile `8eff95b2…`. Host `testimage`: the run
+  checked through gh (test-image, push, head 1144afa, success), its log line equal to the given values, then 13/13
+  verifier checks PASS (tar and config digests, labels against definition.json at 1144afa, linux/arm64, 10001:10001,
+  base Cmd only, Env, the Dockerfile's two added layers, no restricted name, 0 credential-shaped values).
+- **Reuse proof (phase `reuse`, before install): PASS.** 8d91469 re-staged in the guest to exactly `1413ce10…`; the
+  candidate's bundle `77c61c96…` equals it file for file (4798 SHA256SUMS lines), only `./release.json` differing, and
+  in it only `wellforge_commit`. The §7.64.4 window's non-suites evidence therefore applies to this installed product.
+- **First suites attempt: stopped silently (driver defect, not product).** The host `push` wrote the test-image
+  expected-values line without its newline; the guest's `read` under `set -euo pipefail` returned non-zero at the
+  unterminated line and ended the phase before any suite ran (no evidence line; the static tests missed it). Operator
+  decision 2026-12-26: host-side fix only (`1d122f4`, the newline, plus `wf008c-g1-expectfile.test.py`, which runs the
+  real printf/read pair and fails against the old host script), `push` re-run into the same guest with G1_SHA 1144afa,
+  so the guest driver, the bundle and the test image all stayed 1144afa. No CI run, no product change.
+- **Suites: PASS.** 5.4-5.6 x-egress 108 passed/0 failed; 5.7-generic g-crash 23/0; 6 H1-H7 31/0; each suite reported
+  the CI test image as its source; the test image was removed from the node's daemon by its Id and the pinned worker
+  image remained; `verify` clean before and after. `final` complete; summary PASS=73 FAIL=0 BLOCKED=0 NOT-RUN=0.
+- **Teardown.** Wrapup left nothing on the node daemon; 130 evidence lines collected; guest destroyed; watchdog exited;
+  host invariants unchanged. The operator revoked the GHCR token at the prompt.
+- **G1 status.** With the reuse proof, every mandatory G1 check now has passing installed-node evidence on the
+  unchanged product, except the dispositions already accepted: 5.2c's two host-directed probes withheld (verified never
+  contacted) and 5.8 / I12b literal `ownership_mismatch` BLOCKED (X9-covered). The §7.64.4 suites FAILs and the first
+  silent attempt stay in the history.
