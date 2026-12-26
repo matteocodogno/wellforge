@@ -214,7 +214,9 @@ push)
     lsh sudo /usr/bin/dd of=/var/lib/wf-g1-in/test-image.tar bs=1M status=none < "$STATE/test-image.tar"
     got="$(lsh sudo /usr/bin/sha256sum /var/lib/wf-g1-in/test-image.tar | cut -c1-64)"
     [ "$got" = "$TI_SHA" ] || die "test-image.tar arrived as $got"
-    printf '%s %s %s %s' "$TI_SHA" "$TI_ID" "$TI_RUN" "$TI_GIT" | lsh sudo /usr/bin/dd of=/var/lib/wf-g1/state/test-image.expect status=none
+    # one line WITH its newline: the guest reads it with `read` under set -e, which fails at an unterminated line and ended
+    # the suites phase silently in the first suites window (§7.64.5)
+    printf '%s %s %s %s\n' "$TI_SHA" "$TI_ID" "$TI_RUN" "$TI_GIT" | lsh sudo /usr/bin/dd of=/var/lib/wf-g1/state/test-image.expect status=none
     lsh sudo /usr/bin/chmod 0644 /var/lib/wf-g1/state/test-image.expect
     say "test-image.tar in the guest, sha256 $got (CI run $TI_RUN)"
   fi
