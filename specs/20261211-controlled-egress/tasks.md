@@ -10,7 +10,7 @@ The main loop executes T1–T7 sequentially, as independent work. One design rev
 during T2. T8–T10 depend on integration or need a separate authorization.
 
 Re-synced 2026-12-27 with the approved spec amendments A1–A4 and AC-5.4 (`decisions.md`) and the synchronized
-`plan.md` (§2, E17, §14): AC-5.4 is covered by T11; AC-5.3 and AC-6.1 evidence by T12. No task was added or reopened.
+`plan.md` (§2, E17, §14): AC-5.4 is covered by T11; AC-5.3 and AC-6.1 evidence by T12. No task was added or reopened. Re-checked after plan.md recorded the approval (22e5584).
 
 - [x] T1: spec, plan, ADR, decisions, and the code amendment to WF-008A §5.4 — refs: all — deps: none
   - touch: `specs/20261211-controlled-egress/*`, `docs/adr/20261211-controlled-egress-relay.md`, `specs/20261207-workspace-isolation/plan.md` (§5.4 codes), `AGENTS.md` (ADR index)
