@@ -103,6 +103,19 @@ Every other egress failure reuses an existing code:
 - **Enforcement code needs its own image.** The relay and forwarder run on a separate, verified enforcement image (`adapters/egress-image`), never the worker image, and have a hard lifetime (`ttl_s`) so a lost controller cannot leave a relay running.
 - **Real-daemon evidence:** Linux CI is pending. The Lima reference topology needs its own window, because WF-008A's `gvisor-tap-vsock` evidence does not cover WF-008B's driver. The real-harness run (US-6) is mandatory before WF-008C is done.
 
+## Amendment note (2026-12-27)
+
+The spec was amended, and the operator approved amendments A1-A4 and AC-5.4 on 2026-12-27
+(`specs/20261211-controlled-egress/decisions.md`, last section). Where this ADR says otherwise, the amended spec and
+`plan.md` govern:
+- **Privileged component (A1):** the pod, forwarder and relay still use none. On an installed Linux node, the Linux
+  egress guard (root, nftables, installed and verified by the installer) backs them up independently of the relay; it
+  changes no host firewall. Elsewhere no guard runs.
+- **Catalogue (A2):** `<etc>/egress.json` in the root-owned node configuration directory, not the state directory.
+- **Evidence:** Linux CI, the Lima G1 windows and the US-6 harness runs are no longer pending; they are recorded in
+  `integration.md` §7 and summarized in `g1/TRACEABILITY.md`. The attempt authorization used on the installed node is
+  recorded there too.
+
 ## Links
 - Spec: `specs/20261211-controlled-egress/spec.md`
 - Plan: `specs/20261211-controlled-egress/plan.md`

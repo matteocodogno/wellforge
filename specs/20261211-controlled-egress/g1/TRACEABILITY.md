@@ -295,7 +295,7 @@ FAIL is kept as evidence.
 - **Unchanged:** live sampling of the granted workers, relay, forwarder, sandbox and verifier of the granted run, and
   of the concurrent ungranted harness worker in K3dual, stays mandatory.
 
-## Final synchronization with the spec amendments (2026-12-27, integration.md §7.65; amendments pending human approval)
+## Final synchronization with the spec amendments (2026-12-27, integration.md §7.65; amendments approved by the operator on 2026-12-27)
 
 This section supersedes nothing above; it adds the rows the official evaluation found missing. The status words keep
 their meaning: PASS is installed-node or real-daemon evidence judged by a test or driver; OBSERVED is recorded but not

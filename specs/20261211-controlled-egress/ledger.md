@@ -361,12 +361,14 @@ authorized after §7.55, then this one). Workflow executions: 27 explicitly star
   Under the record's lenient numbering it is the 30th remediation-type round. Workflow executions stay at 27.
 - **Gate results since §7:** QE and security reports at 15e7c6f (judged 888528e); the re-evaluation FAIL 76.4/100 in
   228c8ab.
-- **Pending:** spec amendments A1-A4 and AC-5.4 await human approval; no approval is recorded yet.
+- **Approval:** spec amendments A1-A4 and AC-5.4 were pending when this section was first written; the operator
+  approved them on 2026-12-27 (`decisions.md`, last section; commit a5d31d0).
 - **Run-trace timestamps:** the traces first written for the 2026-12-27 closure gates carried invented timestamps; they
   were rewritten to the actual write times, each with a note saying so (`integration.md` §7.65.1).
 - **Independent validation (2026-12-27, read-only agent):** every entry was checked against `integration.md`, git
   history, the GitHub run list and the host evidence files. Result: 156 verified, 12 discrepancies (all corrected
-  above), 10 unverifiable, 8 omitted (added here or above). Run ids for CI runs 14, 15 and 18 come from GitHub, not
+  above), 10 unverifiable (the validation's count; the
+  items it names are grouped in the bullet below), 8 omitted (added here or above). Run ids for CI runs 14, 15 and 18 come from GitHub, not
   from the record.
 - **Unverifiable (no source records them; nothing is inferred):** the authorizations for CI run B (51125494863), the
   extra targeted run E (51389927804) and paid attempt 4; the dates of rounds 18-20 and of the §7.64.2 round; the

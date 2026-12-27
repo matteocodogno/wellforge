@@ -3948,3 +3948,15 @@ d7run, d7n5 and final; summary PASS=114 FAIL=0 BLOCKED=0 NOT-RUN=0.
 - **Erratum, not fixed in code:** the docstring of `scripts/tests/wf008c-ac61.py` cites "§7.64.10"; the record it means
   is §7.65. It is left unchanged because this round is documentation-only and editing the test file would stale the
   QE and security evidence; it is a comment with no effect on the judge.
+- **Follow-up (2026-12-27, after the approval):** the operator approved amendments A1-A4 and AC-5.4 exactly as presented,
+  including the two documented trade-offs (`decisions.md`, last section; a5d31d0). The "still pending" line above was
+  true when written and is kept. `plan.md`, `g1/TRACEABILITY.md` and `ledger.md` now say approved; `tasks.md` was
+  re-synced (371e102); the ADR carries an amendment note.
+- **Trace corrections, completed:** the 2026-12-19 security trace also carried an invented time (12:25:00Z; its file
+  was written at 12:03:07Z, with commit 33eab60); it is now corrected with the same kind of note. The 2026-12-27
+  traces' note is made precise: their times are when each trace was first written, as recorded by the session, not
+  the agent's own run time. The records trace now explains its fix-round fields: `cap: 2` is the plugin's default
+  per-feature cap, which the operator's explicit extensions superseded (ledger.md §1d), and `used` counts the
+  remediation-type rounds up to that trace; this documentation-only round is the 30th (ledger.md §8) and has its own
+  trace.
+

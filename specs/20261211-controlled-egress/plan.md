@@ -10,7 +10,7 @@ The spec holds the requirements; this file is the only design source. The ADR
 `docs/adr/20261211-controlled-egress-relay.md` records the architecture decision and points here. Everything reuses the
 WF-008A mechanisms: pod, fence, obligations, image verification, authz registry, probe-as-data and the real-daemon suite.
 
-*Synchronized 2026-12-27 with spec amendments A1-A4 (pending human approval in the protected PR):* the catalogue location
+*Synchronized 2026-12-27 with spec amendments A1-A4 (approved by the operator on 2026-12-27, `decisions.md`):* the catalogue location
 (§2, I1 as revised on 2026-12-12) and the Linux egress guard (§14, D1 as amended on 2026-12-22). The installer and
 WF-008A runtime-continuity changes are designed in `integration.md` §7.14-§7.17 and §7.56-§7.64, which this file does not
 repeat.
