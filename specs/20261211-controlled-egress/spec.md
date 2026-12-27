@@ -31,23 +31,27 @@ prerequisite for autonomous cloud-harness execution.
 ## Goal
 
 Add one new network policy value, `controlled-egress`. A worker under it can open TLS connections only to the exact
-hostnames of one named, trusted egress profile. Enforcement is preventive, sits outside the worker, uses no privileged
-component, and fails closed.
+hostnames of one named, trusted egress profile. Enforcement is preventive, sits outside the worker, and fails closed.
+The pod, forwarder and relay use no privileged component. One guest-local privileged control backs them up independently
+of the relay: the Linux egress guard, installed and verified by the WellForge installer (amendment A1).
 
 ## Threat model (delta to WF-008A plan §2)
 
 - **Untrusted:** the worker, repository content, commands, dependencies, artifacts and the run's service containers.
   Any of them may deliberately try to bypass the policy.
 - **Trusted:** the control plane, the relay and forwarder code (shipped as data by the control plane, exactly like
-  `probe_script.py`), the egress catalogue in the protected node state directory, the authorization verifier
-  registered by WF-009/WF-010, and the node administrators.
+  `probe_script.py`), the egress catalogue in the root-owned node configuration directory (amendment A2), the Linux
+  egress guard and the installer that manages it (amendment A1), the authorization verifier registered by WF-009/WF-010,
+  and the node administrators.
 - **Out of scope:**
   - data the worker intentionally sends to an authorized destination;
   - misuse of a credential the worker was granted;
   - application-level destinations inside TLS (domain fronting through the HTTP `Host` header on shared TLS front ends);
   - content-level DLP;
   - TLS interception;
-  - a kernel, VM, hypervisor or rootlesskit escape (WF-008B D1).
+  - a kernel, VM, hypervisor or rootlesskit escape (WF-008B D1);
+  - AF_VSOCK from dockerd and slirp4netns, which run outside a container (accepted residual of D1 as amended; containers
+    are kept from AF_VSOCK by Docker's default seccomp profile, and the node service is address-family restricted).
 
 ## Guarantee (the precise claim)
 
@@ -62,6 +66,11 @@ meets all of the following:
 No other external path exists from the pod: there is no network interface besides `lo`. This is a claim about the
 *connection target*. It is not a claim about the encrypted application-level destination or about the content.
 
+Independently of the relay, the Linux egress guard drops every non-global destination, and every local address of the
+node, for the sockets of the service identity and its subordinate uids. The one exception is the guest's stub resolver
+(`127.0.0.53:53`, UDP only), and it is verified (amendment A1). A compromised relay therefore still cannot reach the node's
+hypervisor gateways, private networks or metadata endpoints.
+
 ## User stories and acceptance criteria
 
 ### US-1: An explicit, versioned, trusted policy
@@ -70,8 +79,9 @@ No other external path exists from the pod: there is no network interface beside
   - `allowlist` stays refused (`network_policy_unsupported`) and is never reinterpreted.
   - There is no downgrade path: an egress failure never yields another policy.
 - **AC-1.2:** A request names an egress *profile*, never destinations. The effective policy is resolved from the
-  protected node catalogue (`egress.json` in the node state directory, read under the same `fs` ownership checks as
-  `node.json`).
+  protected node catalogue: `<etc>/egress.json` in the root-owned node configuration directory, root 0644, written only
+  by root (`forge-node catalogue set`) and only read by the service, with every path component checked for root
+  ownership. It is never in the service-writable state directory (amendment A2).
   - An unknown profile is refused, and so are a missing catalogue, a catalogue that is not protected, and a malformed
     catalogue.
   - A request that carries a profile under any other policy is refused.
@@ -180,6 +190,15 @@ No other external path exists from the pod: there is no network interface beside
   - No path creates a network with wider access.
 - **AC-5.3:** Cross-run isolation holds: each run has its own pod, relay, bridge and volume. A pod cannot reach another
   run's services, relay or socket.
+- **AC-5.4 (amendment A1):** On an installed Linux node, the egress guard is part of the boundary:
+  - it drops what the Guarantee section lists, for the service identity and its subordinate uids, independently of the
+    relay;
+  - it is verified at start, every 5 s and after a restart, by refusals that its own rules count, including its own boot
+    wiring (enabled, and required by the service user's manager and by the node);
+  - if it cannot be established or verified, it fails closed: the node does not report ready and dispatches nothing, and
+    a durable marker keeps it closed until an explicit recovery has re-verified it.
+
+  It never replaces the relay's own address policy (AC-3.4), which is unchanged.
 
 ### US-6: Real harness (mandatory before done; separate authorization window)
 - **AC-6.1:** A digest-identified worker image containing the supported harness (Claude Code) and the bootstrap
@@ -206,13 +225,46 @@ No other external path exists from the pod: there is no network interface beside
 - Scheduler logic: WF-009 consumes negotiation.
 - Host firewalls and privileged helpers. (Amended 2026-12-22, D1: a guest-local egress guard managed by the installer is in
   scope; the host's own firewall stays out of scope.)
-- Any change to WF-008B's installer or credential broker.
+- Any change to WF-008B's installer or credential broker beyond the operator-approved changes listed in amendment A3.
 - Enabling autonomous cloud-connected rollout.
 
 ## Dependencies
 
-- **WF-008A** (main): the pod, fence, obligations, images and authz.
+- **WF-008A** (main): the pod, fence, obligations, images and authz. This feature also changes WF-008A's runtime
+  continuity (amendment A4).
 - **WF-008B:** the catalogue location in the deployment contract, the doctor check, and relaxing the `cloud_connected`
   pin, after it is integrated.
 - **WF-009:** a `network_policy` value plus `egress_profile` in the envelope, gates on `none` (its D-NET-1), the
   verifier registration, and the container harness adapter, after it is integrated.
+
+## Amendments (2026-12-27, pending human approval in the protected PR)
+
+These amendments align the spec with architectural decisions the operator had already approved during implementation.
+None of them removes or weakens a guarantee or an acceptance criterion. Every decision is recorded in `decisions.md` and
+`integration.md`, which hold the evidence.
+
+- **A1: the Linux egress guard** (D1 as amended on 2026-12-22, after the G1 5.2b finding; `integration.md` §7.54-§7.56;
+  the durable fail-closed in §7.60). It changes the Goal, the threat model, the Guarantee and the non-goals, and adds
+  AC-5.4.
+- **A2: the catalogue location** (I1, revised by the maintainer on 2026-12-12; `integration.md` §1, I1 row). It changes
+  AC-1.2 and the threat model. The behaviour AC-1.2 requires is unchanged: an unknown profile, a missing, unprotected or
+  malformed catalogue, and a profile under another policy are all refused.
+- **A3: changes to WF-008B's installer and credential broker**, each approved by the operator:
+  - the production wiring and the complete protected bundle, including the credential-removal behaviour (G-A, G-C:
+    installed-node integration closure, 2026-12-14);
+  - the classic Docker image store, enforced and verified (2026-12-14; it amends WF-008B's deployment contract);
+  - installing and boot-wiring the egress guard, with its stop timeout scoped to the service user's manager (A1;
+    2026-12-22, §7.56 and §7.60);
+  - a fresh runtime directory on every guard restart, and a node that requires its user manager (2026-12-23, §7.64).
+- **A4: WF-008A runtime continuity** (operator, 2026-12-22, §7.59-§7.61):
+  - a new runtime epoch after a same-identity daemon restart;
+  - one canary when epoch rotations race;
+  - epoch canaries numbered by a persisted monotonic counter.
+
+  Fencing, ownership, lease and isolation guarantees are unchanged.
+
+Outside this feature's scope, and recorded separately: the Spring Boot 4.0.10 → 4.0.11 update for GHSA-hjgg-fgrg-v37h in
+the `spring-kotlin-react` template (operator, 2026-12-22, a separate maintenance fix; `integration.md` §7.59 and §7.65).
+It is carried on this branch, as the operator directed, so that the integration CI's dependency gate passes; it changes
+nothing in this feature.
+

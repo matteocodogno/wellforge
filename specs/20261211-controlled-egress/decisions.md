@@ -59,6 +59,8 @@
   - Why: the closed set is pinned, and the egress failures map onto existing classes.
   - Where: errors.py, and specs/20261207-workspace-isolation/plan.md §5.4.
 - **The catalogue is `egress.json` in the node state directory**, read under the same `fs` owner checks as `node.json`.
+  *Superseded* by I1 as revised by the maintainer on 2026-12-12 (`integration.md` §1): the catalogue is `<etc>/egress.json`,
+  root 0644, in the root-owned configuration tree, never in service state (spec amendment A2).
   - Why: it is the protected, node-owned location WF-008A already trusts. The WF-008B deployment-contract location is
     an integration decision (T8).
   - Where: egress.py.
