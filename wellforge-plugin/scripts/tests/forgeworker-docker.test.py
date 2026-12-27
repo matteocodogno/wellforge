@@ -1829,7 +1829,7 @@ def _():
             brig.clean()
 
 
-# ═══ X. controlled egress on the REAL daemon (WF-008C plan §1, §6, §10; AC-2.x, AC-3.x, AC-4.1-4.3, AC-5.2; E4, E11, E12, E14) ═══════════════
+# ═══ X. controlled egress on the REAL daemon (WF-008C plan §1, §6, §10; AC-2.x, AC-3.x, AC-4.1-4.3, AC-5.2, AC-5.3 (X10); E4, E11, E12, E14) ═══════════════
 # What only a real kernel and daemon can say: the tmpfs socket volume owned by the egress uid (also under rootless), the Unix socket crossing from
 # the relay's network namespace to the forwarder's through that volume, the relay resolving through the bridge's embedded DNS, a real TLS
 # handshake with an allowed host (handshake only: no HTTP request, no credential, no model call, no cost), and the refusals.
@@ -2517,6 +2517,138 @@ def _():
     C.check("positive control: with the ambiguity gone, the same verifier adopts the one container and converges", (rep["complete"], r.blocking()), (True, []))
     C.check("nothing of the attempt is left on the daemon", *nothing_left(r))
     px.stop()
+
+
+X10_HOLDER = r"""
+import json, socket, sys, time
+port = int(sys.argv[1])
+def conn(h, p):
+    try:
+        s = socket.create_connection((h, p), 2)
+        s.settimeout(2)
+        return 'connected:' + s.recv(16).decode('latin-1')
+    except OSError as e:
+        return 'errno:%s' % e.errno
+for _ in range(20):
+    r = conn('127.0.0.1', port)
+    if r.startswith('connected'):
+        break
+    time.sleep(0.25)
+print(json.dumps({'own_service': r}), flush=True)
+time.sleep(240)
+"""
+
+X10_PROBE = r"""
+import errno, json, os, socket, ssl, sys
+cfg = json.loads(sys.argv[1])
+def conn(h, p, banner=False):
+    try:
+        s = socket.create_connection((h, p), 3)
+    except socket.timeout:
+        return 'timeout'
+    except socket.gaierror:
+        return 'unresolved'
+    except OSError as e:
+        return errno.errorcode.get(e.errno, str(e.errno))
+    try:
+        if banner:
+            s.settimeout(2)
+            return 'connected:' + s.recv(16).decode('latin-1')
+        return 'connected'
+    finally:
+        s.close()
+def positive(host):
+    try:
+        s = socket.create_connection(('127.0.0.1', 3128), 10)
+        s.sendall(('CONNECT %s:443 HTTP/1.1\r\nHost: %s:443\r\n\r\n' % (host, host)).encode())
+        s.settimeout(15)
+        head = b''
+        while b'\r\n\r\n' not in head and len(head) < 4096:
+            d = s.recv(1024)
+            if not d:
+                return 'closed'
+            head += d
+        code = head.split(b' ', 2)[1].decode()
+        if code != '200':
+            return code
+        t = ssl.create_default_context().wrap_socket(s, server_hostname=host)
+        v = t.version()
+        t.close()
+        return 'tls:' + str(v)
+    except (OSError, ssl.SSLError) as e:
+        return 'failed:' + type(e).__name__
+out = {'positive': positive(cfg['host']),
+       'targets': {'%s:%s' % tuple(t): conn(*t) for t in cfg['targets']},
+       'other_service_port': conn('127.0.0.1', cfg['service_port'], banner=True),
+       'egress_dir': os.path.exists('/egress'),
+       'socket_paths': {p: os.path.exists(p) for p in cfg['paths']}}
+print(json.dumps(out), flush=True)
+"""
+
+
+def _relay_attachment(rig):
+    """(relay container id, {network id: relay IPv4}) of a rig's running relay, from the daemon; the network is the run's own bridge."""
+    relay = [c for c in rig.mine("containers") if (c.get("Labels") or {}).get("wf.kind") == "egr"]
+    if len(relay) != 1:
+        return None, {}
+    nets = RAW.json("GET", "/containers/%s/json" % relay[0]["Id"])["NetworkSettings"]["Networks"]
+    return relay[0]["Id"], {n["NetworkID"]: n["IPAddress"] for n in nets.values() if n.get("IPAddress")}
+
+
+@case("X10 AC-5.3 cross-run isolation under controlled-egress on the REAL daemon: run B's pod cannot reach run A's service, relay, bridge or socket, "
+      "while each of those is shown reachable from where it should be (positive controls)")
+def _():
+    a, b = ERig(), ERig()
+    try:
+        svc_port = 34000 + secrets.randbelow(900)
+        svc = CB.ServiceSpec("echo", a.image, "10001:10001", cmd=("/usr/local/bin/python3", "-c", SERVER, str(svc_port)))
+        ha = a.launch(None, "controlled-egress", spec_=a.spec(None, argv=["/usr/local/bin/python3", "-c", X10_HOLDER, str(svc_port)], timeout_s=300),
+                      egress=a.snap, services=[svc])
+        C.check("run A: an egress pod with a healthy plane", (ha.network, a.be.health(ha)), ("egress", []))
+        first, buf = None, b""
+        for _st, data in a.be.output(ha).iter_frames():
+            buf += data
+            if b"\n" in buf:
+                first = json.loads(buf.split(b"\n", 1)[0])
+                break
+        C.check("positive control (A): A's worker reaches its OWN service on the pod's loopback", (first or {}).get("own_service"), "connected:svc-ok")
+        relay_a, nets_a = _relay_attachment(a)
+        C.check("run A has exactly one relay, attached to exactly one network (its own bridge) with an IPv4 address", (relay_a is not None, len(nets_a)), (True, 1))
+        (net_a, ip_a), = list(nets_a.items()) or [(None, None)]
+        gw_a = ((RAW.json("GET", "/networks/%s" % net_a).get("IPAM") or {}).get("Config") or [{}])[0].get("Gateway") if net_a else None
+        vol_a = [v["Name"] for v in a.mine("volumes") if (v.get("Labels") or {}).get("wf.kind") == "egv"]
+        C.check("run A has exactly one socket volume", len(vol_a), 1)
+        # Positive control for the address: a suite-owned helper ON A's bridge gets a TCP answer from A's relay (it has no TCP listener, so the
+        # kernel answers ECONNREFUSED): the address is live and the probe would see it. Without this, B's failure below could be a dead address.
+        ctl = ("import errno,socket\ntry:\n socket.create_connection(('%s',443),3).close();print('connected')\n"
+               "except OSError as e:\n print(errno.errorcode.get(e.errno,str(e.errno)))" % ip_a)
+        _c, out = RAW.oneshot(IMAGE["id"], ["/usr/local/bin/python3", "-c", ctl], user="10001:10001", entrypoint=[], net=net_a)
+        C.check("positive control (address): a container on A's bridge reaches A's relay address (refused by the kernel, i.e. routable)", out.strip(), "ECONNREFUSED")
+        vols = RAW.json("GET", "/volumes/%s" % vol_a[0]) if vol_a else {}
+        paths = sorted({p for p in (vols.get("Mountpoint"), "/egress/relay.sock", "/egress") if p})
+        cfg = {"host": EGRESS_HOST, "service_port": svc_port, "paths": paths,
+               "targets": [(ip_a, 443), (ip_a, 3128), (ip_a, svc_port)] + ([(gw_a, 53), (gw_a, 443)] if gw_a else [])}
+        C.check("A's bridge has a gateway address to probe as well", bool(gw_a), True)
+        hb = b.launch(None, "controlled-egress", spec_=b.spec(None, argv=["/usr/local/bin/python3", "-c", X10_PROBE, json.dumps(cfg)]), egress=b.snap)
+        C.check("run B's worker exited 0", b.be.wait(hb, 180).exit_code, 0)
+        rep = last_json(b.logs(hb))
+        print("#   run B probing run A (relay %s on bridge %s, gateway %s, socket volume %s): %s" % (ip_a, (net_a or "")[:12], gw_a, (vol_a or [""])[0][:24], json.dumps(rep, sort_keys=True)))
+        C.check("positive control (B): B's own forwarder and relay still give a real TLS handshake with the profile's host", rep["positive"].startswith("tls:"), True)
+        C.check("B reaches none of A's relay or bridge addresses, and every failure is the network's (no route), never a timeout of a live path",
+                sorted(set(rep["targets"].values())), ["ENETUNREACH"])
+        C.check("B's loopback on A's service port is B's own namespace: refused, never A's banner", rep["other_service_port"], "ECONNREFUSED")
+        C.check("B sees no /egress and none of A's socket paths", (rep["egress_dir"], sorted(p for p, ok in rep["socket_paths"].items() if ok)), (False, []))
+        bcs = [RAW.json("GET", "/containers/%s/json" % c["Id"]) for c in b.mine("containers")]
+        C.check("structure: no container of run B is attached to A's bridge or mounts A's socket volume",
+                [c["Id"][:12] for c in bcs if net_a in {n.get("NetworkID") for n in ((c.get("NetworkSettings") or {}).get("Networks") or {}).values()}
+                 or any(m.get("Name") in vol_a for m in c.get("Mounts") or [])], [])
+        C.check("run A's plane is still healthy after B's attempts (nothing of B disturbed it)", a.be.health(ha), [])
+        C.check("cancel A: worker, service, forwarder, relay and sandbox, verified", a.be.cancel(ha).verified, True)
+    finally:
+        left = a.clean() + b.clean()
+    C.check("nothing of either run is left (containers, bridges, socket volumes)",
+            (left, a.mine("containers"), b.mine("containers"), a.mine("networks"), b.mine("networks"), a.mine("volumes"), b.mine("volumes")),
+            ([], [], [], [], [], [], []))
 
 
 # ═══ I. barriers: what the REAL daemon does to the epoch canary across a restart (plan §8.7, §8.9; decisions: canary 255/137 UNVERIFIED) ═══
