@@ -803,12 +803,16 @@ def judge(mode, f, a):
         for key in D7R_FAIL:
             check(got.get(key) and "FAIL" in got[key], "rehearsal negative control: the d7 judge fails '%s' (%s): no D7 pass "
                   "without provider traffic" % (key, got.get(key)))
-        relay = [d for at in _atts(f) for d in at.get("relay") or []]
-        to_provider = [d for d in relay if d.get("host") == a.host]
-        check(bool(to_provider) and all(d.get("decision") != "allowed" and d.get("reason") == "host_denied"
-                                        for d in to_provider),
-              "rehearsal: every relay decision for %s refused it host_denied (%d logged, %s), none allowed: no byte reached the provider"
-              % (a.host, len(to_provider), sorted({d.get("reason") for d in to_provider})))
+        # the relay logs a denied CONNECT without its host (host "invalid", decision "denied"): the provider's CONNECTs are
+        # counted, as the N1 judge counts them (each launch self-check adds one ip_literal and one host_denied entry), and
+        # no entry may name the provider host at all, allowed or not (§7.64.7: the first live run corrected this check)
+        relay = [d for at in _atts(f, "execute") for d in at.get("relay") or []]
+        n_deny = len([d for d in relay if d.get("reason") == "host_denied" and d.get("decision") == "denied"])
+        n_self = len([d for d in relay if d.get("reason") == "ip_literal"])
+        named = [d for at in _atts(f) for d in at.get("relay") or [] if d.get("host") == a.host]
+        check(n_self >= 1 and n_deny - n_self >= 1 and not named,
+              "rehearsal: the harness's CONNECTs were denied host_denied (%d against %d self-check run(s)) and no relay entry "
+              "names %s (%d): no byte reached the provider" % (n_deny, n_self, a.host, len(named)))
         check(not _accepted(f), "rehearsal: the run is not accepted (%s)" % f.get("lifecycle_reason"))
     elif mode == "probe-mismatch":
         # K4 negative (round 13, §7.44): the administrator's expected digest is deliberately wrong. The granted worker gets

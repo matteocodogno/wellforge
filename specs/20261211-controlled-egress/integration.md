@@ -3816,3 +3816,16 @@ paid window the operator step sets the key before `register`, so `register` fail
 the same guest would have registered the runtime twice, which no paid window does, so the window was not continued.
 Fix: host script only, `d7key` first in the g2r list (the guest driver and bundle unchanged), with a mutant in the
 rehearsal test that puts the key step back after `register`.
+
+**Second rehearsal window (guest wfg1-fd08203b on 0cf4612, 2026-12-27): `d7run` FAILED on a rehearsal-judge defect.**
+`d7key` (synthetic), `register`, `harness`, `d7config` and `d7n3` passed. The run was dispatched under
+`wf008c-synthetic` and closed incomplete: execute failed `harness_transient` (the CLI's API retries, every CONNECT
+refused), review and verify cancelled, A1 consumed once, 41 obligations released, 0 unreconciled, nothing left on the
+daemon. Every plumbing element of the d7 judge passed and element 3 failed as required, and every N1 check passed (26
+host_denied against 1 self-check run, no entry naming a provider host, zero bytes outside the profile host). The one
+FAIL was the new rehearsal check: it required relay entries NAMING api.anthropic.com, but the relay logs a denied
+CONNECT without its host (`host: invalid`, decision `denied`), as the N1 judge already knew. Fix (driver only): the
+check counts the harness's host_denied CONNECTs beyond the self-check and requires no entry naming the provider; the
+test fixtures use the relay's real shape, with negative controls (a named or allowed provider entry, no CONNECT beyond
+the self-check, no self-check). The same guest then re-judges the recorded run through a g2r-only path that never
+dispatches again (the paid window keeps its no-second-run guard); both shas recorded.

@@ -60,10 +60,13 @@ def fails(vs):
 
 
 def rehearsal_facts():
-    relay = [{"host": "example.org", "port": 443, "decision": "refused", "reason": "host_denied"},
-             {"host": "example.com", "port": 443, "decision": "allowed", "reason": "spliced"},
-             {"host": PROVIDER, "port": 443, "decision": "refused", "reason": "host_denied"},
-             {"host": PROVIDER, "port": 443, "decision": "refused", "reason": "host_denied"}]
+    # the relay's real shape (first live rehearsal, §7.64.7): a denied CONNECT is logged without its host; the launch
+    # self-check adds one ip_literal and one host_denied entry and one allowed entry to the profile host
+    relay = [{"host": "invalid", "port": 443, "decision": "denied", "reason": "ip_literal"},
+             {"host": "invalid", "port": 443, "decision": "denied", "reason": "host_denied"},
+             {"host": "example.com", "port": 443, "decision": "allowed", "reason": None, "up": 10, "down": 10},
+             {"host": "invalid", "port": 443, "decision": "denied", "reason": "host_denied"},
+             {"host": "invalid", "port": 443, "decision": "denied", "reason": "host_denied"}]
     return {"ok": True, "request": {"request_sha256": D}, "run": {"run_id": "r", "state": "closed", "result": "failed"},
             "lifecycle_reason": "failed", "head": "0" * 40,
             "tasks": [
@@ -103,19 +106,23 @@ def judge_checks():
           any(r == "FAIL" for r, _t in nr.judge("d7", good, types.SimpleNamespace(**ARGS))))
 
     def allowed(m):
-        ex(m)["relay"][2].update(decision="allowed", reason="spliced")
+        ex(m)["relay"][3].update(host=PROVIDER, decision="allowed", reason=None)
+
+    def named_denied(m):
+        ex(m)["relay"][3]["host"] = PROVIDER
 
     def no_provider(m):
-        ex(m)["relay"] = ex(m)["relay"][:2]
+        ex(m)["relay"] = ex(m)["relay"][:3]
+
+    def no_self_check(m):
+        ex(m)["relay"] = [d for d in ex(m)["relay"] if d["reason"] != "ip_literal"]
 
     def all_provider_allowed(m):
-        for d in ex(m)["relay"]:
-            if d["host"] == PROVIDER:
-                d.update(decision="allowed", reason="spliced")
-        ex(m)["relay"] = [d for d in ex(m)["relay"] if d["host"] == PROVIDER]
+        ex(m)["relay"] = [{"host": PROVIDER, "port": 443, "decision": "allowed", "reason": None}]
 
     def other_reason(m):
-        ex(m)["relay"][2]["reason"] = "upstream_error"
+        for d in ex(m)["relay"][3:]:
+            d["reason"] = "upstream_error"
 
     def unconsumed(m):
         m["a1"][0]["consumed_at"] = None
@@ -144,7 +151,8 @@ def judge_checks():
     def wrong_digest(m):
         m["request"]["request_sha256"] = "c" * 64
 
-    for desc, mut in (("one provider CONNECT allowed", allowed), ("no CONNECT to the provider logged at all", no_provider),
+    for desc, mut in (("one provider CONNECT allowed", allowed), ("a relay entry naming the provider host", named_denied),
+                      ("no CONNECT beyond the launch self-check", no_provider), ("no launch self-check", no_self_check),
                       ("only provider traffic, all allowed (element 3 would pass)", all_provider_allowed),
                       ("a provider CONNECT refused for another reason than host_denied", other_reason),
                       ("the execute A1 record not consumed", unconsumed), ("no exposure recorded", no_exposure),
@@ -215,6 +223,15 @@ def static_checks(host=None, guest=None):
          "judge D7 d7-rehearsal " in run and "njudge D7 judge-n1 --mode cli" in run)
     need("guest d7run: never a second paid run", '[ ! -e "$G1/state/d7run.submitted" ] || die D7' in run)
     try:
+        rj = between(run, '  if [ "$WMODE" = g2r ] && [ -e "$G1/state/d7run.submitted" ]; then\n', "\n  else\n")
+        rest = run[run.index(rj) + len(rj):]
+    except ValueError:
+        rj = rest = ""
+    need("guest d7run: the re-judge branch is g2r-only and dispatches nothing",
+         rj and "submit " not in rj and "authorize-attempt" not in rj and "d7_request" not in rj
+         and rest.index('[ ! -e "$G1/state/d7run.submitted" ] || die D7') < rest.index('RUN="$(submit D7 "$F")"')
+         < rest.index("\n  fi\n"))
+    try:
         rv = between(guest, "\nd7revoke)\n", "\n  ;;\n")
         rv_g2r = between(rv, '  if [ "$WMODE" = g2r ]; then\n', "\n  else\n")
         rv_paid = between(rv, "\n  else\n", "\n  fi\n")
@@ -241,6 +258,8 @@ def main():
     for desc, h, g in (
             ("the paid phase list changed", host.replace("d7n5 final summary)", "d7n5 d7revoke final summary)", 1), guest),
             ("the g2r key step after register", host.replace("POST_PHASES=(d7key register harness d7config", "POST_PHASES=(register d7key harness d7config", 1), guest),
+            ("the re-judge open to the paid window", host, guest.replace('  if [ "$WMODE" = g2r ] && [ -e "$G1/state/d7run.submitted" ]; then', '  if [ -e "$G1/state/d7run.submitted" ]; then')),
+            ("the re-judge dispatching", host, guest.replace('ev D7 OBSERVED "rehearsal: re-judging the recorded run $RUN', 'RUN="$(submit D7 "$F")"; ev D7 OBSERVED "rehearsal: re-judging the recorded run $RUN')),
             ("g2r uses the paid profile", host, guest.replace('|| D7_PROFILE="$SPROFILE"', '|| D7_PROFILE="$PROFILE"')),
             ("the 401 check reachable in g2r", host, guest.replace(
                 '    ev D7-R OBSERVED "rehearsal: steps 1 and 4', '    urllib="https://api.anthropic.com"\n    ev D7-R OBSERVED "rehearsal: steps 1 and 4')),

@@ -1505,6 +1505,14 @@ d7run)
   need d7n3; load_node
   # never twice: a paid dispatch is not retried (§3 P2); a half-done phase refuses instead of submitting again
   skip_if_done d7run
+  if [ "$WMODE" = g2r ] && [ -e "$G1/state/d7run.submitted" ]; then
+    # the rehearsal only (§7.64.7): the RECORDED run judged again after a judge correction; never a second dispatch. The
+    # request file, its digest, the fixture base and the run id are the ones of that submit.
+    F="$G1/req/d7-p1.json"; [ -s "$F" ] || die D7 "rehearsal re-judge: no recorded request"
+    BASE="$(jq_py base < "$F")"; RD="$(rdigest "$F")"; RUN="${RUN_D7:-}"
+    [[ "$RD" =~ ^[0-9a-f]{64}$ ]] && [ -n "$RUN" ] || die D7 "rehearsal re-judge: digest $RD, run '$RUN'"
+    ev D7 OBSERVED "rehearsal: re-judging the recorded run $RUN (submitted $(cat "$G1/state/d7run.submitted")); no second dispatch"
+  else
   [ ! -e "$G1/state/d7run.submitted" ] || die D7 "a D7 run was already submitted ($(cat "$G1/state/d7run.submitted")): no second paid run; P2 is an operator decision"
   X="$(d7_request p1)"; F="${X%% *}"; BASE="${X##* }"; RD="$(rdigest "$F")"
   [[ "$RD" =~ ^[0-9a-f]{64}$ ]] || die D7 "request digest: $RD"
@@ -1517,6 +1525,7 @@ d7run)
   date -u +%Y-%m-%dT%H:%M:%SZ > "$G1/state/d7run.submitted"
   RUN="$(submit D7 "$F")"
   printf 'RUN_D7=%s\n' "$RUN" >> "$G1/state/node.env"
+  fi
   wait_closed D7 "$RUN" 3000
   facts "$RUN" "$G1/work/facts-d7.json" || die D7 "facts: $(head -c 400 "$G1/work/facts-d7.json")"
   D7OK=0
