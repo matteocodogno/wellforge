@@ -1,4 +1,67 @@
-## Security verdict: PASS (with notes)    (independent owasp-reviewer, measured at 98a3075; base main 93e4945)
+## Security verdict: PASS (with notes)    (independent owasp-reviewer, measured at 888528e; base main 93e4945)
+
+0 critical · 0 high · 0 medium · 3 low · 3 info. A read-only review of code and diffs. The X10 test was judged from its
+source; its results are in targeted run 52144391912.
+
+### Scope
+- **Changed since the previous review at 98a3075** (`git diff 98a3075..888528e`): X10 in
+  `wellforge-plugin/scripts/tests/forgeworker-docker.test.py`; `scripts/tests/wf008c-ac61.py` and `.test.py`; one
+  `ci.yml` line that runs that test; `spec.md` (amendments A1-A4, AC-5.4); `decisions.md`, `integration.md` §7.65,
+  `ledger.md`, `tasks.md`, `qe-report.md`, `eval-report.md`.
+- **Unchanged:** the product code (`wellforge-plugin/` without its tests, and `adapters/`). That diff is empty.
+
+### Findings
+- **[low] X10 covers one direction only.** Run B probes run A, and only A has a service. A probing B, and B's services
+  probing A, are not exercised. The structural check (no attachment to the other run's bridge or socket volume) is
+  symmetric by construction; the dynamic proof is not.
+- **[low] X10's `socket_paths` probe is a sanity check, not evidence.** It looks for host-side paths, such as the
+  volume's mount point, inside B's mount namespace. Those paths mean nothing there under rootless or VM-hosted daemons.
+  The real evidence is the by-name check of every B container's mounts, and that check holds.
+- **[low] The AC-6.1 judge prints its inferred row as PASS.** The direct-path refusals row is inferred from
+  `launched=true`, through the product gate (`container.py` `_launch_in`, about 988-995, which raises
+  `egress_unverified` when `_egress_verify` reports a problem). It is not an observation. The row's text says
+  "product gate", so it is honest in context, but a separate token would make that plain to someone reading only the
+  result token.
+- **[low] Scope of the Guarantee wording.** AC-5.4 applies to an installed Linux node. The Goal and Guarantee paragraphs
+  read as unconditional, and the spec does not say what holds where the installer-managed guard is absent. A3's
+  credential-removal behaviour and A4's "unchanged" fencing claim are operator-approved scope statements; this review
+  did not re-verify A4's code, which the previous review covered (S3).
+- **[info]** The judge does not check the attempt's policy. The relay log and the check and worker events imply
+  `controlled-egress` for the attempts the events cover.
+- **[info]** The AF_VSOCK barrier for containers is Docker's default seccomp profile. The product requires only that some
+  seccomp filter is active (`Seccomp == "2"`, `container.py` about 207 and 320). The G1 probe is version-specific
+  evidence.
+- **[info]** The relay has no TCP listener, so X10's "the kernel refused" control proves the address is routable, not
+  that a service answers.
+
+Verified as sound:
+- **X10's positive controls** make its negatives meaningful. The helper container on A's bridge is removed in
+  `oneshot`'s `finally`, and a leak would fail the networks-gone check.
+- **The AC-6.1 judge's ordering and image checks.** Its OBSERVED/PASS split is right: an attempt outside the event
+  window is never PASS.
+- **Spec amendments A1 and A2 match the code:**
+  - the guard ruleset and its stub-resolver exception (`egressguard.py` about 175-202);
+  - the 5-second check and the durable marker (`egressguard.py` about 87-92 and 674-695);
+  - the service gate before ready and before every dispatch (`service.py` `_check_egress_guard`);
+  - the root-owned catalogue (`forgeworker/egress.py`).
+
+  No amendment widens trust or drops a guarantee.
+- **Records scan of the diff:** no credential-shaped string, personal data, absolute local path or infrastructure
+  identifier. The only token-like string is the documented synthetic rehearsal-key prefix.
+
+### Mandatory items
+1. **The acceptance-criterion integrity gap (integration.md §7.39) is unchanged and still open,** as technical debt for
+   WF-016/WF-017. It now applies directly to this PR: the human reviewer must read the `spec.md` diff, meaning
+   AC-1.2, the threat model, the Guarantee and the new AC-5.4. The amendments are pending that approval.
+2. **The 5.2c dispositions and the guard's threat model** are unchanged and consistent with D1 as amended.
+3. **The earlier findings** (S1 DNS through the resolver stub, now stated in the spec as the guard's one exception; S2-S7)
+   are unaffected: the product code is unchanged, and the one `ci.yml` line only adds a test run.
+
+### History
+- 888528e (2026-12-27): PASS (with notes), 0/0/0/3 low/3 info. This review.
+- 98a3075 (2026-12-27): PASS (with notes), 0/0/0/5 low/1 info. Its full report is kept below.
+
+## Previous review, kept: PASS (with notes) at 98a3075 (independent owasp-reviewer; base main 93e4945)
 
 0 critical · 0 high · 0 medium · 5 low · 1 info. Read-only review; no guests or network calls.
 
