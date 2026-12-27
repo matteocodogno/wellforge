@@ -3933,3 +3933,18 @@ d7run, d7n5 and final; summary PASS=114 FAIL=0 BLOCKED=0 NOT-RUN=0.
 - **Evidence reuse.** None of this round's changes touches the product (`wellforge-plugin/`, `adapters/`) or the G1/D7
   driver phases. The G1 windows A and B and the D7 evidence therefore still apply. No G1 rerun and no paid run were
   made.
+
+#### 7.65.1 Final documentation-only round (operator authorization 2026-12-27)
+
+- **Scope:** `spec.md` Guarantee scoped to installed Linux nodes ("Elsewhere no guard runs"); `plan.md` synchronized
+  (catalogue in `<etc>/egress.json`, E17 and new §14 for the guard); `g1/TRACEABILITY.md` rows for AC-5.3, AC-5.4 and
+  AC-6.1. No product, test or CI change.
+- **Trace-timestamp correction (history kept):** the run traces first written for the closure gates of 2026-12-27
+  carried timestamps I invented, some in the future. The official evaluation found this. They were rewritten to the
+  times each trace file was actually written, with a note in each trace saying so; the original wrong versions are not
+  kept as files (they were gitignored, local only), and this paragraph is their record.
+- **Amendments A1–A4 and AC-5.4:** still pending human approval. The spec's `status: approved` refers to the original
+  approval; the amendment section says pending until the approval is recorded in `decisions.md`.
+- **Erratum, not fixed in code:** the docstring of `scripts/tests/wf008c-ac61.py` cites "§7.64.10"; the record it means
+  is §7.65. It is left unchanged because this round is documentation-only and editing the test file would stale the
+  QE and security evidence; it is a comment with no effect on the judge.

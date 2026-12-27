@@ -32,8 +32,9 @@ prerequisite for autonomous cloud-harness execution.
 
 Add one new network policy value, `controlled-egress`. A worker under it can open TLS connections only to the exact
 hostnames of one named, trusted egress profile. Enforcement is preventive, sits outside the worker, and fails closed.
-The pod, forwarder and relay use no privileged component. One guest-local privileged control backs them up independently
-of the relay: the Linux egress guard, installed and verified by the WellForge installer (amendment A1).
+The pod, forwarder and relay use no privileged component. On an installed Linux node, one guest-local privileged control
+backs them up independently of the relay: the Linux egress guard, installed and verified by the WellForge installer
+(amendment A1).
 
 ## Threat model (delta to WF-008A plan §2)
 
@@ -66,10 +67,16 @@ meets all of the following:
 No other external path exists from the pod: there is no network interface besides `lo`. This is a claim about the
 *connection target*. It is not a claim about the encrypted application-level destination or about the content.
 
-Independently of the relay, the Linux egress guard drops every non-global destination, and every local address of the
+**On an installed Linux node** (the `forge-node` service, the only autonomous deployment target, I14), and
+independently of the relay, the Linux egress guard drops every non-global destination, and every local address of the
 node, for the sockets of the service identity and its subordinate uids. The one exception is the guest's stub resolver
-(`127.0.0.53:53`, UDP only), and it is verified (amendment A1). A compromised relay therefore still cannot reach the node's
+(`127.0.0.53:53`, UDP only), and it is verified (amendment A1). On such a node, whatever its profile, the service neither
+reports ready nor dispatches while the guard is not proven, so a compromised relay there still cannot reach the node's
 hypervisor gateways, private networks or metadata endpoints.
+
+**Elsewhere** no guard runs, and the Guarantee rests on the pod, the forwarder and the relay alone, including the relay's
+own address policy (AC-3.4). That covers the container backend used outside an installed node, such as the real-daemon
+test suites, and a trusted-development use of it.
 
 ## User stories and acceptance criteria
 

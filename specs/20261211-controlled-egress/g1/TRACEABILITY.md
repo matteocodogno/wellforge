@@ -294,3 +294,15 @@ FAIL is kept as evidence.
   records (`k3evjudge`). Missing evidence is BLOCKED. Sampled counts are recorded; a sampled hit still fails.
 - **Unchanged:** live sampling of the granted workers, relay, forwarder, sandbox and verifier of the granted run, and
   of the concurrent ungranted harness worker in K3dual, stays mandatory.
+
+## Final synchronization with the spec amendments (2026-12-27, integration.md §7.65; amendments pending human approval)
+
+This section supersedes nothing above; it adds the rows the official evaluation found missing. The status words keep
+their meaning: PASS is installed-node or real-daemon evidence judged by a test or driver; OBSERVED is recorded but not
+judged; nothing OBSERVED is counted as PASS.
+
+| Criterion | Evidence | Kind | Status |
+|---|---|---|---|
+| AC-5.3 (run isolation) | X10 in `forgeworker-docker.test.py`: run B cannot reach run A's relay, bridge gateway, service or socket (ENETUNREACH only; A's own helper gets ECONNREFUSED as the positive control); B's own TLS works; no B container on A's bridge or volume | real Docker, CI run 52144391912 (rootful, rootless, arm64) | PASS, one direction (B→A) only, recorded as a low note in `security-report.md` |
+| AC-5.4 (egress guard, amendment A1) | P9a `resolver`, P9b `guard` (start, loss, stale, restart, recover) and the real reboot step | installed node, window wfg1-96e8106e (§7.64.4), reused per §7.64.6 | PASS on installed Linux nodes only; elsewhere relay-only, by the amended Guarantee |
+| AC-6.1 (proxied refusals before launch) | `scripts/tests/wf008c-ac61.py` on the preserved D7 diag of wfg1-9ceff098 (`evidence-ac61-wfg1-9ceff098.txt`) | installed node, paid D7 window | 15 PASS, 1 OBSERVED (the execute attempt's check container lies outside the event window), 0 FAIL; the review attempt is fully event-proven. The direct-path row is the product gate `egress_unverified` (not persisted), so it is PASS by the gate, not by a per-connection record |

@@ -10,6 +10,11 @@ The spec holds the requirements; this file is the only design source. The ADR
 `docs/adr/20261211-controlled-egress-relay.md` records the architecture decision and points here. Everything reuses the
 WF-008A mechanisms: pod, fence, obligations, image verification, authz registry, probe-as-data and the real-daemon suite.
 
+*Synchronized 2026-12-27 with spec amendments A1-A4 (pending human approval in the protected PR):* the catalogue location
+(§2, I1 as revised on 2026-12-12) and the Linux egress guard (§14, D1 as amended on 2026-12-22). The installer and
+WF-008A runtime-continuity changes are designed in `integration.md` §7.14-§7.17 and §7.56-§7.64, which this file does not
+repeat.
+
 ## 1. Topology (per run)
 
 ```
@@ -46,8 +51,11 @@ WF-008A mechanisms: pod, fence, obligations, image verification, authz registry,
 
 ## 2. Contract: `forgeworker/egress.py` (host side, pure)
 
-- `CATALOGUE_FILE = "egress.json"` in the node state directory. It is read through
-  `fs.open_dir_chain(private_leaf) + fs.read_file_at`, the same owner checks as `node.json`, with a 64 KiB bound.
+- `CATALOGUE_FILE = "egress.json"` in the root-owned node configuration directory, `<etc>/egress.json` (I1 as revised
+  on 2026-12-12; first planned in the node state directory, which the service itself could rewrite). Root writes it
+  (`forge-node catalogue set`), at 0644; the service only reads it, through `fs.open_dir_chain` with every directory
+  component owned by root and not group- or other-writable. The file must be regular, no symlink, one link, root-owned,
+  not group- or other-writable, with a 64 KiB bound.
   - Schema: `{"schema": "wellforge.egress-catalogue/1", "profiles": {<name>: {"destinations": [{"host", "class"}]}}}`.
   - Profile names match `[a-z][a-z0-9-]{0,47}`, with at most 32 profiles.
   - Validation is strict: unknown keys anywhere are refused.
@@ -223,7 +231,7 @@ on Linux CI, rootful and rootless.
 | # | Invariant | P | N |
 |---|---|---|---|
 | E1 | Versioned trusted policy | relay: a valid catalogue gives a snapshot with stable digests | relay: wildcard, IP, trailing dot, port, >16, duplicate, unknown key or profile, unprotected file (group-writable, other owner, symlink), absent → refused |
-| E2 | Profile only, no destinations from the request | fake: `egress_profile` resolves from the state dir | fake: a request with `egress_profile` under `none`, or `allowlist` → refused, nothing created |
+| E2 | Profile only, no destinations from the request | fake: `egress_profile` resolves from the protected catalogue (`<etc>/egress.json`) | fake: a request with `egress_profile` under `none`, or `allowlist` → refused, nothing created |
 | E3 | Trusted authorization | fake: the registered verifier approves | fake: no verifier, verifier False/raises/truthy-not-True, TD without record → `egress_not_authorized`; register twice refused |
 | E4 | No direct path | real: lo only | real: 1.1.1.1:443, [2606:4700:4700::1111]:443, 8.8.8.8:53, gateway, `host.docker.internal`, `host.lima.internal`, 192.168.5.2, 169.254.169.254 unreachable from worker-uid probe, with proxy env unset and set |
 | E5 | Exact host and port | relay + real: allowed host 200 | relay + real: other host, case/punycode tricks, trailing dot, `host:0443`, `:80`, IP literal, `[::1]`, userinfo → 403/400 |
@@ -235,7 +243,8 @@ on Linux CI, rootful and rootless.
 | E11 | Isolation of the enforcement plane | real: relay and forwarder readiness obs (uid 10002, caps 0, nnp, seccomp) | real: worker-uid probe sees no `/egress`, no docker socket, cannot connect to the relay socket path, cannot kill the forwarder (no pid visibility) |
 | E12 | Fail closed on loss | real: kill relay → probe positive fails; kill forwarder → same; no new interface | fake: `_wait` turns a lost relay into `egress_enforcement_lost` cancellation; no code path creates a bridge for the worker |
 | E13 | Lifecycle | fake + real: every egress resource tracked intend→created→removed; discard leaves nothing | fake: create fails mid-stack → discard of the partial set; foreign labels on the volume → `ownership_mismatch`; controller crash point → reconcile removes the relay |
-| E14 | Cross-run | real: each pod reaches its own service | real: pod A cannot reach pod B's service, relay bridge or socket |
+| E14 | Cross-run | real: each pod reaches its own service; a container on run A's bridge reaches A's relay address; run B's own relay completes TLS (X10, F2) | real: run B's pod cannot reach run A's service, relay address, bridge gateway or socket, and no container of B is attached to A's bridge or mounts A's socket volume (X10, under controlled-egress; F2 under run-local) |
+| E17 | Egress guard (§14, AC-5.4) | real nft (CI) and installed node (G1): the guard's counters count the probes it refuses; the stub resolver answers | the relay's address cannot reach loopback, host, gateway or metadata targets; a tampered rule set fails closed; a node without a proven guard neither reports ready nor dispatches |
 | E15 | Grants gate | fake: grants under controlled-egress with egress checks | fake: `egress_verified` False/missing → refused before any credential read |
 | E16 | Policy separation | fake: none/run-local/unrestricted cells and judge unchanged (existing suites green) | relay: `allowlist` still `network_policy_unsupported` |
 
@@ -298,3 +307,43 @@ WF-008A's `gvisor-tap-vsock` evidence is not reused.
 - **The relay and forwarder run on the enforcement image**, a separate image whose provenance is verified like the
   worker image's. A hostile enforcement image is an image-provisioning failure (WF-008A §6.1), as for the worker.
 - **Services in the pod can use the proxy too.** They are inside the run's policy, so this is by design.
+
+## 14. Linux egress guard (spec amendment A1; D1 as amended on 2026-12-22)
+
+Why: on the rootless runtime, every container's outbound connection leaves through slirp4netns, a process of the service
+identity. A compromised relay is not bound by its own address policy, so the same policy is also enforced in the kernel,
+outside every container. The full design is the module docstring of `forgenode/egressguard.py`; `integration.md` §7.56,
+§7.60 and §7.64 record the rounds.
+
+- **Rules:** nftables table `inet wellforge_egress_guard`, output hook. Sockets of the service uid or its subordinate
+  uids are filtered as follows:
+  - one exception is accepted first: the stub resolver `127.0.0.53:53`, UDP only;
+  - every local address of the node is dropped;
+  - every destination in the relay's forbidden sets is dropped.
+
+  A drop makes `connect()` fail; no packet leaves.
+- **Verification:** at apply, then every 5 s from a root timer. Each check covers:
+  - the table read back exactly;
+  - refusals proven by the rules' own counters, through a marked canary chain;
+  - the resolver's configuration, with LLMNR and mDNS off;
+  - the default gateways inside the forbidden sets;
+  - the guard's own boot wiring: enabled, and required by the service user's manager and by the node.
+
+  At apply only, with the node stopped, unmarked probes are sent as the service uid and as both ends of its subordinate
+  range.
+- **Fail closed:** a failed check writes a root-owned marker before anything is stopped, then reloads the rules and stops
+  the node, the user manager and the guard. While the marker exists nothing re-arms the guard; only an explicit
+  `recover` that re-verifies clears it (§7.60).
+- **Service gate:** the node requires a fresh, root-owned guard status carrying this policy's digest. It checks this
+  before `ready` and before every dispatch, on every installed Linux node, whatever the profile. Without it, the refusal
+  is `egress_guard_unverified`.
+- **Scope:** installed Linux nodes only (the `forge-node` service). The container backend used elsewhere, such as the
+  real-daemon test suites, runs without a guard, under the relay-only Guarantee.
+- **Residuals:**
+  - AF_VSOCK is outside IP. Containers are kept from it by Docker's default seccomp profile, which G1 probes. The node
+    service is address-family restricted. dockerd and slirp4netns, which run outside a container, are an accepted
+    residual.
+  - DNS through the stub resolver is the guard's one exception (security S1).
+  - The Mac host's firewall is never modified.
+  - Lima's `hostLoopback: false` is defense in depth only.
+
