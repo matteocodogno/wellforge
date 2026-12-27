@@ -41,6 +41,11 @@ Prepared 2026-12-12 from read-only inspection of:
 
 Nothing here is authorized to run. Each window needs its own explicit go-ahead from the operator.
 
+
+> **Status at closure (2026-12-27).** Sections 1–6 are the plan as written and amended; their status cells and headings
+> reflect the time they were written. The current state is the log in §7, ending with §7.64.9: G1 complete (§7.64.4 +
+> §7.64.6), D7 PASS on the final bundle (§7.64.9), QE PASS WITH NOTES and security PASS (with notes) at 98a3075.
+
 ## 1. Integration checklist
 
 | # | Item | Owner and state | WF-008C requirement |
