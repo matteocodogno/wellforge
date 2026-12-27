@@ -3,102 +3,126 @@ spec: 20261211
 evaluated: 2026-12-27
 rubric: default-v4
 rubric_path: gates/configs/eval-rubric.yml
-revision: 82eb908 (product-identical to 429cf50 and e24d28c; base 93e4945)
+revision: 15e7c6f (code identical to ce01c1c and 888528e; product identical to 429cf50; base 93e4945)
 score: 76.4
 verdict: FAIL
 ---
-# Eval report: WF-008C Controlled Egress
+# Eval report: WF-008C Controlled Egress (re-evaluation after the §7.65 remediation round)
 
 Rubric: `gates/configs/eval-rubric.yml` (first hit in the resolution order), `version: default-v4`, `pass_score: 80`.
-No `specs/20261211-controlled-egress/eval.md` override exists. `design_fidelity` is N/A because there is no `design.md`.
-`ui_craft` applies because the diff touches `site/index.html` (one line). The total is normalised over 110 weight points
-(35+20+20+15+10+10).
+There is no `eval.md` override. `design_fidelity` is N/A because there is no `design.md`. `ui_craft` applies because the
+diff from the base touches `site/index.html` (one line). The total is normalised over 110 weight points
+(35+20+20+15+10+10). I scored this independently. The previous report is kept under History and was not used as a
+starting point.
 
-Verified before scoring:
-- `git diff --stat 98a3075 82eb908` lists only `specs/` files (integration.md, qe-report.md, security-report.md, tasks.md).
-- `git diff --stat 429cf50..HEAD -- wellforge-plugin adapters` is empty, and so is `git diff e24d28c..HEAD` outside `specs/`.
-- The local full check-all on e24d28c (`check-e24d28c.log`) ends with "all run checks passed, 4 skipped". The skips are
-  real-Docker, live Claude Code, prompt evals and generated-gates. `forgeworker-egress`, `forgenode-egress` and
-  `forgenode-egressguard` all show ok.
-- CI run 51396241879 on 429cf50 (read-only `gh run view`): success, 68 jobs (65 success, 3 skipped). The jobs include
-  both real-Docker jobs (rootful and rootless), the WF-008C arm64 integration job, the real Linux install job and the
-  installed-artifact acceptance job.
-- The final protected-PR CI run has not happened yet. It is **pending, not passed** (QE marks its rows BLOCKED).
+Verified before scoring (read-only):
+- **Product unchanged.** `git diff --stat 429cf50..HEAD -- wellforge-plugin adapters` lists only
+  `wellforge-plugin/scripts/tests/forgeworker-docker.test.py` (+133/-1, X10). `git diff --name-only ce01c1c HEAD` lists
+  only `specs/` files.
+- **Deterministic gate.** `check-ce01c1c.log` (a full check-all) ends with "all run checks passed, 4 skipped" and
+  includes `wf008c-ac61.test.py ok`. The skips are real Docker, live Claude Code, prompt evals and generated-gates.
+- **Full integration CI.** Run 51396241879 on 429cf50 is a success: 68 jobs, 65 success and 3 skipped. `ci.yml` has
+  changed since then by 7 added test-step lines.
+- **Targeted CI run 52144391912** (read with `gh run view --json` and `--log`). Its head is 50e7806. That commit's parent
+  is ce01c1c, and its only change is the added `egress-x10-diagnostic.yml`. I parsed that workflow and compared its three
+  jobs with `ci.yml` at ce01c1c: `forgeworker-docker-rootful`, `forgeworker-docker-rootless` and
+  `wf008c-arm64-integration` are identical in every key. This closes QE note N2's unchecked point. All three jobs
+  succeeded: `forgeworker-docker` 319/0, 319/0 and 123/0. Each job printed X10's probe line: B's positive TLS 1.3
+  handshake, `ENETUNREACH` for all five of A's relay and gateway targets, `ECONNREFUSED` on B's own loopback, and no
+  `/egress`.
+- **AC-6.1 judge, rerun read-only offline.** On the D7 run diagnostics it exits 0 with 15 PASS, 1 OBSERVED and 0 FAIL.
+  The output is identical, line for line, to the kept `evidence-ac61-wfg1-9ceff098.txt`. The input digest prefixes match
+  §7.65 (2e62eeb0, 2ef445ea, d4e0219d). On the same window's N3 diagnostics (the refused attempt), the judge exits 1 with
+  FAILs, so it tells a refused run apart from an accepted one. `wf008c-ac61.test.py` reports 0 failures.
+- **Window A PASS count.** `evidence-wfg1-96e8106e.txt` has 966 anchored PASS lines and its summary line reads
+  `G1 SUMMARY PASS=964 FAIL=6 ...`. The host log `g1w7-post3.out` has 1858 anchored PASS lines: 894 in its first 1289
+  lines, then the 964-line summary replay. The ledger's double-count explanation holds.
+- **Final protected-PR CI** has not run. It is **pending, not passed** (QE marks those rows BLOCKED).
 
 | Dimension | Weight | Score (/5) | Floor | Weighted | Evidence |
 |---|---|---|---|---|---|
-| AC satisfaction | 35 | 4 | 4 | 28.0 | All 24 ACs met (qe-report.md AC map, 24/24). AC-3.x: `forgeworker-egress.test.py` E5-E10 corpus plus 24 relay mutants, all killed. AC-4.x/5.2: `forgeworker-docker.test.py` X1-X7 on the real daemon (CI 51396241879; G1 window B `evidence-wfg1-ac1bf38d.txt`: x-egress 108/0, g-crash 23/0). AC-5.1: X8/X9. AC-6.1: `evidence-wfg1-9ceff098.txt` (PASS=114 FAIL=0; relay allowed only `api.anthropic.com:443`; model `claude-haiku-5-5` only; D7-6 nothing left). AC-6.2: K1-K8 in window A `evidence-wfg1-96e8106e.txt` (K3/K6a lines). Thin: AC-5.3 (see Findings). |
-| Spec fidelity | 20 | 3 | 3 | 12.0 | The intent holds: the relay contract is as planned (`egress_relay.py` matches plan §3/§4). But the drift is not minor, and spec.md describes it only in part: the Goal still says "uses no privileged component" (spec.md:35) while a root nftables guard (`forgenode/egressguard.py`, 1292 lines) is now a hard node dependency; the non-goal "Any change to WF-008B's installer" (spec.md:209) is unamended while `forgenode/install.py` grew by 260 lines; AC-1.2 still says the catalogue is in the "node state directory" (spec.md:73) while the code reads root-owned `/etc/wellforge` (`egress.py` `CATALOGUE_DIR`, I1); an unrelated Spring template bump (f5b9ef0) is on the branch. Each change is operator-authorized and recorded in decisions.md D1 and integration.md §7.56-§7.64. |
-| Test quality | 20 | 4 | 3 | 16.0 | The relay tests are strong: an adversarial corpus (obs-fold, 33 headers, `0443`, userinfo, punycode, SSLv3, ECH, duplicate extensions, rebinding counter, mixed answers) and 24 single-line mutants, each required killed (`forgeworker-egress.test.py:663-701`). Real-daemon X1-X9 and the installed-node G1 judges carry their own negative controls and mutants. There is no mutation.json: the suites are bespoke harnesses, not Vitest, and QE marked the mutation row "ADVISORY, not run". This score has no measured mutation evidence behind it and rests on reading the tests. Gaps listed in Findings. |
-| Code quality | 15 | 4 | 3 | 12.0 | Stdlib only, no invented APIs. Strict, bounded parsing and fail-closed defaults (`egress.py` strict catalogue, `O_NOFOLLOW`, nlink, owner and mode checks; `container.py` `judge_ready` checks uid, caps, nnp, seccomp, read-only root, limits and ttl). Lifecycle errors discard partial resources. Nits: the relay header regex is looser than plan §3 (`_HEADER` allows tabs and trailing spaces in values); late-found defects show some "looks-right" code (the shadowed `_marked` helper raised TypeError and failed the guard closed, §7.60; the epoch sequence collided at the 16-entry history cap, §7.60/§7.61). All were fixed with regression tests. |
+| AC satisfaction | 35 | 4 | 4 | 28.0 | All 25 ACs met (24 plus the new AC-5.4; qe-report.md AC map). **AC-5.3** now has a test and observed behaviour on the real daemon: X10 (`forgeworker-docker.test.py`, the case after `_relay_attachment`) runs rootful, rootless and arm64 in run 52144391912, with positive controls (A's own service, a helper on A's bridge gets `ECONNREFUSED` from A's relay address, B's TLS 1.3). **AC-6.1:** D7 `evidence-wfg1-9ceff098.txt` PASS=114 FAIL=0, plus the explicit judge (proxied refusals and "same image" observed for the review attempt). **AC-5.4:** window A `net` 48, `guard` 69 and `reboot` 21 PASS lines, plus the `forgenode-egressguard` suite and CI 51396241879. Thin: the direct-path half of AC-6.1 element 2 is inferred from the product gate, not observed; the AC-3.5 flood bound is checked as constants only. |
+| Spec fidelity | 20 | 3 | 3 | 12.0 | Amendments A1-A4 now describe the product. I checked them against the code: the catalogue is root-owned `/etc/wellforge` with a uid-0 check (`egress.py:174-203`); the guard ruleset accepts only the stub resolver over UDP and counts its drops (`egressguard.py:175-218`); `CHECK_INTERVAL_S = 5` (`:75`); the dispatch gate is `service.py:700-712`. But the drift is documented, not closed. The amendments are **pending human approval** (spec.md "Amendments"; QE N5; security mandatory item 1). `plan.md` is unamended: it still puts the catalogue "in the node state directory" (plan.md:49, :226) and never mentions the guard. The amended Guarantee says "the Linux egress guard drops ..." with no condition, but `controlled-egress` is also available on trusted-development and uninstalled nodes, which have no guard (`policy.py:66-68`; security low 4). The Spring fix f5b9ef0 is still carried on the branch (declared out of scope). |
+| Test quality | 20 | 4 | 3 | 16.0 | X10 is a real negative test with positive controls, and the AC-6.1 judge test has a negative control per judgement. There is no mutation.json (bespoke harnesses, QE "ADVISORY, not run"), so this score has no QE mutation evidence. I ran 11 single-line mutants of the judge out of the tree: 10 killed, 1 survived. The survivor drops the `state == "succeeded"` check (`wf008c-ac61.py`, the "launched and succeeded" row), and no test makes an attempt that launched but did not succeed. The "five judge mutants killed" claim (da54ec5, §7.65) has no committed artefact and is not credited. X10 has weak rows: `socket_paths` probes host-side paths that mean nothing in B's mount namespace (security low 2, QE N2), and the probing goes one way only, B to A (security low 1). The earlier gaps are unchanged: E9 checked as constants, guard ordering proven only by the driver. |
+| Code quality | 15 | 4 | 3 | 12.0 | Product unchanged since 429cf50: stdlib only, strict fail-closed parsing (`egress.py` `O_NOFOLLOW`, owner and size bounds), and a fail-closed guard design (security S2). The new judge is small and readable. Nits: its docstring cites a non-existent "§7.64.10" (QE N4); the relay header grammar is looser than plan §3; several late defects (helper shadowing, epoch cap, a stale-runtime-dir hang avoided but not explained, QE debt 5) were caught by acceptance, not review. |
 | Design fidelity (UI) | 15 | N/A | 3 | — | No design.md: excluded. |
-| UI craft | 10 | 5 | 2 | 10.0 | `slop-check.py --diff-base 93e4945 --json`: scanned 1 file, 0 findings. The only UI change is one line of product copy in `site/index.html`. |
-| Trajectory | 10 | 3 | 2 | 6.0 | Good discipline: QE and security ran at 4da6046 and again at 98a3075; the QE FAIL on K3 stopped closure (§7.43); every extension was operator-authorized and recorded; failed attempts are kept (§7.30, §7.32, §7.38, §7.41, §7.64.4, §7.64.7, §7.64.8). But the run traces (`.forge/runs/*controlled-egress*`) cover only the four closure-gate runs, with `started == finished`, `fix_rounds.used: 0, cap: 2, extensions: []` and `drift_events: []`. That contradicts the record of 20+ authorized remediation and product rounds, the D1 scope amendment and extended CI budgets. The spec envelope (`fix_rounds: 3`, `usd: 0`, CI at most 3 iterations) was exceeded many times over. There were procedural failures: public GHCR packages (§7.5), the N5 leak search skipped in §7.41, `d7revoke` run before `register` (§7.64.8), and an unchecked mount-id assumption (§7.64.1). |
+| UI craft | 10 | 5 | 2 | 10.0 | `slop-check.py --repo . --diff-base 93e4945 --json`: scanned 1 file, 0 findings. The only UI change is one line of product copy in `site/index.html`. |
+| Trajectory | 10 | 3 | 2 | 6.0 | The order is right and observable: QE and security, then eval FAIL, then one authorized round (§7.65), then QE (PASS WITH NOTES) and security (PASS) at 888528e. `ledger.md` honestly reconciles 29 rounds and 27 workflow runs, and now feeds `drift_events` and `fix_rounds.used=29` into the records trace. But the run traces' timestamps were made up. The QE trace for 98a3075 says 12:00Z, and the eval trace for 82eb908 says 13:00Z; both commits came about 4 hours later (16:37Z and 16:55Z). The 888528e security and QE traces say 20:05Z and 20:10Z, but both files were written at 17:54:51Z, in the same second. The records trace's "finished 19:30Z" is later than its own write time (17:29Z). Fields disagree: `cap: 2` against the envelope's `fix_rounds: 3`, and `extensions: []` alongside `used: 29` in the 888528e traces. The ledger lists gaps: the fourth paid D7 dispatch and CI run B have no recorded authorization, and N5 was skipped in §7.41. The envelope was exceeded about tenfold, with each step authorized. |
 | **Total** | | | | **84.0 / 110 = 76.4/100** | |
 
-**Verdict: FAIL.** The weighted total is 76.4, below `pass_score` 80. No applicable dimension is below its floor:
-AC satisfaction and spec fidelity are exactly at their floors.
+**Verdict: FAIL.** The weighted total is 76.4, below `pass_score` 80. No applicable dimension is below its floor.
+AC satisfaction (4) and spec fidelity (3) are exactly at their floors.
 
 ## Findings
 
-- **AC satisfaction (4).** Every AC is met, so this does not fail the floor. Two ACs have thin evidence:
-  - **AC-5.3, cross-run isolation under `controlled-egress`.** No real-daemon or installed-node case shows a pod of run A
-    failing to reach run B's relay bridge or socket volume. The X-section header in `forgeworker-docker.test.py:1832`
-    claims E14, but no X case contains a two-run check. The evidence is by construction (per-run sandbox, bridge and
-    tmpfs volume; X2 "the worker sees no /egress"; the pod has only `lo`) plus the shared-pod mechanism tested under
-    `run-local` (F2, `forgeworker-docker.test.py:1444-1459`). K6a in window A covers credentials, not network reach.
-  - **AC-6.1, the "refusal ... from the same image" element.** It is inferred from the pre-launch egress verification
-    ("4 allowed of 9 logged" in `evidence-wfg1-9ceff098.txt`) and the G1 N1 phases, not from a dedicated D7 line.
-    Revocation of the D7 key is console-only (qe-report debt 4). That is outside AC-6.1 but weakens the closure record.
-  - **CI on HEAD is pending.** The verdict relies on product identity with 429cf50, which I verified. The `ci.yml`
-    delta (six driver test steps) has not run yet.
-- **Spec fidelity (3, at the floor).** The approved spec no longer describes the product:
-  - **Goal and threat model.** The Goal says "uses no privileged component", and the threat model does not mention the
-    guard. Security flagged the threat-model gap in §7.64.3. The only spec.md change since 1b72c2d is the non-goal line.
-  - **Non-goals.** "Any change to WF-008B's installer" contradicts the guard installation and the user-manager and
-    runtime-dir drop-ins (§7.64).
-  - **AC-1.2 text.** It still names the node state directory. The code uses the root-owned configuration directory (I1).
-  - **Scope beyond the spec.** It includes WF-008A runtime changes (epoch rotation and allocation, §7.59-§7.61) and an
-    unrelated template advisory fix (f5b9ef0).
+- **AC satisfaction (4): the remediation closed the AC-5.3 gap.**
+  - X10 is a real cross-run case on three daemon configurations. Its decisive negatives (`ENETUNREACH` to A's relay and
+    gateway) have a live-address control, so they are not vacuous.
+  - AC-6.1 element 2 is now explicit for proxied refusals and, in the review attempt, for image identity. The
+    direct-path refusals (lo only; IPv4, IPv6, DNS, gateway, metadata) are still **not observed** in the D7 evidence. The
+    judge prints them as `PASS (product gate)` because the launch happened (`container._egress_verify`, AC-4.3). That
+    inference is sound, since X-section real-daemon cases test the gate itself, but it is evidence by construction.
+    Security low 3 asks for a separate token.
+  - The AC-3.5 flood bound (E9) is still checked as constants only.
+  - The final protected-PR CI on this commit is pending.
+  - These are the "one or two thin" items of anchor 4, not 5.
+- **Spec fidelity (3, at the floor). This decides the verdict.** The spec text now matches the decisions, and I found
+  nothing in A1-A4 that the code contradicts. Three things keep it at "documented drift":
+  1. **The contract is not approved yet.** The amendment block is "pending human approval in the protected PR", while
+     the front matter still reads `status: approved` (2026-12-11). Under the open AC-integrity gap (§7.39, debt 1), the
+     implementer wrote the amended text. Until a human approves it, the approved contract is the old text, which the
+     product does not match.
+  2. **`plan.md` is stale.** The catalogue is still in the state directory (plan.md:49 and the E2 row at :226). A
+     privileged nftables guard (`forgenode/egressguard.py`) is a hard node dependency with no plan section. Its design
+     lives only in integration.md §7.56-§7.64.
+  3. **The amended Guarantee overclaims.** The new paragraph states the guard's drops unconditionally. AC-5.4 scopes the
+     guard to "an installed Linux node", and the negotiation matrix offers `controlled-egress` on trusted-development
+     nodes and on any container backend (`policy.py:66-68`), where no guard runs.
 
-  To raise it: amend spec.md (Goal, threat model, non-goals, AC-1.2) to match decisions D1 (amended) and I1, have it
-  re-approved, and move or justify the unrelated template fix.
-- **Test quality (4).** There is no mutation.json, so this score has no mutation evidence behind it. Gaps:
-  - AC-5.3, as above, has no cross-run controlled-egress case.
-  - E9 "memory constant under a flood" is checked only as constants (`R.BUF`, `R.MAX_CONN`), not under load.
-  - The guard's systemd ordering semantics are proven only by the CI driver, not by unit tests (§7.64).
-  - The record shows vacuous checks that went unnoticed for a long time: `RAW.exists` had queried a route that does not
-    exist since T14 (§7.2 row 8), and the `pgrep -x containerd-shim-runc-v2` checks could never match (§7.64.2). Both
-    were fixed, which shows that some assertions in the driver layer were not designed to fail.
-- **Code quality (4).**
-  - The relay header grammar is looser than plan §3 (harmless: the values are never logged or forwarded).
-  - About 50.7k added lines across 227 files, much of it G1 driver code under `scripts/tests/`, is a real maintenance
-    load.
-  - The late defects (helper shadowing, the epoch cap, and a stale-runtime-dir hang whose cause is still unexplained,
-    qe-report debt 5) were all caught by acceptance, not by review.
+  To raise it to 4: get A1-A4 approved by a human and record it in decisions.md before closure; amend `plan.md`
+  (catalogue location, and a guard section or a pointer to its design record); scope the Guarantee's guard paragraph to
+  installed Linux nodes. All of this is spec and records work, with no product change.
+- **Test quality (4).**
+  - There is no QE mutation evidence. My out-of-tree mutation of the judge left one survivor: the `succeeded`-state
+    check has no test. A one-line negative control (`state: "failed"` with `launched: true`) would kill it.
+  - X10's `socket_paths` row should be dropped or given a positive control (A's own worker sees `/egress`), and a
+    reverse-direction or symmetric probe would answer security low 1.
+  - The "five mutants killed" statement should come with the mutants, or be removed.
+- **Code quality (4).** No new product code. The nits are as listed in the table. About 51.8k added lines across 231
+  files, mostly G1 driver code, is a real maintenance load.
 - **Trajectory (3).**
-  - The run traces under-report the history: zero fix rounds, no extensions, no drift events. Only the closure gates
-    are traced.
-  - Record inconsistency: integration.md §7.64.4 and qe-report.md cite "1858 PASS lines" for window A, but
-  `evidence-wfg1-96e8106e.txt` ends with `G1 SUMMARY PASS=964 FAIL=6 BLOCKED=1 ... NOT-RUN=3`. It has 968 lines
-    containing PASS. The difference is unexplained.
-  - The record itself is honest and complete (failures kept, a stop on the QE FAIL), so this is not the 1 anchor.
-- **Host evidence hygiene.** The four host evidence files I read (`evidence-wfg1-9ceff098.txt`,
-  `evidence-wfg1-96e8106e.txt`, `evidence-wfg1-ac1bf38d.txt`, `evidence-wfg1-fd08203b.txt`) have zero matches for
-  provider-key, GitHub-token or PEM shapes. I counted matches only and printed none.
+  - The records got better. `ledger.md` is thorough and candid: it found the "1858" double count, the unrecorded
+    authorizations and the round-10 ambiguity.
+  - The traces under `.forge/runs` are still not trustworthy as observations. They were hand-written or rewritten after
+    the fact, with round-number timestamps that are impossible against the commit times and file write times. The records
+    trace carries a `notes` field calling itself reconstructed, but the QE, security and eval traces do not, and two of
+    them were rewritten at 16:57Z with earlier invented times.
+  - To raise it: write each trace's real time, or mark reconstructed traces as reconstructed, with no invented time.
+    Make `cap`/`extensions` match the envelope and the ledger. Record the authorization (or its absence) for paid
+    attempt 4 and CI run B in decisions.md.
+- **Host evidence hygiene.** `evidence-ac61-wfg1-9ceff098.txt` has zero matches for provider-key, GitHub-token or PEM
+  shapes. I counted matches only and printed none.
 
 ## Recommended next step
 
-FAIL. Do not set the spec to `done` and do not open the final PR on this eval. Route back through `/wellforge:implement`
-(spec and records only; no product change is needed):
-1. Amend `spec.md` so it describes the product: the Goal sentence on privileged components, the threat model (the guard
-   and its residuals S1/AF_VSOCK), the WF-008B-installer non-goal, and the AC-1.2 catalogue location. Then get
-   maintainer re-approval. The §7.39 condition, a human read of the spec.md diff, still applies.
-2. Close the AC-5.3 evidence gap with a real-daemon case: two concurrent controlled-egress attempts, where pod A cannot
-   reach B's relay bridge, socket volume or services. Alternatively, record an explicit operator acceptance of the
-   by-construction evidence.
-3. Reconcile the trajectory record: the run traces' fix-round and extension and drift fields, and the window A PASS
-   count. Then re-run QE on the final commit, get the protected-PR CI run green, and re-evaluate.
+FAIL. Do not set the spec to `done` and do not open the final PR on this eval. Route back through `/wellforge:implement`.
+The work is spec and records only, with no product change and no G1 or paid run:
+1. Close the spec-fidelity items above: human approval of A1-A4 recorded in decisions.md; `plan.md` amended for the
+   catalogue location and the guard; the Guarantee's guard paragraph scoped to installed Linux nodes.
+2. Fix the run traces' timestamps and fields, or mark them reconstructed, and record the two missing authorizations.
+3. Optionally add the judge's `succeeded`-state negative control and fix X10's `socket_paths` row (test quality).
+4. Re-run QE on the final commit, read the protected-PR CI, then re-evaluate.
 
-With items 1-3 done, spec fidelity and trajectory would reasonably score 4. That gives a total of 81.8 under this
-rubric, but only a fresh evaluation decides.
+Spec fidelity at 4 alone gives exactly 88/110 = 80.0, a bare pass. Adding trajectory at 4 gives 81.8. Only a fresh
+evaluation decides, and a red PR CI run reopens any verdict.
+
+## History
+
+- **82eb908 (2026-12-27): FAIL, 76.4/100** (rubric default-v4). AC satisfaction 4, spec fidelity 3, test quality 4,
+  code quality 4, UI craft 5, trajectory 3; design fidelity N/A. No dimension below its floor.
+  - Findings: AC-5.3 had no cross-run real-daemon case; the AC-6.1 refusal element was inferred; spec.md did not describe
+    the guard, the catalogue location or the installer changes; the run traces recorded 0 fix rounds; window A's
+    "1858 PASS lines" was unexplained.
+  - Kept as written in commit ce01c1c (`git show ce01c1c:specs/20261211-controlled-egress/eval-report.md`).
+  - The §7.65 remediation round answered it, and this report re-evaluates that round. AC-5.3, the PASS count and the
+    fix-round count are resolved. The spec drift is reduced but still pending approval. Trace integrity is still open.
