@@ -1,7 +1,8 @@
 ---
 id: 20261211
 slug: controlled-egress
-status: approved
+status: done
+done: 2026-12-27
 approved: 2026-12-11
 approved_by: maintainer (WF-008C design approval, decisions D1-D7)
 rigor: production
