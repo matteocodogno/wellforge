@@ -1,0 +1,200 @@
+# TEMPORARY, diagnostic branch only (never merged): the three ci.yml jobs that run forgeworker-docker.test.py section X,
+# byte for byte, for the WF-008C AC-5.3 X10 targeted run (operator authorization 2026-12-27).
+name: egress-x10-diagnostic
+
+on:
+  push:
+    branches:
+      - 'diagnostic/egress-x10-*'
+
+permissions:
+  contents: read
+
+jobs:
+  forgeworker-docker-rootful:
+    name: forgeworker real Docker (Linux, rootful dockerd)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - name: What this job runs against
+        run: |
+          set -eu
+          uname -a
+          grep PRETTY_NAME /etc/os-release
+          id
+          docker version
+          docker info --format 'security={{.SecurityOptions}} driver={{.Driver}} cgroup={{.CgroupDriver}}/{{.CgroupVersion}} root={{.DockerRootDir}}'
+          docker buildx version
+          ls -l /var/run/docker.sock
+          test -z "${PYTHONDONTWRITEBYTECODE:-}"
+      - name: forgeworker-docker.test.py (rootful)
+        env:
+          WF_REQUIRE_DOCKER: "1"
+          WF_DOCKER_SOCKET: /var/run/docker.sock
+          WF_DOCKER_PROFILE: linux-rootful
+          WF_DOCKER_LABEL: GitHub-hosted ubuntu-24.04, rootful dockerd (CI)
+          # the barrier section: a graceful restart (canary exit 137) and a SIGKILL of the daemon (canary exit 255), both through systemd
+          WF_DOCKER_BARRIERS: "1"
+          WF_DOCKER_RESTART_CMD: sudo systemctl restart docker
+          # A hard stop of the whole stack, as a host or VM stop would be: SIGKILL dockerd, containerd (its shims with it) and every container scope at
+          # once, then start the stack again. Killing docker.service alone left containerd and the containers alive, and dockerd's restart then stopped
+          # the canary itself (exit 137, which the plan never treats as a barrier, 8.7; observed in the first CI run, run 48258425649); only a process that is
+          # gone before dockerd comes back is recorded as 255.
+          WF_DOCKER_KILL_CMD: sudo systemctl kill --signal=SIGKILL docker.service containerd.service 'docker-*.scope'; sudo systemctl reset-failed docker.service containerd.service docker.socket; sudo systemctl start containerd docker
+        run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-docker.test.py
+
+  forgeworker-docker-rootless:
+    name: forgeworker real Docker (Linux, rootless dockerd as the runner user)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - name: Install a rootless dockerd for the runner user (cgroup v2 controllers delegated)
+        run: |
+          set -eux
+          # The runner ships its Docker from packages.microsoft.com (moby), which has no docker-ce-rootless-extras (the first CI run: "no installation
+          # candidate"). Add Docker's own apt repository for the runner's release codename, with its signing key fetched over https, checked against
+          # the published fingerprint and referenced only by this one source (signed-by). No pipe to a shell. Only the extras package comes from it:
+          # dockerd and the docker CLI stay the runner's.
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /tmp/docker-apt-key.asc
+          test "$(gpg --show-keys --with-colons /tmp/docker-apt-key.asc | awk -F: '$1=="fpr"{print $10; exit}')" = 9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+          sudo install -m 0644 /tmp/docker-apt-key.asc /etc/apt/keyrings/docker.asc
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | sudo tee /etc/apt/sources.list.d/docker-ce.list
+          sudo apt-get update
+          apt-cache policy docker-ce-rootless-extras
+          sudo apt-get install -y --no-install-recommends docker-ce-rootless-extras uidmap slirp4netns dbus-user-session
+          # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor; rootlesskit needs them
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # the memory, pids and cpu controllers must be delegated to user units BEFORE the user manager starts: the suite checks the limits from inside
+          sudo mkdir -p /etc/systemd/system/user@.service.d
+          printf '[Service]\nDelegate=cpu cpuset io memory pids\n' | sudo tee /etc/systemd/system/user@.service.d/delegate.conf
+          sudo systemctl daemon-reload
+          grep -q "^$(id -un):" /etc/subuid || echo "$(id -un):200000:65536" | sudo tee -a /etc/subuid
+          grep -q "^$(id -un):" /etc/subgid || echo "$(id -un):200000:65536" | sudo tee -a /etc/subgid
+          # one daemon at a time: the rootful one is stopped so the socket under test is unambiguous
+          sudo systemctl disable --now docker.service docker.socket
+          sudo rm -f /var/run/docker.sock
+          sudo loginctl enable-linger "$(id -un)"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          for _ in $(seq 60); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 1; done
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          dockerd-rootless-setuptool.sh install
+          for _ in $(seq 60); do [ -S "$XDG_RUNTIME_DIR/docker.sock" ] && break; sleep 1; done
+          # dockerd creates its socket 0660; the library's endpoint check refuses a group/other-writable socket (fs.check_socket_path), so the
+          # deployment (here: this step; in production WF-008B) restricts it to its owner. Every restart below re-applies it.
+          chmod 0600 "$XDG_RUNTIME_DIR/docker.sock"
+      - name: What this job runs against
+        run: |
+          set -eu
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          uname -a
+          grep PRETTY_NAME /etc/os-release
+          id
+          docker --host "unix://$XDG_RUNTIME_DIR/docker.sock" version
+          docker --host "unix://$XDG_RUNTIME_DIR/docker.sock" info --format 'security={{.SecurityOptions}} driver={{.Driver}} cgroup={{.CgroupDriver}}/{{.CgroupVersion}} root={{.DockerRootDir}}'
+          docker --host "unix://$XDG_RUNTIME_DIR/docker.sock" info --format '{{.SecurityOptions}}' | grep -q rootless
+          cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers
+          ls -l "$XDG_RUNTIME_DIR/docker.sock"
+          test -z "${PYTHONDONTWRITEBYTECODE:-}"
+      - name: forgeworker-docker.test.py (rootless)
+        env:
+          WF_REQUIRE_DOCKER: "1"
+          WF_DOCKER_PROFILE: linux-rootless
+          WF_DOCKER_LABEL: GitHub-hosted ubuntu-24.04, rootless dockerd as the runner user (CI)
+          WF_DOCKER_BARRIERS: "1"
+        run: |
+          set -eu
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          export WF_DOCKER_SOCKET="$XDG_RUNTIME_DIR/docker.sock"
+          sock_ready='for _ in $(seq 180); do docker --host "unix://$XDG_RUNTIME_DIR/docker.sock" version >/dev/null 2>&1 && chmod 0600 "$XDG_RUNTIME_DIR/docker.sock" && break; sleep 1; done'
+          export WF_DOCKER_RESTART_CMD="systemctl --user restart docker; $sock_ready"
+          export WF_DOCKER_KILL_CMD="systemctl --user kill --signal=SIGKILL docker.service; systemctl --user start docker; $sock_ready"
+          uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-docker.test.py
+
+  wf008c-arm64-integration:
+    name: WF-008C integration (linux/arm64, rootful dockerd, published images)
+    # Package isolation in depth (integration.md §7.6): the private images are never pulled for a pull request from a fork,
+    # in addition to the repository's approval requirement for all external contributors and the packages' Actions access
+    # list (this repository only). A fork that edits this file still needs an owner's approval to run at all.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+      - name: What this job runs against
+        run: |
+          set -eu
+          uname -a
+          test "$(uname -m)" = aarch64
+          grep PRETTY_NAME /etc/os-release
+          id
+          docker version
+          docker info --format 'security={{.SecurityOptions}} driver={{.Driver}} cgroup={{.CgroupDriver}}/{{.CgroupVersion}} root={{.DockerRootDir}}'
+          ls -l /var/run/docker.sock
+          test -z "${PYTHONDONTWRITEBYTECODE:-}"
+      - name: The pinned images (fails while any pin is unpublished or disagrees)
+        run: |
+          set -eu
+          python3 -I scripts/tests/wf008c-pinned-images.py > "$RUNNER_TEMP/wf008c-pins.txt"
+          cat "$RUNNER_TEMP/wf008c-pins.txt"
+          test "$(wc -l < "$RUNNER_TEMP/wf008c-pins.txt")" -eq 3
+          test "$(cut -d' ' -f3 "$RUNNER_TEMP/wf008c-pins.txt" | sort | tr '\n' ' ')" = "egress history-verifier worker "
+          if grep -q claude "$RUNNER_TEMP/wf008c-pins.txt"; then echo "refused: a harness image is pinned for a registry pull" >&2; exit 1; fi
+      - name: Pull every pinned image by digest with the job token, verify its Id, log out
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          cleanup() { docker logout ghcr.io >/dev/null 2>&1 || true; rm -f "$HOME/.docker/config.json"; }
+          trap cleanup EXIT
+          printf '%s' "$TOKEN" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+          unset TOKEN
+          while read -r ref id name; do
+            case "$ref" in ghcr.io/*/wellforge-wf008c-"$name"@sha256:*) ;; *) echo "refused: $name is not pinned as ghcr.io/<owner>/wellforge-wf008c-$name@sha256: ($ref)" >&2; exit 1 ;; esac
+            docker pull --quiet --platform linux/arm64 "$ref"
+            got=$(docker image inspect --format '{{.Id}}' "$ref")
+            if [ "$got" != "$id" ]; then echo "refused: $name pulled as $got, the pin is $id" >&2; exit 1; fi
+            echo "verified: $name $ref -> $got"
+          done < "$RUNNER_TEMP/wf008c-pins.txt"
+      - name: No registry credential is left on the runner (before any test)
+        id: nocred
+        if: always()
+        run: |
+          set -eu
+          docker logout ghcr.io >/dev/null 2>&1 || true
+          rm -f "$HOME/.docker/config.json"
+          test ! -e "$HOME/.docker/config.json"
+          if [ -d "$HOME/.docker" ] && grep -rqsE '"auths"|"credsStore"|"credHelpers"' "$HOME/.docker"; then
+            echo "refused: a registry credential configuration is still present under ~/.docker" >&2; exit 1
+          fi
+          if [ -n "${DOCKER_CONFIG:-}" ] && [ -e "$DOCKER_CONFIG/config.json" ]; then echo "refused: $DOCKER_CONFIG/config.json exists" >&2; exit 1; fi
+          echo "no registry credential on the runner"
+      - name: forgesched-nativecontainer-docker.test.py (H1/H7, published harness-free worker and verifier images)
+        env:
+          WF_REQUIRE_DOCKER: "1"
+          WF_DOCKER_SOCKET: /var/run/docker.sock
+          WF_DOCKER_PROFILE: linux-rootful
+        run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/forgesched-nativecontainer-docker.test.py
+      - name: forgeworker-docker.test.py X1-X9 (controlled egress, I11/I11a/I12a-c, pinned published enforcement image, rootful)
+        # independent of H1/H7: it still runs (and reports) when that step failed, never when the job was cancelled, and
+        # never unless the no-credential check above passed
+        if: (success() || failure()) && steps.nocred.outcome == 'success'
+        env:
+          WF_REQUIRE_DOCKER: "1"
+          WF_DOCKER_SOCKET: /var/run/docker.sock
+          WF_DOCKER_PROFILE: linux-rootful
+          WF_DOCKER_LABEL: GitHub-hosted ubuntu-24.04-arm, rootful dockerd (CI)
+          WF_DOCKER_EGRESS_IMAGE: published
+          WF_ONLY: X
+        run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-docker.test.py
