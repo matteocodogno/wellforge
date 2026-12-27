@@ -3662,7 +3662,7 @@ collected; 47 runs closed with `unreconciled=[]`; guest destroyed; watchdog exit
     history-verifier). Independent QE confirmed: the refusal is correct, no provenance-matching image exists, and no
     driver-only route fits the constraints. Per the operator's fallback, the window continued as a diagnostic
     continuation (`suites` NOT-RUN on the third pass, FAIL retained).
-- **Everything else passed** (1858 PASS lines), including:
+- **Everything else passed** (PASS=964 in the window's summary line; corrected 2026-12-27, §7.65: the earlier "1858" counted the evidence twice, as live phase output plus the summary phase's replay), including:
   - **5.2b closure evidence:** the relay probe (as uid 10002) reached none of 22 guest-loopback, Lima host
     (192.168.5.2), gateway, metadata and daemon-port targets; the guard dropped them in the kernel independently of
     the relay (`drop_v4 +58`), and relay TCP to the netns resolver was dropped by the local-address rule
@@ -3876,3 +3876,60 @@ d7run, d7n5 and final; summary PASS=114 FAIL=0 BLOCKED=0 NOT-RUN=0.
   evidence (200 lines) and the two runs' diagnostics, and destroyed the guest (170 min), so the node's encrypted copy
   of the key went with the guest's disk. The operator revoked the key at the console; the guest's 401 check (step 4)
   could not run, so the provider-side revocation is recorded from the operator's console, not from a 401.
+
+### 7.65 Official evaluation FAIL and its remediation round (operator authorization 2026-12-27)
+
+- **The evaluation.** The official evaluation at 82eb908 scored 76.4/100 against a pass mark of 80 (`eval-report.md`,
+  kept as written in ce01c1c). No dimension was below its floor. The weakest were spec fidelity and trajectory (both 3).
+  It found no product defect.
+- **Authorization (operator, 2026-12-27):** one bounded remediation round, and one targeted CI execution if needed;
+  the final protected-PR execution stays reserved. Its limits: no product change, no lowered criterion, no paid D7 run,
+  and no full G1 rerun unless existing evidence is shown to be invalid. The round must align `spec.md` with the decisions
+  already approved, add a real-Docker test for AC-5.3, give explicit evidence for AC-6.1, correct the records, record the
+  dependency maintenance separately, and rerun QE, security, evaluation and the done gate.
+- **AC-5.3, real daemon** (e9b039f): X10 in `forgeworker-docker.test.py` runs two concurrent controlled-egress runs.
+  - **Negatives:** run B's pod gets `ENETUNREACH` for run A's relay address (ports 443, 3128 and A's service port) and
+    for A's bridge gateway (53 and 443). It gets `ECONNREFUSED`, in its own namespace, on A's service port. It sees none
+    of A's socket paths and no `/egress`. No container of B is attached to A's bridge or mounts A's socket volume.
+  - **Positive controls:** A's worker reaches its own service. A suite-owned container on A's bridge reaches A's relay
+    address (the kernel answers `ECONNREFUSED`, so the address is routable). B's own relay completes a TLS 1.3 handshake
+    with the profile host.
+  - **Targeted run 52144391912** on ce01c1c, plus one temporary workflow commit on a `diagnostic/egress-x10-*` branch
+    that is never merged. That workflow holds exactly ci.yml's jobs `forgeworker-docker-rootful`,
+    `forgeworker-docker-rootless` and `wf008c-arm64-integration`. All three succeeded: 319, 319 and 123 passed, 0 failed,
+    nothing left on any daemon.
+- **AC-6.1, explicit** (da54ec5): `scripts/tests/wf008c-ac61.py` judges the second element, "refusal of unauthorized
+  direct and proxied connections from the same image". It works offline from the preserved D7 diagnostics
+  (`diag-wfg1-9ceff098`).
+  - **Result:** 15 PASS, 1 OBSERVED, 0 FAIL, kept as `evidence-ac61-wfg1-9ceff098.txt` on the host. The input
+    digests are diag.json 2e62eeb0…, containers.txt 2ef445ea…, provenance.txt d4e0219d…
+  - **Proxied refusals:** in both harness attempts, the relay log holds the five refusals of the launch verification
+    (host, IP literal, port, method, SNI mismatch) before any allowed connection. Each moved zero bytes. Every allowed
+    connection was to api.anthropic.com:443.
+  - **Same image:** for the review attempt, the daemon's events show the check container and the worker running from
+    the derived harness image (a7a7c62d…) that the capability report names. The execute attempt's events fall outside
+    the preserved event window, so that row is OBSERVED, not PASS.
+  - **Direct refusals:** the same check container judges these in the product (`container._egress_verify`). Its
+    observations are not persisted, and a launch happens only when it found no problem (AC-4.3). The record states this
+    as a product gate, not as observed evidence.
+  - **Tests:** `wf008c-ac61.test.py` has negative controls for each refusal, ordering, bytes, host, image, exit code
+    and coverage. Five judge mutants are killed.
+- **Spec alignment** (036fdbd, pending human approval in the protected PR): amendments A1-A4 cover the egress guard (D1
+  as amended), the catalogue location (I1 as revised), the operator-approved installer changes, and WF-008A runtime
+  continuity. The amendment adds AC-5.4 for the guard and weakens no guarantee or criterion. `decisions.md` marks the
+  old catalogue decision as superseded.
+- **Dependency maintenance, out of scope.** The `spring-kotlin-react` template's Spring Boot 4.0.10 → 4.0.11 update
+  (f5b9ef0, GHSA-hjgg-fgrg-v37h) was authorized by the operator on 2026-12-22 as a separate maintenance fix (§7.59). It
+  is carried on this branch so that the integration CI's dependency gate passes. It changes nothing in WF-008C. The
+  separate branch `fix/spring-tomcat-ghsa-hjgg` holds the same change.
+- **Records.**
+  - `ledger.md` reconstructs every remediation round, workflow execution, paid D7 attempt and acceptance amendment from
+    this file, with line references, and lists the gaps it found in the record.
+  - The run traces under `.forge/runs` now carry the real count instead of 0: `fix_rounds.used` = 29 against the cap of
+    2, with one extension per round.
+  - Window A's "1858 PASS lines" (§7.64.4 and the QE report) counted the evidence twice: the host log holds the live
+    phase output (894 PASS lines) and then the summary phase's replay (964). The window's figure is its summary line,
+    PASS=964, and both places are corrected. Every other cited PASS figure matches its evidence file.
+- **Evidence reuse.** None of this round's changes touches the product (`wellforge-plugin/`, `adapters/`) or the G1/D7
+  driver phases. The G1 windows A and B and the D7 evidence therefore still apply. No G1 rerun and no paid run were
+  made.
