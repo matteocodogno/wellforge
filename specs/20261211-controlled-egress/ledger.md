@@ -31,7 +31,7 @@ calls the same role "maintainer" in the early design decisions).
 | 15 | driver-only | operator 2026-12-21, "Approved, round 15, driver-only" (L2859) | §7.48 (L2843) | allowed relay line attributed to the product's pre-launch probe (L2865-L2880) | `k3dual`, `k4n`, `k5d`, `h2` passed; H3 stopped (L2887-L2892) |
 | 16 | driver-only | operator 2026-12-21, "Approved, round 16, driver-only" (L2901) | §7.49 (L2882) | K5 consumed moved from H3 into a new `k5c` scenario (L2906-L2921) | `h3` and `k5c` passed; H4 stopped (L2925-L2936) |
 | 17 | driver-only | operator 2026-12-21, "round 17, driver-only, resume" (L2938) | §7.50 (L2923) | H4 `file://` clones under the A20 root conversion; a second fix "completed in the same round" (L2940-L2952) | H4 passed; `fwdkill` reader crashed (L2956) |
-| 18 | driver-only | operator decision, undated in the section (L2956); window of 2026-12-21 | §7.51 (L2954) | store reader as root (`_db_path` fallback) | `fwdkill` one check failed (L2960) |
+| 18 | driver-only | operator decision, undated in the record (L2956) | §7.51 (L2954) | store reader as root (`_db_path` fallback) | `fwdkill` one check failed (L2960) |
 | 19 | driver-only | operator decision, undated (L2960) | §7.52 (L2958) | controller outcome from the durable journal, not `result.json` | `fwdkill` passed; `exitslice` failed (L2964) |
 | 20 | driver-only | operator decision, undated (L2964) | §7.53 (L2962) | identity-bound fault injection and judges (`bound_one`, `--killed-id`) (L2966-L2973) | `00d02b0` window closed out of time (L2975); next window on `4201d44` passed through `cancelloss`, then `net` 5.2b FAIL (L2979) |
 | 21 | driver-only (diagnostic continuation) | operator 2026-12-21, option B (L2981) | §7.54 (L2977) | `G1_DIAGNOSTIC_CONTINUE`, `G1_SKIP_PHASES`, withheld host-directed `nonglobal` names (L2983-L2986) | diagnostic continuation complete: PASS 819, FAIL 2, BLOCKED 1, NOT-RUN 3; G1 not green (L2990-L2998) |
@@ -47,7 +47,7 @@ How the record counts these:
 - Round 9 also contains a driver fix (`9d5caac`, L1593). Round 10 contains three driver fixes and two product defects
   (L1623, L1639, L1645). Round 17 contains two fixes (L2946).
 - **Inside round 13's window, not separately numbered:** the K7 judge amendment (L2573), the `wait_worker` binding
-  (L2589-L2595), the A20 root conversion of the driver helpers (L2597-L2621) and the `a20_quiesced` bracket with its
+  (L2582-L2587), the A20 root conversion of the driver helpers (L2597-L2621) and the `a20_quiesced` bracket with its
   security and QE fixes (L2623-L2690). The record does not say whether these count as part of round 13 or as
   something else.
 
@@ -64,7 +64,7 @@ How the record counts these:
 | "Driver-only round" | driver-only | operator-approved, undated (L3584) | §7.64.2 | mount-id proxy replaced by marker, invocation id and PID 1's journal | targeted run 51389927804 PASS; full run 51396241879 success (L3599, L3609) |
 
 How the record counts these: each is authorized as "one bounded round" and none gets a number or a cumulative cap.
-§7.57 item 5 (2026-12-22) sets a separate policy of "at most three" driver-only rounds for the new G1 window (L3244-L3246).
+§7.57 item 5 (2026-12-22) sets a separate policy of "at most three" driver-only rounds for the new G1 window (L3238-L3240).
 The record never says how many of those three were used. The §7.64.2 round is the only one labelled "driver-only
 round" after that decision.
 
@@ -96,8 +96,8 @@ round" after that decision.
 | 10 | 11 | 2026-12-17 | L2143 |
 | 11 | 12 | 2026-12-19 | L2372 |
 | 12 | 13 | 2026-12-20 | L2532 |
-| 13 | one more per approval (14 to 21), no restated cap | 2026-12-21 | L2721, L2859, L2901, L2938, L2956, L2960, L2964, L2983 |
-| n/a | individually authorized product, diagnostic and driver rounds, plus "at most three" driver-only rounds for the new window | 2026-12-22 to 2026-12-23 | L3000, L3244, L3305, L3340, L3384, L3441, L3513, L3584 |
+| 13 | one more per approval (14 to 21), no restated cap | 2026-12-21 for rounds 14-17 and 21; rounds 18-20 undated | L2721, L2859, L2901, L2938, L2956, L2960, L2964, L2981 |
+| n/a | individually authorized product, diagnostic and driver rounds, plus "at most three" driver-only rounds for the new window | 2026-12-22 to 2026-12-23 | L3000, L3238, L3305, L3340, L3384, L3441, L3513, L3584 |
 
 ## 2. Workflow (CI) executions
 
@@ -118,15 +118,15 @@ round" after that decision.
 | 11 | 49767044270 | 6b21d00 | ci | failure (pin check) | L892 |
 | 12 | 49778743855 | 4ccc752 | images-publish | success ("Publication 5") | L893, L1457 |
 | 13 | 49784113804 | b49e888 | ci | failure (execute) | L894 |
-| 14 | not recorded | 28147b6 | ci (dispatch, branch `wf008c-integration-r14`) | non-green: 62 success, 1 failed (Maven Central 429, external), 1 cancelled (macOS runner); every WF-008C job succeeded | L1666-L1706 |
-| 15 | not recorded | ec49143 | ci (dispatch, `wf008c-integration-r15`) | green, 65 success | L1802-L1810 |
+| 14 | 49848881820 (from GitHub; not in the record) | 28147b6 | ci (dispatch, branch `wf008c-integration-r14`) | non-green: 62 success, 3 skipped, 1 failed (Maven Central 429, external), 1 cancelled (macOS runner); every WF-008C job succeeded | L1666-L1706 |
+| 15 | 49915507105 (from GitHub; not in the record) | ec49143 | ci (dispatch, `wf008c-integration-r15`) | green, 65 success | L1802-L1810 |
 | 16 | 50106089555 | 722225e | ci | green, 65 success | L2287-L2300 |
 | 17 | 50471662234 | 43dfe3a | ci (dispatch) | green, 65 success | L2444-L2455 |
-| 18 | not recorded | afafd33 | ci | green ("attempt 2 of the mutation gate after a Maven Central 429") | L2533-L2534, L2560-L2561 |
+| 18 | 50617685439 (from GitHub; not in the record) | afafd33 | ci | green ("attempt 2 of the mutation gate after a Maven Central 429") | L2533-L2534, L2560-L2561 |
 | (19) | — | — | — | reserved for the final protected PR; not executed | L2534, L2726 |
 
-Publication labels: the record names the four publication runs "Publication 2" (run 2), "Publication 4" (run 4) and
-"Publication 5" (run 12). There is no "Publication 3". The labels do not follow a sequential publication count. Run 12
+Publication labels: of the four publication runs, the record labels three: "Publication 2" (run 2), "Publication 4" (run 4,
+pushed to publish/images-wf008c-3) and "Publication 5" (run 12); run 1 is unlabelled. There is no "Publication 3". The labels do not follow a sequential publication count. Run 12
 pushed to the branch `publish/images-wf008c-4` (L893).
 
 ### 2b. Executions after the counter, each separately authorized, not numbered
@@ -137,7 +137,7 @@ pushed to the branch `publish/images-wf008c-4` (L893).
 | B | 51125494863 | 002060d | ci | FAILED (2 WF-008C failures) | called "the one authorized integration run" (L3418, L3437). **The record does not state when or where it was authorized.** §7.59-§7.61 only require local evidence before any CI. |
 | C | 51291075592 | 128785d | node-diagnostic (branch `diagnostic/node-wf008c-763`) | e2e passed; installed acceptance 199 PASS, 1 FAIL | §7.63, operator 2026-12-22, "the only CI execution of this round" (L3441, L3486) |
 | D | 51372551851 | bb7fc08 | node-diagnostic (`diagnostic/node-wf008c-764`) | FAIL, 202 PASS, 1 FAIL (driver proxy) | §7.64, operator 2026-12-23 (L3513, L3552-L3556) |
-| E | 51389927804 | 429cf50 | node-diagnostic (node jobs only) | PASS, 274 PASS, 0 FAIL | §7.64.2 (L3580, L3599) |
+| E | 51389927804 | 429cf50 | node-diagnostic (node jobs only) | PASS, 274 PASS, 0 FAIL | §7.64.2 (L3580, L3599); the approval of this extra targeted run is not recorded (L3580 states only that it is needed; §7.64.2 L3584 is undated) |
 | F | 51396241879 | 429cf50 | ci (full integration) | success, 65 jobs | §7.64 authorization, after D/E (L3513-L3515, L3609) |
 | G | 51687516826 | f6c8fe5 | test-image (`diagnostic/test-image-*`) | FAILED (false positive, Goose_Bay); "the authorized run is consumed" | operator 2026-12-24, option 1 (L3685, L3725-L3732) |
 | H | 51851993442 | 1144afa | test-image | success | operator 2026-12-25 (L3736, L3747) |
@@ -166,7 +166,7 @@ green: 7, 15, 16, 17, 18, F.
 | — | +1 test-image (H) | 2026-12-25 | L3736 |
 
 From run A onward the record keeps no running total ("N of M"). It only says each time that the final-PR execution
-stays reserved (L3231, L3437, L3448, L3609, L3688).
+stays reserved (L3231, L3437, L3442, L3609, L3688-L3689).
 
 ### 2d. Workflow activity the record says is not counted, or does not count
 
@@ -174,12 +174,13 @@ stays reserved (L3231, L3437, L3448, L3609, L3688).
 - The operator's GHCR bootstrap: "done locally by the operator and uses no workflow run" (L1054).
 - Re-runs of failed jobs within a run: run 18 is counted once although its mutation gate ran a second attempt after a
   Maven Central 429 (L2560). Run 14's 429 failure and cancelled macOS job were left as recorded. They were not
-  re-labelled, and the record says both jobs "run again in the final protected PR's CI (reserved run)" (L1691,
+  re-labelled, and the record says both jobs "run again in the final protected PR's CI (reserved run)" (L1687,
   L1705-L1706).
 - Guest windows (G1, G2, diagnostic, rehearsal) and local disposable VMs: these are not workflow runs. "A diagnostic
   run on the disposable guest, which is not a CI workflow run" (L1514); round 8 had "No workflow run" (L1529).
-- CI runs of other features cited as reusable evidence (WF-008B 49009839102, WF-009 49090185766, 49093610399,
-  49124382779, 49125712451, earlier T6 48897597400) are not part of this budget (L724, L793-L795, L827-L835).
+- CI runs of other features cited as reusable evidence (WF-008B 49009839102, 49124382779, 49125712451;
+  WF-009 49090185766, 49093610399; earlier T6 48896285723 and 48897597400) are not part of this budget (L724,
+  L793-L795, L827-L835; tasks.md L29).
 - Image publication runs **were counted** in the original budget (L896: "CI or image-publication workflow runs").
   No image publication happened after run 12. The test-image and node-diagnostic runs (2b, C-E and G-H) were each
   authorized individually. The record neither counts them against nor excludes them from a numbered budget.
@@ -203,14 +204,15 @@ stays reserved (L3231, L3437, L3448, L3609, L3688).
   (L1942). One more run with turns 20/10 (L1993-L2013). One more run on `a735178` (L2304). **The fourth attempt (§7.41)
   has no recorded authorization.** §7.39 says "No fourth paid run" (L2378), and §7.40 says a paid run "needs separate
   operator authorization" (L2455). §7.41 then begins with the attempt itself (L2457-L2459), and decisions.md has no
-  entry for it. One replacement attempt (L2481-L2483). One conditional D7 rerun on the new bundle (L3240-L3241). That
+  entry for it. One replacement attempt (L2481-L2483). One conditional D7 rerun on the new bundle (L3240-L3241). Its precondition, explicit confirmation of the provider
+  credentials and spending controls (L3236-L3237, L3777, L3811-L3812), is not recorded as given. That
   single authorization went unused in the voided window (L3854) and was then used by attempt 6 (L3860).
 - Other voided or non-paid D7-related windows: a guest created as a G2 window by an inherited `G1_WINDOW=g2`,
   destroyed before any post phase, with no provider call (L2561-L2562). The unpaid split rehearsal (part b PASS, part
   a STOPPED, L2206-L2249). The unpaid G2 rehearsals on wfg1-d918cc8d (stopped at `register`, L3819-L3825) and
   wfg1-fd08203b (PASS after a re-judge, L3827-L3845).
-- Revocation evidence by attempt: 1 and 2, provider-side revocation on the operator's word only (L1988-L1989,
-  L2129-L2131). 3, verification not completed (L2329-L2333). 4, the run's own 401 (L2474-L2475). 5, `d7revoke`
+- Revocation evidence by attempt: 1 and 2, provider-side revocation on the operator's word only (L1992-L1993,
+  L2127-L2129). 3, verification not completed (L2329-L2333). 4, the run's own 401 (L2474-L2475). 5, `d7revoke`
   PASS with 401 (L2503-L2505). 6, operator's console only, because the guest was destroyed first (L3873-L3878).
 
 ## 4. Operator-approved acceptance or criterion amendments
@@ -238,7 +240,7 @@ stays reserved (L3231, L3437, L3448, L3609, L3688).
     `ownership_mismatch` a recorded gap (O2); **H8 CI-only (O4)**: L2539-L2547.
 14. **K7 amendment**: only the granted attempt's exact trusted controller may hold its granted credential (2026-12-20):
     L2573-L2581.
-15. `wait_worker` bound to its run (2026-12-20): L2589-L2595.
+15. `wait_worker` bound to its run (2026-12-20): L2582-L2587.
 16. A20 driver root conversion with five reviewed exemptions (2026-12-20): L2597-L2621. Exemptions only inside
     `a20_quiesced` (new-window precondition, 2026-12-20): L2623-L2633.
 17. **Event-based evidence** for short-lived containers; `k3judge`'s sampled short-lived checks become OBSERVED counts
@@ -259,7 +261,8 @@ stays reserved (L3231, L3437, L3448, L3609, L3688).
     L3683-L3711. Proven at L3754-L3756.
 25. Host-side newline fix and re-push into the same guest (2026-12-26): L3758-L3761.
 26. Unpaid `g2r` rehearsal mode before the paid rerun (operator request 2026-12-26): L3782-L3802.
-27. Merge-time condition: human review of the `spec.md` diff (§7.39 condition, restated): L3637-L3638.
+27. Not an operator amendment: a merge-time condition from the security assessment (integration.md L3639-L3640;
+    security-report.md L54, L114). §7.39 contains no such condition.
 
 ## 5. PASS-line counts against the host evidence
 
@@ -268,7 +271,8 @@ on each host evidence file. The window is identified by the guest id the record 
 
 ### Window A (candidate 8d91469, guest `wfg1-96e8106e`, §7.64.4)
 
-- Cited: "1858 PASS lines" in integration.md L3665 and in qe-report.md line 28.
+- Cited before 888528e: "1858 PASS lines" in integration.md L3665 and qe-report.md line 28 (both corrected in
+  888528e; qe-report since rewritten in 15e7c6f).
 - `evidence-wfg1-96e8106e.txt`: 1482 lines; **966 anchored PASS lines (897 unique)**. Its final summary line reads
   `G1 SUMMARY PASS=964 FAIL=6 BLOCKED=1 OBSERVED=325 NOT-RUN=3 INFO=132`. The two extra PASS lines come after the
   summary: wrapup's "no root-owned file in the service's state tree" and the host's "host invariants unchanged".
@@ -307,8 +311,8 @@ The CI-side figures (199/1, 202/1, 274/0 PASS/FAIL in L3486-L3497, L3554-L3556, 
 not host evidence files, and were not re-counted here.
 
 Conclusion: the only PASS figure that does not match is window A's "1858" (integration.md L3665, qe-report.md line
-28). It should read PASS=964 per the summary line, with 966 anchored PASS lines in the file. Every other cited PASS
-figure equals the window's own `G1 SUMMARY` line or the file's anchored count.
+28). It now reads PASS=964 (corrected in 888528e) per the summary line, with 966 anchored PASS lines in the file. Every other window-level PASS
+figure checked here equals the window's own `G1 SUMMARY` line or the file's anchored count.
 
 ## 6. Summary
 
@@ -323,10 +327,10 @@ as the run traces claim. On top of these:
 - the round-10 ambiguity, which under a stricter count would add one more round;
 - several unnumbered driver fixes inside authorized windows.
 
-The remediation cap was extended nine times with an explicit number: 2 → 3 → 5 → 7 → 10 → 11 → 12 → 13, then per
+The remediation cap was extended seven times with an explicit number: 2 → 3 → 5 → 7 → 10 → 11 → 12 → 13, then per
 approval for rounds 14-21. Seven more rounds were then authorized one at a time, and §7.57 set a policy of at most
-three driver-only rounds. The CI cap was extended 5 → 8 → 11 → 14 → 17 → 18 → 19, then by eight single
-authorizations. In all, 26 workflow executions were explicitly started:
+three driver-only rounds. The CI cap was extended 5 → 8 → 11 → 14 → 17 → 18 → 19, then by individual
+authorizations for eight more executions (five recorded authorizations; B's and E's are not recorded). In all, 26 workflow executions were explicitly started:
 - 18 numbered (4 images-publish, 14 ci);
 - 8 unnumbered (3 ci, 3 node-diagnostic, 2 test-image).
 
@@ -339,7 +343,7 @@ The fourth dispatch has no recorded authorization. One more window (e24d28c) was
 authorization was then used by the 2026-12-27 rerun. CLI-reported spend is about USD 0.036. The one wrong count is window A's "1858 PASS lines". It double-counts the host
 log `watch/g1w7-post3.out` (894 live lines plus the summary phase's 964-line replay). The correct figure is PASS=964,
 the evidence file's summary line; the file holds 966 anchored PASS lines, the extra two coming after the summary.
-Every other cited PASS figure matches its evidence file.
+Every other window-level PASS figure checked matches its evidence file.
 
 ## 7. Added 2026-12-27: the evaluation-remediation round
 
@@ -350,3 +354,23 @@ Every other cited PASS figure matches its evidence file.
 Counting: under the record's lenient numbering this is the 29th remediation-type round (21 numbered, 7 separately
 authorized after §7.55, then this one). Workflow executions: 27 explicitly started, the 27th being targeted run
 52144391912; the final protected-PR execution stays reserved.
+
+## 8. Added 2026-12-27: the final documentation-only round and the independent validation
+
+- **Round:** the documentation-only round (operator 2026-12-27; `integration.md` §7.65.1; commit cc1d66e; no CI run).
+  Under the record's lenient numbering it is the 30th remediation-type round. Workflow executions stay at 27.
+- **Gate results since §7:** QE and security reports at 15e7c6f (judged 888528e); the re-evaluation FAIL 76.4/100 in
+  228c8ab.
+- **Pending:** spec amendments A1-A4 and AC-5.4 await human approval; no approval is recorded yet.
+- **Run-trace timestamps:** the traces first written for the 2026-12-27 closure gates carried invented timestamps; they
+  were rewritten to the actual write times, each with a note saying so (`integration.md` §7.65.1).
+- **Independent validation (2026-12-27, read-only agent):** every entry was checked against `integration.md`, git
+  history, the GitHub run list and the host evidence files. Result: 156 verified, 12 discrepancies (all corrected
+  above), 10 unverifiable, 8 omitted (added here or above). Run ids for CI runs 14, 15 and 18 come from GitHub, not
+  from the record.
+- **Unverifiable (no source records them; nothing is inferred):** the authorizations for CI run B (51125494863), the
+  extra targeted run E (51389927804) and paid attempt 4; the dates of rounds 18-20 and of the §7.64.2 round; the
+  operator's confirmation of credentials and spending controls before the 2026-12-27 paid rerun.
+- **Other omissions noted:** the §7.46 G1 window that led to round 14; eight host evidence files the record never
+  names; the per-phase PASS figures of the diagnostic guest in §7.60-§7.61, which the validation checked and found
+  matching.
