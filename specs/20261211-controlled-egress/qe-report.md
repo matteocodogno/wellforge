@@ -1,3 +1,90 @@
+---
+feature: 20261211-controlled-egress
+judged_revision: "39ccac7f8c85f9ebdabb9b12131ff4c953f8943b"
+verdict: PASS WITH NOTES
+base: "93e4945"
+rigor: production
+mode: full
+---
+
+## QE verdict: PASS WITH NOTES        (measured at 39ccac7; base main 93e4945)
+
+Pass 4 of the official QE. Revision-only re-verification: since the pass at 888528e only documentation and records changed.
+Two CI rows stay BLOCKED until the protected-PR CI run exists. No defect is open. No product code and no test was changed,
+added or committed by this pass; only this file was modified.
+
+### Freshness (checked, not taken from the caller)
+
+- `git diff --stat 888528e 39ccac7`: 11 files, all under `specs/` plus one ADR note under `docs/`.
+- `git diff --stat ce01c1c 39ccac7 -- ':!specs' ':!docs'`: empty. No code, test or CI change since the check-all on ce01c1c
+  (364 ok, 0 failed, 4 skipped) and since CI run 52144391912 (X10 green in rootful, rootless, arm64).
+- Fresh deterministic reruns at 39ccac7 (python, no Docker, no guest, no CI): forgenode-egressguard 321/0,
+  forgeworker-egress 385/0, forgeworker-policy 247/0, wf008c-g1-net 334/0, wf008c-ac61 0 failures,
+  wf008c-g1-reboot 0 failures. Working tree clean afterwards.
+
+### Verdict table
+
+| Check | Threshold | Actual | Result |
+|---|---|---|---|
+| AC coverage | 25/25 (24 + AC-5.4) | 25/25 against the amended spec.md; each AC maps to the evidence of the earlier passes (unchanged product) plus the TRACEABILITY section "Final synchronization" | ✓ |
+| AC-5.4 and guard scope | guard guarantee scoped to installed Linux nodes; evidence for it | spec.md Guarantee: "On an installed Linux node ... Elsewhere no guard runs, and the Guarantee rests on the pod, the forwarder and the relay alone (AC-3.4)". plan.md §14 "Scope: installed Linux nodes only", decisions.md "Scope of the guard guarantee". Evidence: window wfg1-96e8106e net / guard / reboot phases, plus 321-case unit suite re-run now | ✓ |
+| AC-5.3 | X10 with positive controls | TRACEABILITY row: run 52144391912 PASS, one direction (B to A) only; note kept | ✓ with notes |
+| AC-6.1 | 15 PASS / 1 OBSERVED / 0 FAIL, PASS and OBSERVED distinct | TRACEABILITY, integration.md §7.65 and the judge test agree: 15 PASS, 1 OBSERVED (execute attempt check container outside the event window), 0 FAIL; the direct-path row is PASS by the product gate, said explicitly. Judge test re-run: 0 failures | ✓ with notes |
+| Spec / plan / tasks / decisions / matrix agreement | no contradiction | amendment heading says approved (decisions.md); plan.md, TRACEABILITY.md, ledger.md say approved; tasks.md re-synced (synced 2026-12-27, T11 covers AC-5.4, T12 the AC-5.3 and AC-6.1 evidence, no task added or reopened); integration.md keeps its earlier "still pending" line and adds a dated follow-up instead of erasing it | ✓ |
+| No criterion weakened | AC-1.x to AC-6.x unchanged | spec diff 888528e..39ccac7 only narrows wording to "on an installed Linux node" and adds the Elsewhere paragraph, which states the pre-existing reality; decisions.md lists every AC, AC-3.4, historical failures and the limitations as unchanged. See N5 | ✓ with notes |
+| Unverifiable historical authorizations | stay marked unverifiable | ledger.md section 8 still lists them under "Unverifiable (no source records them; nothing is inferred)"; the approval decision does not claim to ratify them | ✓ |
+| Full integration CI on the judged commit | green on HEAD | green on 429cf50 (51396241879) and targeted run 52144391912; no run on 39ccac7 | BLOCKED until the PR CI run |
+| Security floor / SAST / commit-lint / linear history (CI-only) | run on the judged commit | no PR run exists; not substituted | BLOCKED until the PR CI run |
+| Mutation (changed lines) | gate threshold at production | not run: bespoke harnesses, no supported runner; no mutation artefact exists and no killed mutants are claimed. Recorded known note: the AC-6.1 judge has a surviving "succeeded" mutant | ADVISORY, not run |
+| Deterministic gate | all run checks pass | check-all on ce01c1c, identical code (see Freshness), plus the fresh reruns above | ✓ |
+| Design states / exploratory UI | n/a | no UI | n/a |
+
+### Defects
+
+None open. Recorded, not defects: window A suites FAIL (superseded by window B on the same product); rehearsal first-judgement
+FAIL lines (§7.64.7); the evaluation 76.4 FAIL (answered by the remediation round); other failed windows listed under History.
+
+### Notes (none blocks)
+
+- N1. X10 is one-directional (B to A only); recorded in security-report.md.
+- N2. In X10, B's ECONNREFUSED on its own loopback is true in any namespace; "B sees none of A's socket paths" (socket_paths)
+  has no positive control that A does see them, backed only by the structural volume check.
+- N3. AC-6.1: the direct-path row is labelled PASS by the product gate (`egress_unverified`, not persisted); the execute
+  attempt's same-image row is OBSERVED. The judge still has one surviving "succeeded" mutant. PASS and OBSERVED are not merged.
+- N4. The judge docstring cites a non-existent "section 7.64.10" (the record is 7.65); cosmetic, left as is.
+- N5. The text relaxation of "no privileged component" (A1) and the A3 installer exception list were approved by the operator
+  on 2026-12-27 with two documented trade-offs: AF_VSOCK from dockerd/slirp4netns outside any container is out of scope, and
+  the guard and its installer join the trusted set. The AC-integrity gap (debt 1, WF-016/WF-017) stands: the PR reviewer
+  must read the spec.md diff.
+- N6. The guarantee is scoped, by decision, to installed Linux nodes; the container backend elsewhere relies on pod,
+  forwarder and relay alone.
+
+### Technical debt (carried)
+
+1 AC-integrity gap (RP-4). 2 Plugin-version coupling of the images. 3 Durable workspace provisioning provenance. 4 D7
+revocation verified by console only. 5 Stale-runtime-dir hang avoided, not explained. 6 G1 closes by two windows. 7 Residual
+DNS path to the stub. 8 Unrestricted Bash while the CLI holds the API key. 9 Tag-pinned actions and 30-day artifact retention.
+10 Spend bound conditional. 11 Stale text in integration.md sections 1-4. 12 No mutation runner for the bespoke suites. 13 Runbook ordering faults.
+
+### Blocked
+
+Full integration CI and the PR-level CI-only checks on 39ccac7: need the protected-PR CI run (the reserved final run). Consumes
+no fix round. A red PR run reopens this verdict.
+
+### Environment faults
+
+None.
+
+### Recommendations
+
+owasp-reviewer: no further pass; product unchanged since the 98a3075 review. Tests added by me: none.
+
+---
+
+## History
+
+The report below is the previous pass (888528e), kept verbatim.
+
 ## QE verdict: PASS WITH NOTES        (measured at 888528e; base origin/main 93e4945)
 
 Rigor `production`, risk critical, full mode (not advisory). Pass 3 of the official QE (the pass at 82eb908 preceded the

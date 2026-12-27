@@ -1,4 +1,66 @@
-## Security verdict: PASS (with notes)    (independent owasp-reviewer, measured at 888528e; base main 93e4945)
+---
+verdict: PASS WITH NOTES
+revision: "39ccac7f8c85f9ebdabb9b12131ff4c953f8943b"
+base: main 93e4945
+counts: 0 critical, 0 high, 0 medium, 3 low, 3 info
+---
+
+## Security verdict: PASS (with notes)    (independent owasp-reviewer, measured at 39ccac7; base main 93e4945)
+
+0 critical · 0 high · 0 medium · 3 low · 3 info. A read-only review of the diff and the code; no guest, no network call.
+
+### Scope
+- **Since 888528e:** 11 files, all docs or records (the ADR, `decisions.md`, `eval-report.md`, `g1/TRACEABILITY.md`,
+  `integration.md`, `ledger.md`, `plan.md`, `qe-report.md`, `security-report.md`, `spec.md`, `tasks.md`). The same diff
+  restricted to `wellforge-plugin`, `adapters`, `.github` and `scripts` is empty, so the earlier code findings and
+  verifications are unaffected.
+- **Assessed:** the operator-approved spec amendments A1-A4 and AC-5.4 (`decisions.md`, last section) and the ADR
+  amendment note.
+
+### Assessment
+1. **No approved guarantee is weakened.** The relay-path Guarantee (relayed, port 443, exact hostname, SNI equal, only
+   `lo`) is unchanged; the guard paragraph is additive. AC-1.2's refusals are unchanged and the catalogue move to the
+   root-owned `<etc>/egress.json` is a strengthening (never service-writable). AC-5.4 is new and additive. AC-3.4 and
+   AC-1.x-AC-6.x are untouched. The trusted set grows by the guard, the installer and the root-owned catalogue: a stated
+   trust expansion the operator accepted.
+2. **The guard is scoped to installed Linux nodes and matches the code.** `forgenode/service.py` `verify_identity()`
+   runs `_check_egress_guard` under `if lay.platform == "linux":`, before ready and before every dispatch, whatever the
+   policy; refusal `egress_guard_unverified`. An autonomous service is refused on macOS (`autonomous_refusal`), so
+   "the only autonomous deployment target, I14" is accurate. `forgeworker/policy.py` offers `controlled-egress` on the
+   container backend with no guard check, matching "Elsewhere no guard runs". `egressguard.py` is unchanged since the
+   last review (ruleset, stub-resolver exception, marker, 5 s check).
+3. **The two trade-offs are stated accurately.** The Goal's "no privileged component" is narrowed to the pod, forwarder
+   and relay; the AF_VSOCK residual (dockerd and slirp4netns, outside a container) matches `egressguard.py` and the
+   node unit's `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6` (`services.py`).
+4. **The ADR amendment note is accurate**, with a superseding clause for the older body text. No credential, local
+   path, personal data or hostname in the diffed docs.
+5. **Earlier lows:** L1 (X10 one direction) remains; L2 (`socket_paths` a sanity check only) remains; L3 (the inferred
+   AC-6.1 direct-path row printed as PASS) remains; L4 (Guarantee wording scope) is **resolved** by the scoping. The
+   previous report's condition that the amendments were pending approval is satisfied by the recorded approval.
+   Integrity gap §7.39 remains open as debt for WF-016/WF-017.
+
+### Findings
+- **[low] L1, X10 is one-directional** (`forgeworker-docker.test.py`, X10). Accepted; the structural check (no
+  attachment to the other run's bridge or volume) is symmetric.
+- **[low] L2, the `socket_paths` probe is a sanity check, not evidence.** The by-name mounts check is the real evidence.
+- **[low] L3, the AC-6.1 judge prints its inferred direct-path row as PASS** (`scripts/tests/wf008c-ac61.py`). It rests
+  on `launched=true` and the product gate `egress_unverified` in `container.py` `_launch_in`; the row says "product
+  gate". Suggested follow-up: a distinct token such as INFERRED.
+- **[info]** The non-goal "Host firewalls and privileged helpers" keeps its old opening; the amendment parenthetical is
+  accurate.
+- **[info]** The AC-6.1 judge does not check the attempt's policy; the relay log and the check and worker events imply
+  it for the attempts they cover.
+- **[info]** The AF_VSOCK barrier for containers is Docker's default seccomp profile; the product requires only that a
+  seccomp filter is active, and the G1 probe is version-specific evidence.
+
+### Verified as sound
+The amendment text matches the code and the earlier-verified guard behaviour; A3's credential-removal and A4's
+"fencing unchanged" are operator-approved scope statements whose code was covered earlier (S3) and is unchanged. The
+amendments agree across `spec.md`, `decisions.md` and the ADR note; no criterion is dropped or relaxed.
+
+## History
+
+### Security verdict: PASS (with notes)    (independent owasp-reviewer, measured at 888528e; base main 93e4945)
 
 0 critical · 0 high · 0 medium · 3 low · 3 info. A read-only review of code and diffs. The X10 test was judged from its
 source; its results are in targeted run 52144391912.
@@ -61,7 +123,7 @@ Verified as sound:
 - 888528e (2026-12-27): PASS (with notes), 0/0/0/3 low/3 info. This review.
 - 98a3075 (2026-12-27): PASS (with notes), 0/0/0/5 low/1 info. Its full report is kept below.
 
-## Previous review, kept: PASS (with notes) at 98a3075 (independent owasp-reviewer; base main 93e4945)
+### Previous review, kept: PASS (with notes) at 98a3075 (independent owasp-reviewer; base main 93e4945)
 
 0 critical · 0 high · 0 medium · 5 low · 1 info. Read-only review; no guests or network calls.
 
