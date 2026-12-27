@@ -3849,3 +3849,25 @@ not reach ready. Not a product defect: the revocation ran before `register`. No 
 check. The single authorized paid attempt was therefore not used. Cause: the handoff message gave the `d7revoke`
 command together with the provisioning step, and it was run at the wrong point. Wrapup left nothing; 82 evidence lines
 collected; the guest destroyed; watchdog exited; host invariants unchanged.
+
+#### 7.64.9 Paid D7 rerun on aeac8f8 (guest wfg1-9ceff098, 2026-12-27): D7 PASS
+
+The single authorized paid attempt (unused in §7.64.8) ran on the new bundle. Phases register, harness, d7config, d7n3,
+d7run, d7n5 and final; summary PASS=114 FAIL=0 BLOCKED=0 NOT-RUN=0.
+- **D7 elements 1-6: PASS.** Execute and review: exactly one attempt each, each its own A1 record consumed once (two
+  distinct records), the exposure of ANTHROPIC_API_KEY recorded before delivery, the per-run relay allowed
+  api.anthropic.com:443 and nothing else (4 allowed of 9 logged each), the pinned CLI reported only claude-haiku-5-5;
+  prepare's and verify's trusted history verifier ran with the pinned image; the run closed with every attempt terminal;
+  nothing left on the node daemon.
+- **Stop conditions: PASS.** 6 model responses for execute (bound 21) and 3 for review (bound 11); CLI-reported cost
+  USD 0.0073 (execute 0.0028, review 0.0045), within the USD 3.06 per-run stop; cumulative CLI-reported spend of all
+  paid attempts about USD 0.036, within the USD 5 stop. The console figure is the authority (operator).
+- **N3: PASS** (no A1 record: refused before the vault copy, no exposure, the CLI never ran). **N5: PASS** (0 hits for
+  the key in every encoding, journald and 143 live processes included).
+- **Task result (not D7): accepted; fixture met.** The implementation is exactly `A docs/hello.txt`, `hi\n`; the
+  runner's spec change attributed to prepare.
+- **Revocation.** The run was judged at about 15 minutes into the window, but the operator's `d7revoke` came after the
+  3-hour window: the watchdog had already run wrapup (both runs closed, 0 unreconciled, nothing left), collected the
+  evidence (200 lines) and the two runs' diagnostics, and destroyed the guest (170 min), so the node's encrypted copy
+  of the key went with the guest's disk. The operator revoked the key at the console; the guest's 401 check (step 4)
+  could not run, so the provider-side revocation is recorded from the operator's console, not from a 401.
