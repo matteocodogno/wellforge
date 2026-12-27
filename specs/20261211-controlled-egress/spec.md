@@ -244,7 +244,7 @@ test suites, and a trusted-development use of it.
 - **WF-009:** a `network_policy` value plus `egress_profile` in the envelope, gates on `none` (its D-NET-1), the
   verifier registration, and the container harness adapter, after it is integrated.
 
-## Amendments (2026-12-27, pending human approval in the protected PR)
+## Amendments (2026-12-27, approved by the operator on 2026-12-27; `decisions.md`)
 
 These amendments align the spec with architectural decisions the operator had already approved during implementation.
 None of them removes or weakens a guarantee or an acceptance criterion. Every decision is recorded in `decisions.md` and

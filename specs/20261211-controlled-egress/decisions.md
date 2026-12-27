@@ -628,3 +628,21 @@ is no longer the debugging environment.
 - **Mandatory cleanup** at the window's end or on a stop: secret-safe evidence preserved, run and attempt obligations
   reconciled, temporary resources and the guest destroyed, host invariants and credential cleanup verified, blockers
   reported. No expired guest is left running unattended.
+
+## Spec amendments A1-A4 and AC-5.4 approved (operator, 2026-12-27)
+
+- **Decision:** the operator approved spec amendments A1, A2, A3, A4 and AC-5.4 exactly as presented in the final diff
+  (`git diff 0b0907f^ ccf035d -- specs/20261211-controlled-egress/spec.md`), including the two documented
+  architectural trade-offs:
+  - the Goal's "no privileged component" now applies to the pod, forwarder and relay only; the Linux egress guard and
+    the installer that manages it join the trusted set (A1);
+  - AF_VSOCK from dockerd and slirp4netns, outside any container, is listed as out of scope (the accepted residual of
+    D1 as amended).
+- **Scope of the guard guarantee:** installed Linux nodes only (the `forge-node` service); elsewhere the Guarantee rests
+  on the pod, forwarder and relay alone.
+- **Unchanged:** every acceptance criterion AC-1.x-AC-6.x, the relay's own address policy (AC-3.4), all historical
+  failures, the unverifiable authorizations listed in `ledger.md` §8, and the documented limitations.
+- **After the approval** the only edit to `spec.md` is the amendment heading, which now says approved instead of pending.
+- **Not authorized by this decision:** product changes, paid runs, CI executions beyond the reserved final run, merge or
+  release.
+
