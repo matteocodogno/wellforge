@@ -3838,3 +3838,14 @@ removed, the node restarted ready with `credentials = refused:credential_unavail
 clean, one current canary, nothing left on the daemon. Summary PASS=139 FAIL=2 (the two first-judgement lines, kept)
 BLOCKED=0 NOT-RUN=0. Wrapup: both runs (N3 and D7) closed, 0 unreconciled; 265 evidence lines collected; guest
 destroyed; watchdog exited; host invariants unchanged. What the rehearsal does not cover is listed in RUNBOOK §9.
+
+#### 7.64.8 Paid D7 window on e24d28c (guest wfg1-ffa625aa, 2026-12-27): key revoked before the run; no paid call
+
+The operator step completed (images pulled, the dedicated key set, D7-1 PASS). Before any post phase ran, `d7revoke` was
+run from the host: the operator revoked the key at the console (10:55:57Z), the 401 check passed (step 4, not billed),
+the credential was removed (step 2), and the restart (step 3) FAILED: the node had never been registered, so it could
+not reach ready. Not a product defect: the revocation ran before `register`. No run was submitted (no
+`d7run.submitted`, no run list); no harness ever held the key; the only request made with it was the unbilled 401
+check. The single authorized paid attempt was therefore not used. Cause: the handoff message gave the `d7revoke`
+command together with the provisioning step, and it was run at the wrong point. Wrapup left nothing; 82 evidence lines
+collected; the guest destroyed; watchdog exited; host invariants unchanged.
