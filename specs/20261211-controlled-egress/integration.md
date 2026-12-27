@@ -3829,3 +3829,12 @@ check counts the harness's host_denied CONNECTs beyond the self-check and requir
 test fixtures use the relay's real shape, with negative controls (a named or allowed provider entry, no CONNECT beyond
 the self-check, no self-check). The same guest then re-judges the recorded run through a g2r-only path that never
 dispatches again (the paid window keeps its no-second-run guard); both shas recorded.
+
+**Re-judge and the rest of the window (same guest, driver b6bed64): rehearsal PASS.** The recorded run was judged again
+without a second dispatch: the plumbing elements passed, element 3 failed as required, 26 host_denied CONNECTs against
+1 self-check and no relay entry naming the provider, every N1 check passed. `d7n5` searched every location for the
+synthetic key in all encodings (journald and 128 live processes included): 0 hits. `d7revoke` (steps 2, 3, 6): the key
+removed, the node restarted ready with `credentials = refused:credential_unavailable`, nothing left. `final`: A20 reader
+clean, one current canary, nothing left on the daemon. Summary PASS=139 FAIL=2 (the two first-judgement lines, kept)
+BLOCKED=0 NOT-RUN=0. Wrapup: both runs (N3 and D7) closed, 0 unreconciled; 265 evidence lines collected; guest
+destroyed; watchdog exited; host invariants unchanged. What the rehearsal does not cover is listed in RUNBOOK §9.
