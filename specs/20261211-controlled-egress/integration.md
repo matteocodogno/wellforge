@@ -3807,3 +3807,12 @@ The judge also requires every provider refusal to be `host_denied`.
   before the run; until then the budget compatibility is unconfirmed.
 - **Envelopes:** about USD 0.029 + 3.73 = USD 3.76 cumulative worst case, under the USD 5 operational stop and the
   USD 10 total envelope. The realistic cost is the earlier runs' order, USD 0.002 to 0.010.
+
+**First rehearsal window (guest wfg1-d918cc8d on 874eb88, 2026-12-27): stopped at `register`, a rehearsal-order defect.**
+The g2r phase list put `d7key` after `register`; doctor requires every declared credential slot to be loaded, and in the
+paid window the operator step sets the key before `register`, so `register` failed `3` (doctor `credentials` fail,
+`ANTHROPIC_API_KEY` declared, not loaded). No run was submitted, no provider contact was possible; wrapup left nothing,
+79 evidence lines collected, the guest destroyed, watchdog exited, host invariants unchanged. Rerunning `register` in
+the same guest would have registered the runtime twice, which no paid window does, so the window was not continued.
+Fix: host script only, `d7key` first in the g2r list (the guest driver and bundle unchanged), with a mutant in the
+rehearsal test that puts the key step back after `register`.

@@ -181,7 +181,7 @@ def static_checks(host=None, guest=None):
     need("host: the paid g2 phase list unchanged",
          '[ "$WINDOW" != g2 ] || POST_PHASES=(register harness d7config d7n3 d7run d7n5 final summary)\n' in host)
     need("host: the g2r phase list",
-         '[ "$WINDOW" != g2r ] || POST_PHASES=(register harness d7key d7config d7n3 d7run d7n5 d7revoke final summary)\n'
+         '[ "$WINDOW" != g2r ] || POST_PHASES=(d7key register harness d7config d7n3 d7run d7n5 d7revoke final summary)\n'
          in host)
     need("host: the operator step asks for the provider key only in g2",
          re.search(r'\[ "\$WINDOW" != g2 \] \|\| limactl shell [^\n]* d7key\n', host) is not None
@@ -240,6 +240,7 @@ def main():
     host, guest = read("g1-host.sh"), read("g1-guest.sh")
     for desc, h, g in (
             ("the paid phase list changed", host.replace("d7n5 final summary)", "d7n5 d7revoke final summary)", 1), guest),
+            ("the g2r key step after register", host.replace("POST_PHASES=(d7key register harness d7config", "POST_PHASES=(register d7key harness d7config", 1), guest),
             ("g2r uses the paid profile", host, guest.replace('|| D7_PROFILE="$SPROFILE"', '|| D7_PROFILE="$PROFILE"')),
             ("the 401 check reachable in g2r", host, guest.replace(
                 '    ev D7-R OBSERVED "rehearsal: steps 1 and 4', '    urllib="https://api.anthropic.com"\n    ev D7-R OBSERVED "rehearsal: steps 1 and 4')),
