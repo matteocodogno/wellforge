@@ -53,8 +53,8 @@ s.close()
 before = {f: open(store_file(repo) + f, "rb").read() for f in ("", "-wal") if os.path.exists(store_file(repo) + f)}
 v2 = T.V2Client()
 r = v2.open(repo)
-C.check("a v2 client opening a v3 store: schema_unsupported", r.get("error"), "schema_unsupported")
-C.check("... naming both versions", "schema version 3, newer than this client (2)" in r.get("message", ""), True)
+C.check("a v2 client opening a v4 store: schema_unsupported", r.get("error"), "schema_unsupported")
+C.check("... naming both versions", "schema version 4, newer than this client (2)" in r.get("message", ""), True)
 C.check("... and it holds no store to write with", v2.call("add_task", request_id=rid(), run_id=run, ref="x",
                                                            ref_kind="task").get("exception"), "AttributeError")
 v2.close()
@@ -69,8 +69,8 @@ pop = T.v1_populate(v2, "h")  # warms every statement shape used below, before t
 k1 = pop["claims"][1]
 k2 = pop["claims"][2]
 s = Store.open(repo, clock=FakeClock())  # the migration, under the v2 client's open connection
-C.check("the v3 client migrated the store under the v2 client", (s.migrated, s.info()["schema_version"]), (True, 3))
-C.check("the v2 client's own connection now reads version 3", v2.version().get("ok"), 3)
+C.check("the v4 client migrated the store under the v2 client", (s.migrated, s.info()["schema_version"]), (True, 4))
+C.check("the v2 client's own connection now reads version 4", v2.version().get("ok"), 4)
 s.cas_run_head(request_id=rid(), run_id=pop["run_id"], expected_sha=None, new_sha="a" * 40)
 base = snap(s)
 lease = {x: k2[x] for x in ("task_id", "holder", "token")}

@@ -242,6 +242,9 @@ The closed set in `forgerun/errors.py`; callers branch on `code`.
 | `approval_mismatch` | schema v3: a decision's binding (request digest, gate, scope digest) differs from the open approval's; `detail.fields` names which |
 | `request_conflict` | schema v3: an approval decision reuses a `request_id` with a different binding |
 | `dependency_cycle` | schema v3: a task edge would close a cycle in the run's dependency graph |
+| `authorization_mismatch` | schema v4 (WF-008C A1): the attempt authorization record is bound to another run, attempt, request, procedure, attempt sequence, policy, image or grant set |
+| `authorization_expired` | schema v4: the attempt authorization record's expiry has passed; nothing is consumed |
+| `authorization_consumed` | schema v4: the record, or this attempt's authorization, is already bound (one record per credential-bearing attempt; the first committed binding wins, a replay is refused) |
 
 `forge-run.py` exits 3 for the codes that mean the store itself is unavailable (`store_inaccessible`, `store_corrupted`, `schema_unsupported`, `settings_unverified`, `sqlite_unsupported`, `store_tracked`, `store_relocated`), 1 for any other refusal, 2 for a usage error.
 

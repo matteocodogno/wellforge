@@ -201,23 +201,86 @@ unavailable until WF-008C, and the real-Docker suite passed 193/0 in both mandat
 [Features](docs/FEATURES.md).
 
 **Node deployment (WF-008B).** `wellforge-plugin/scripts/forge-node.py` builds the node WF-008
-checks for: a deterministic release bundle verified against the CI digest for its commit, an
+checks for: a deterministic release bundle verified against the CI digest for its commit, carrying every
+repository file the installed control plane reads at runtime, plus the pure-Python PyYAML of the pinned gate-runtime
+wheel (install and `verify` refuse a release that lacks one, or that carries a harness test double: see
+`docs/NODE-DEPLOYMENT.md`), an
 administrator-run install (service identity, protected trees, launchd/systemd definitions), read-only
 `verify` and `doctor`, and credential slots stored in the macOS System Keychain or systemd encrypted
 credentials, never in argv or a plaintext file. It is opt-in: nothing existing changes. **Linux is the
 autonomous target**; on Linux the node checks the real kernel credentials of its service and rootless Docker
-processes (not unit settings) and refuses to start on an unexpected group or process. **Native macOS autonomous
+processes (not unit settings) and refuses to start on an unexpected group or process. Its rootless Docker runs the
+**classic image store** (amendment 2026-12-14). The reason: image Ids and pins are config digests, and Docker 29's default
+containerd store reports manifest digests instead. A root-owned daemon configuration, passed with `--config-file`, sets
+the store. Install, `doctor` and the service check the store the daemon actually reports, before every dispatch too. An
+existing node that holds resources under another store is refused with an explicit migration procedure, never switched
+silently. Docker Desktop and every other daemon are untouched. Containerd-aware image identity is a recorded future
+requirement. **Native macOS autonomous
 deployment is deferred** (scope amendment 2026-12-12): on the real Mac the VM's Apple-launched helper kept the
 account's directory groups, so that acceptance failed and is recorded as failed; every autonomous `forge-node`
 entry point refuses on macOS, while trusted development on macOS is unchanged. A Linux node runs the WF-009
 scheduler as its service (recovery before any dispatch, the kernel-credential check again before every dispatch),
 behind a gateway socket that only the ops group can connect to and that authorizes only the uids listed in a
 root-owned operators file (never the service identity; a change takes effect on restart); the scheduler,
-its state and its store belong to the service identity. Honest limits: no
-execution adapter runs on a node yet, so it dispatches nothing until WF-008C; a stored credential is protected and kept
-in the node's vault, but delivering it into a worker is WF-008C's; no cloud-connected execution before WF-008C; no
-published worker image yet; the runtime shares the service identity (a VM escape is a control-plane
-compromise). Decision: `docs/adr/20261211-node-deployment-and-credential-bootstrap.md`.
+its state and its store belong to the service identity. Honest limits: what a node dispatches is its WF-008C
+production wiring (below), not yet evidenced on an installed node; no cloud-connected execution before WF-008C is done; the runtime shares the service identity (a VM escape is a control-plane
+compromise). Every attempt's controller and every reconcile verifier re-read the identity of the runtime's data root
+(handed over by the node, never by a request), so a restored or replaced Docker data root is never taken for the registered
+daemon. Decision: `docs/adr/20261211-node-deployment-and-credential-bootstrap.md`.
+
+**Controlled egress (WF-008C, in progress).** A `controlled-egress` network policy: the worker keeps a
+loopback-only pod, and a trusted per-run CONNECT relay on its own image is the only component with an
+external interface. It allows exactly the hosts of a named node profile, port 443, SNI bound to the
+host, global addresses only. Losing the relay cancels the attempt, which is then never reported as `ok`
+(error `egress_enforcement_lost`). Only the connection target is authorized: data sent to an allowed host and
+domain fronting are not prevented. The node side is integrated:
+- a root-owned profile catalogue (`/etc/wellforge/egress.json`), with a doctor `egress` check;
+- on Linux, a root-owned egress guard (nftables, installed with the node): the service identity's sockets, which carry
+  every container's traffic (including its subordinate uids), cannot reach the node's own addresses or any non-global
+  address (the hypervisor's gateway, private networks, metadata), except the verified local stub resolver over UDP
+  (with LLMNR and mDNS off). It is independent of the relay, proven every 5 s by refusals each counted by its own rule
+  (and at apply by probes as the service uid itself), its boot wiring checked too, and fails closed: the node refuses to dispatch
+  (`egress_guard_unverified`) without a fresh status. A loss stays failed closed, across restarts and reboots, until root
+  runs `forge-node egress-guard recover`, which verifies enforcement again before re-arming. Containers cannot open `AF_VSOCK` to the hypervisor (Docker's
+  default seccomp profile);
+- a new daemon epoch after every same-identity Docker restart, started by the node before it dispatches; epoch canaries
+  are numbered by a stored, only-increasing counter, so any number of restarts never reuses a name;
+  every guard restart gives the service user a fresh runtime directory, and the node stops with its user manager
+  instead of waiting without one;
+- one root-owned, single-use authorization per credential-bearing attempt (`forge-node authorize-attempt`), consumed
+  once in the run store;
+- delivery of an authorized credential into the isolated worker, with an in-worker digest check;
+- a distinct container API-key mode for Claude Code under the same configuration boundary, with required limits measured on
+  the pinned CLI (`--max-turns` per procedure, which bounds tool rounds: a response with parallel tool calls counts several, so
+  model responses stay at or under it plus one; a per-request output cap);
+- a trusted history verifier, so isolated native runs keep grafted workers with no walkable history; the in-worker gate leaves
+  the history checks and their tools to it (the verify gate's container also holds the reviewed head under its evidence commit,
+  and a container review holds the run's base through the reviewed head, both grafted, no ancestry). The review objective
+  states the runner's own preparation commit (the spec's `base:` line), verified from the runner's delivery records, so
+  the review judges the implementation from it; nothing else is exempted, and the gate and verifier decide independently;
+- a dedicated workflow that publishes the worker (gate runtime, no harness), egress and history-verifier images to
+  operator-created private GHCR packages for linux/arm64, after a pre-flight that refuses any anonymously readable
+  package; nodes pull them by platform-manifest digest. The Claude Code binary is never published;
+- the Claude Code worker image is derived on each node (`forge-node image derive-harness`, root): the official release's
+  signed manifest and binary are verified against the pinned key fingerprint and digests outside any container, then
+  installed unmodified, with updates disabled, on top of the exact published worker. The image is never pushed or
+  exported, and the API-key mode runs only that image;
+- the node's production wiring: the service builds the scheduler's runtime, images, controlled-egress probe, credential
+  vault, authorization reader and execution adapters (`forge-node adapters set`) from root-owned state; a missing piece
+  refuses only its own capability, with its fix in the log, the status file and `forge-node doctor`. A synthetic
+  acceptance adapter (no model, no provider) is offered only on a node installed with `--acceptance-profile synthetic`,
+  and a removed credential no longer stops the node: only the attempts that need it are refused. A run request names
+  the adapter by its kind (`claude-code` or `synthetic-acceptance`), so an `adapters.json` entry's name must be its kind.
+- installed-artifact coverage: a check-all suite stages the real bundle with `forge-node stage`, installs it into a
+  staging root and runs the installed release's own service, which admits a synthetic submit from the installed client
+  and refuses each missing piece with its diagnostic; it stops before any container, so it is not a run on a node.
+  The CI job `forgenode-installed-acceptance` (added, not yet run) installs that bundle on an arm64 runner and runs
+  synthetic runs through the installed service: acceptance, restart, cancel, relay loss, a worker tamper probe,
+  wiring faults and credential revocation.
+
+It is not done: the integration CI, the protected Linux guest run and the real-harness run are pending, so the
+limit above still holds.
+Design: `docs/adr/20261211-controlled-egress-relay.md`.
 
 **Factory performance (WF-024).** A feature is authorized once: `spec.md` may carry `risk:`
 (`low | standard | critical`, separate from `rigor:`, never lowered by edit) and an `envelope:`
@@ -263,8 +326,9 @@ owner-only (created so whatever the operator's umask; state found group/other-wr
 `state_unsafe` by `serve` and `doctor`, never repaired), for a `native` request a source repository with
 complete history (the base's whole ancestry is fetched and checked; a shallow clone is refused at submit with
 `history_incomplete`, and the gate never judges truncated history; a `native` request on the container backend
-is refused at submit with `verification_unavailable` / `native_history_unavailable`, since its workers get a
-depth-1 history), and, for the `claude-code` adapter, a one-time official login into the runner's own config dir,
+is accepted only where the node runs the trusted history verifier, the published verifier image named in the node's
+container config (WF-008C), and is otherwise refused at submit with `verification_unavailable` /
+`native_history_unavailable`, since its workers get a depth-1 history), and, for the `claude-code` adapter, a one-time official login into the runner's own config dir,
 on **Linux** (on macOS the login sits in the Keychain, out of the isolated HOME's reach, so headless subscription
 authentication there is deferred and readiness refuses it with the reason; the subscription login is the only
 supported credential mode, and `api-key` is a reserved mode that readiness refuses until a later feature wires it)

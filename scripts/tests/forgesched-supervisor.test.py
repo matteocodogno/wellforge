@@ -39,6 +39,7 @@ T.need_supported_sqlite()
 from forgerun import Store  # noqa: E402
 from forgerun.errors import StoreError  # noqa: E402
 from forgesched import config as CF  # noqa: E402
+from forgesched import policy as P  # noqa: E402
 from forgesched import scheduler as S  # noqa: E402
 from forgesched.request import _query  # noqa: E402
 
@@ -265,6 +266,33 @@ w, rep, sup, t = one(scripted("cancelled", _ledger_timeout=True))
 a1 = t["attempts"][0]
 C.check("cancelled with the controller/timeout ledger (termination verified): failed timeout_verified, retried",
         (a1["state"], detail_of(w, a1["attempt_id"])["class"], t["state"]), ("failed", "timeout_verified", "ready"))
+# WF-008C I11/I11a: a lost egress enforcement plane is its own failure, never retried and never an operator cancel
+LOST = {"code": "egress_enforcement_lost", "message": "lost", "detail": {"by": "egress-health", "lost": ["relay"]}}
+for desc, extra in (("the loss first (ledger egress-health)", dict(_ledger=("egress-health", "egress_enforcement_lost"), error=LOST)),
+                    ("the ledger names the loss, no error reported", dict(_ledger=("egress-health", "egress_enforcement_lost"))),
+                    ("a timeout first, then the loss (I11a)", dict(_ledger_timeout=True, error=dict(LOST, detail={
+                        "by": "egress-health", "lost": ["relay"], "first_request": {"by": "controller", "reason": "timeout"}}))),
+                    ("an operator first, then the loss (I11a)", dict(_ledger=("operator", "user asked"), error=dict(LOST, detail={
+                        "by": "egress-health", "lost": ["forwarder"], "first_request": {"by": "operator", "reason": "user asked"}})))):
+    w, rep, sup, t = one(scripted("cancelled", blocking=[], **extra))
+    a1 = t["attempts"][0]
+    det = detail_of(w, a1["attempt_id"])
+    C.check("cancelled, %s: failed egress_enforcement_lost, the task failed, never retried, no operator-cancel facts" % desc,
+            (a1["state"], det["class"], det["harness_outcome"], t["state"], any(e[0] == "retry" for e in sup.events),
+             facts(w, rep["run_id"], "termination_verified")),
+            ("failed", "egress_enforcement_lost", "egress_enforcement_lost", "failed", False, []))
+    C.check("... %s: the ledger's first request is kept in the evidence" % desc, det["ledger"],
+            {"the loss first (ledger egress-health)": ["egress-health", "egress_enforcement_lost"],
+             "the ledger names the loss, no error reported": ["egress-health", "egress_enforcement_lost"],
+             "a timeout first, then the loss (I11a)": ["controller", "timeout"],
+             "an operator first, then the loss (I11a)": ["operator", "user asked"]}[desc])
+C.check("... the first request named next to the loss (I11a)", (det["first_request"], det["lost"]),
+        ({"by": "operator", "reason": "user asked"}, ["forwarder"]))
+C.check("... the retry policy never retries the class, whatever else holds",
+        P.retry_eligible(retry_class="egress_enforcement_lost", attempt_state="failed", reconciled=True, effects=[],
+                         effect_scope="workspace", reached_running=False, attempts=1, max_attempts=3,
+                         remaining_budget=None, min_attempt_budget={}),
+        (False, "class_never_retried:egress_enforcement_lost"))
 w, rep, sup, t = one(scripted("failed", blocking=[]))
 a1 = t["attempts"][0]
 C.check("failed with every obligation settled: failed worker_failed_verified, retried",
@@ -283,6 +311,22 @@ for status, extra in (("termination_unverified", {"blocking": ["obl-1"]}), ("con
     C.check("... recovery once the lease lapsed; the verifier cannot prove the end: needs_human",
             (t["state"], t["state_reason"], facts(w, rep["run_id"], "reconciled")), ("needs_human", "execution_status_unknown", []))
     C.check("... and the run stays open for a person", w.store.run_view(rep["run_id"])["state"], "open")
+# WF-008C round 10 (installed-node diagnostic window): a controller that failed with something blocking is handed to recovery,
+# and its reason must survive in the store. Before, the hand-off summary kept only `handoff: failed` (repro3 on the guest).
+ERR = {"code": "unverifiable", "message": "no daemon-continuity hook: a mutating role must verify continuity",
+       "detail": {"reason": "no_continuity_hook", "op": "containers.create", "secret_path": "/x"}}
+w, rep, sup, t = one(scripted("failed", blocking=[{"role": "worker", "kind": "container", "state": "open", "name": "wf-wrk-x"}],
+                              error=ERR), verifier=lambda r, a: dict(NOT_GONE))
+summ = [f for f in facts(w, rep["run_id"], "attempt_summary") if f.get("handoff") == "failed"]
+C.check("round 10: the hand-off summary keeps the controller's error (code, message, closed detail words) and what blocked "
+        "(role, kind, state; never a name or a free-form detail value)",
+        [f.get("error") for f in summ],
+        [{"code": "unverifiable", "message": ERR["message"], "reason": "no_continuity_hook", "op": "containers.create",
+          "blocking": [{"role": "worker", "kind": "container", "state": "open"}]}])
+C.check("... a completed attempt's summary carries no error", SV.result_error({"ok": True, "status": "completed"}), None)
+C.check("... a blocking entry reported as an obligation id is kept as that id (bounded), not dropped to an empty object",
+        SV.result_error({"status": "failed", "blocking": ["ob-" + "a" * 80, {"role": "worker", "obligation_id": "ob-1"}]})["blocking"],
+        ["ob-" + "a" * 57, {"role": "worker", "obligation_id": "ob-1"}])
 # the verifier proves the end: lost, a reconcile record, and the retry policy decides
 w, rep, sup, t = one(scripted("controller_died", blocking=None), verifier=lambda r, a: dict(GONE))
 w.clock.advance(5)
@@ -1012,6 +1056,305 @@ for prof in ("native", "full"):
             seen, [{"history": "complete"}] if prof == "native" else [{}])
     C.check("%s: the base's history in repo.git is %s" % (prof, "complete" if prof == "native" else "one revision"),
             w.run_repo.history_complete(w.base), prof == "native")
+
+# ══ WF-008C T9: controlled-egress dispatch, A1-gated grants, the vault environment (autonomous node) ══
+print("# WF-008C T9 dispatch")
+import dataclasses as _dc  # noqa: E402
+EGP, W_ID, E_ID = "anthropic-api", "sha256:" + "a" * 64, "sha256:" + "e" * 64
+CAP = {"available": True, "reason": None, "profiles": [EGP], "enforcement_image_id": E_ID}
+CONT = {"runtime_id": "rt-1", "image": {"image_id": W_ID}, "egress_image": {"image_id": E_ID}}
+EG_ENV = {"backend": "container", "network_policy": "controlled-egress", "egress_profile": EGP}
+
+
+class _NeedsKey:
+    """The fake adapter, declaring one required credential (as the container API-key mode does)."""
+
+    def __init__(self, inner, names=("ANTHROPIC_API_KEY",)):
+        self.inner, self.names = inner, tuple(names)
+
+    def launch(self, ctx):
+        return _dc.replace(self.inner.launch(ctx), required_credential_names=self.names)
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+
+def egress_world(session="runner", probe=lambda: dict(CAP), **cfg_kw):
+    w = world()
+    w.cfg = _dc.replace(w.cfg, backends=("container", "host"), egress=probe, container=dict(CONT), session=session, **cfg_kw)
+    return w
+
+
+def capture(seen):
+    def s(req):
+        seen.append(req)
+        return {"ok": False, "status": "refused", "error": {"code": "test_stop", "message": "captured"}}
+    return s
+
+
+def first_attempt(w, ad, ct, rep, ref="specify", **sup_kw):
+    seen = []
+    sup = w.supervisor(ad, ct, run_attempt=L.HostDouble(w, script=capture(seen)), **sup_kw)
+    sup.dispatch(task_of(w, rep, ref))
+    t = task_of(w, rep, ref)
+    return seen, t, detail_of(w, t["attempts"][0]["attempt_id"]), sup
+
+
+# (a) a trusted-development runner: the workload attempt carries the profile and the enforcement image; no grant, no A1
+w = egress_world()
+ad, ct = L.fake_adapters(script=SUCCESS)
+rep = w.submit(ad, profile="full", rigor="mvp", envelope=dict(EG_ENV))
+seen, t, det, sup = first_attempt(w, ad, ct, rep)
+C.check("controlled-egress workload attempt: network controlled-egress, the envelope's profile, the configured enforcement image",
+        (seen[0].network_policy, seen[0].egress_profile, seen[0].egress_image, seen[0].image["image_id"], list(seen[0].grants)),
+        ("controlled-egress", EGP, {"image_id": E_ID}, W_ID, []))
+# (b) the capability changed after submit: refused at dispatch, nothing launched
+for label, probe, why in (("the capability lost", lambda: dict(CAP, available=False, reason="relay_image_missing"), "egress_unavailable"),
+                          ("the profile left the catalogue", lambda: dict(CAP, profiles=[]), "egress_profile_unknown"),
+                          ("another enforcement image verified", lambda: dict(CAP, enforcement_image_id="sha256:" + "f" * 64),
+                           "egress_image_mismatch")):
+    w = egress_world()
+    rep = w.submit(ad, profile="full", rigor="mvp", envelope=dict(EG_ENV))
+    w.cfg = _dc.replace(w.cfg, egress=probe)
+    seen, t, det, sup = first_attempt(w, ad, ct, rep)
+    C.check("dispatch, %s: refused harness_unavailable (%s), never launched, never retried" % (label, why),
+            (seen, det["class"], det["launched"], why in det["message"], t["state"]), ([], "harness_unavailable", False, True, "failed"))
+# (c) an autonomous node: a credential-bearing attempt needs exactly ONE A1 record; its grants become the attempt's
+REC = {"schema": "wellforge.attempt-authorization/v1", "record_id": "1" * 32, "procedure": "spec", "attempt_seq": 1,
+       "egress_profile": EGP, "worker_image_id": W_ID, "enforcement_image_id": E_ID,
+       "grants": [{"name": "ANTHROPIC_API_KEY", "slot": "WF_ANTHROPIC_KEY"}]}
+key_ad = {"fake": _NeedsKey(ad["fake"])}
+
+
+def a1_case(label, reader, *, refused_why=None):
+    calls = []
+
+    def rd(**kw):
+        calls.append(kw)
+        return reader(**kw)
+    w = egress_world(session="scheduler", authorizations=None if reader is None else rd)
+    rep = w.submit(key_ad, profile="full", rigor="mvp", envelope=dict(EG_ENV))
+    seen, t, det, sup = first_attempt(w, key_ad, ct, rep)
+    if refused_why:
+        C.check("A1, %s: refused authorization_refused (%s), no controller, never retried" % (label, refused_why),
+                (seen, det["class"], det["refusal_code"], refused_why in det["message"], t["state"]),
+                ([], "authorization_refused", "authorization_refused", True, "failed"))
+    return w, rep, seen, calls
+
+
+a1_case("no reader injected", None, refused_why="authorization_reader_missing")
+a1_case("no record", lambda **kw: ([], []), refused_why="authorization_missing")
+a1_case("two records", lambda **kw: ([(dict(REC), "d1"), (dict(REC, record_id="2" * 32), "d2")], []),
+        refused_why="authorization_ambiguous")
+a1_case("a reader that fails", lambda **kw: (_ for _ in ()).throw(OSError("x")), refused_why="authorization_unreadable")
+a1_case("only unreadable records", lambda **kw: ([], [("3" * 32, "record_not_canonical")]), refused_why="authorization_missing")
+for field, bad in (("egress_profile", "other"), ("worker_image_id", "sha256:" + "b" * 64), ("enforcement_image_id", "sha256:" + "c" * 64),
+                   ("grants", [{"name": "OTHER_KEY", "slot": "WF_ANTHROPIC_KEY"}]), ("grants", [])):
+    a1_case("a record whose %s differs" % field, lambda bad=bad, field=field, **kw: ([(dict(REC, **{field: bad}), "d")], []),
+            refused_why="authorization_mismatch")
+w, rep, seen, calls = a1_case("the matching record", lambda **kw: ([(dict(REC), "d")], []))
+C.check("A1: the reader is asked by what the store says the attempt is (request digest, procedure, sequence)",
+        calls, [{"request_digest": w.store.run_view(rep["run_id"])["request"]["request_sha256"], "procedure": "spec", "attempt_seq": 1}])
+C.check("A1: the record's grants become the attempt's env grants (name=env:slot); the required name is declared",
+        (list(seen[0].grants), list(seen[0].spec["required_credential_names"]), seen[0].egress_profile),
+        (["ANTHROPIC_API_KEY=env:WF_ANTHROPIC_KEY"], ["ANTHROPIC_API_KEY"], EGP))
+# WF-008C round 9 (installed-node diagnostic window): the supervisor's spec must pass the worker's OWN launch check with the
+# attempt's grants. Before the fix every credential-bearing execute was refused LaunchSpecInvalid "stdin_protocol: grants
+# travel on the bootstrap protocol" on the installed node (no test reached WF-008A's check_launch from a supervisor spec).
+from forgeworker.backends import base as _WB  # noqa: E402
+
+
+def _launch_check(spec, names):
+    try:
+        _WB.check_launch(_WB.LaunchSpec.from_data(spec), _types.SimpleNamespace(names=tuple(names)) if names else None,
+                         float(spec["timeout_s"]) + 600, None)
+        return "ok"
+    except _WB.LaunchSpecInvalid as e:
+        return "LaunchSpecInvalid:%s" % str(e)[:80]
+
+
+C.check("round 9: a credential-bearing attempt's spec is a bootstrap launch, and the worker's check_launch admits it with its "
+        "grants (negative control: without the supervisor's protocol it is refused stdin_protocol)",
+        (seen[0].spec.get("stdin_protocol"), _launch_check(seen[0].spec, ["ANTHROPIC_API_KEY"]),
+         _launch_check(dict(seen[0].spec, stdin_protocol="none"), ["ANTHROPIC_API_KEY"]).startswith("LaunchSpecInvalid")),
+        ("bootstrap", "ok", True))
+# WF-008C round 10: every A1 grant carries the exposure declaration WF-008A records before delivery. Before the fix the
+# installed node's execute controller failed "grant WF008C_SYNTHETIC has no exposure note" at worker creation (no supervisor
+# request carried grant_notes). Checked through the worker's own parser (run._notes) and pre-validation
+# (credentials._prevalidate); negative control: the request without the notes is refused there.
+from forgeworker import credentials as _WCR  # noqa: E402
+from forgeworker import run as _WRUN  # noqa: E402
+from forgerun import obligations as _OB  # noqa: E402
+
+
+def _exposure_check(req):
+    try:
+        notes = _WRUN._notes(req)
+        for g in req.grants:
+            _WCR._prevalidate(_OB, g.split("=", 1)[0], notes.get(g.split("=", 1)[0]))
+        return "ok"
+    except ValueError as e:
+        return "ValueError:%s" % str(e)[:60]
+
+
+C.check("round 10: each A1 grant carries a valid exposure declaration (static, manual:<slot>, a names-only scope), accepted by "
+        "the worker's own parser and pre-validation (negative control: without the notes, 'has no exposure note')",
+        (sorted(seen[0].grant_notes), seen[0].grant_notes["ANTHROPIC_API_KEY"]["declared_lifetime"],
+         seen[0].grant_notes["ANTHROPIC_API_KEY"]["declared_revocation"],
+         "WF_ANTHROPIC_KEY" in seen[0].grant_notes["ANTHROPIC_API_KEY"]["scope_note"],
+         _exposure_check(seen[0]), _exposure_check(_dc.replace(seen[0], grant_notes={}))),
+        (["ANTHROPIC_API_KEY"], "static", "manual:WF_ANTHROPIC_KEY", True, "ok",
+         "ValueError:grant ANTHROPIC_API_KEY has no exposure note"))
+w = egress_world(session="runner", authorizations=lambda **kw: calls.append(kw) or ([], []))
+calls = []
+rep = w.submit(key_ad, profile="full", rigor="mvp", envelope=dict(EG_ENV))
+seen, t, det, sup = first_attempt(w, key_ad, ct, rep)
+C.check("a runner (trusted development): no A1 lookup, no grant from it", (calls, list(seen[0].grants)), ([], []))
+# (c2) T9b: the container API-key mode never dispatches outside an autonomous node's controlled-egress container attempt
+mode_ad = {"fake": _NeedsKey(ad["fake"])}
+mode_ad["fake"].credential_mode = "api-key-container"
+w = egress_world(session="scheduler")
+rep = w.submit(mode_ad, profile="full", rigor="mvp", envelope=dict(EG_ENV))
+w.cfg = _dc.replace(w.cfg, session="runner")
+seen, t, det, sup = first_attempt(w, mode_ad, ct, rep)
+C.check("api-key-container in a runner session (a stored request that bypassed submit): refused at dispatch, never launched",
+        (seen, det["class"], det["launched"], "api-key-container" in det["message"]), ([], "policy_violation", False, True))
+# (c3) WF-008C §7.7: the container API-key mode runs ONLY the node-derived harness image (forge-node image derive-harness),
+# admitted by the node's protected provenance record of its Id; never the published worker, never a pulled image
+from forgeworker import images as _WI  # noqa: E402
+H_ID, H_BASE = "sha256:" + "d" * 64, "sha256:" + "9" * 64
+HPIN = {"name": "claude-code", "version": "2.1.334", "platform": "linux-arm64", "binary_sha256": "1" * 64, "binary_size": 4096,
+        "manifest_sha256": "2" * 64, "signing_fingerprint": "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE"}
+_hn = [0]
+
+
+def harness_configured(w, *, defn=None, record=None, write_record=True, configure=True):
+    _hn[0] += 1
+    d = {"schema": 1, "base_image": "ghcr.io/o/wellforge-wf008c-worker", "base_image_digest": H_BASE, "dockerfile_sha256": "3" * 64,
+         "gate_runtime": True, "harness": dict(HPIN), "packages": ["ca-certificates", "git"]}
+    d.update(defn or {})
+    path = os.path.join(w.root, "claude-definition-%d.json" % _hn[0])
+    with open(path, "w") as f:
+        json.dump(d, f)
+    images = os.path.join(w.root, "node", "images")
+    os.makedirs(images, mode=0o700, exist_ok=True)
+    os.chmod(os.path.join(w.root, "node"), 0o700)
+    os.chmod(images, 0o700)
+    rec = dict({"image_id": H_ID, "dockerfile_sha256": "3" * 64, "base_image_digest": H_BASE, "packages": ["ca-certificates=1", "git=1"],
+                "build_time": "2026-12-13T00:00:00Z", "builder_node_id": "forge-node:test", "gate_runtime_sha256": "4" * 64},
+               **_WI.harness_provenance(HPIN))
+    rec.update(record or {})
+    rp = _WI.provenance_path(os.path.join(w.root, "node"), H_ID)
+    if os.path.exists(rp):
+        os.unlink(rp)
+    if write_record:
+        fd = os.open(rp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.write(fd, json.dumps(rec).encode())
+        os.close(fd)
+    if configure:
+        w.cfg = _dc.replace(w.cfg, container=dict(CONT, harness_image={"image_id": H_ID, "definition": path}))
+
+
+H_REC = dict(REC, worker_image_id=H_ID)
+w = egress_world(session="scheduler", authorizations=lambda **kw: ([(dict(H_REC), "d")], []))
+harness_configured(w)
+rep = w.submit(mode_ad, profile="full", rigor="mvp", envelope=dict(EG_ENV))
+seen, t, det, sup = first_attempt(w, mode_ad, ct, rep)
+C.check("api-key-container on an autonomous node with its A1 record: dispatched with the key grant only",
+        (len(seen), list(seen[0].grants) if seen else None), (1, ["ANTHROPIC_API_KEY=env:WF_ANTHROPIC_KEY"]))
+C.check("api-key-container: the attempt's image is the derived harness image (never the published worker), with the control "
+        "plane's gate runtime digest for WF-008A's launch verification",
+        (seen[0].image["image_id"], seen[0].image.get("gate_runtime_sha256") == sup._gate_digest()) if seen else None, (H_ID, True))
+w = egress_world(session="scheduler", authorizations=lambda **kw: ([(dict(REC), "d")], []))
+harness_configured(w)
+rep = w.submit(mode_ad, profile="full", rigor="mvp", envelope=dict(EG_ENV))
+seen, t, det, sup = first_attempt(w, mode_ad, ct, rep)
+C.check("api-key-container: an A1 record bound to the published worker's Id does not authorize the harness image",
+        (seen, det["class"], "authorization_mismatch" in det["message"]), ([], "authorization_refused", True))
+for label, kw, why in (("no harness image configured", {"configure": False}, "harness_image_unconfigured"),
+                       ("no protected record of the derived Id", {"write_record": False}, "record_provenance_missing"),
+                       ("a definition without a harness pin (the published worker's)", {"defn": {"harness": None}},
+                        "not_a_derived_harness_image"),
+                       ("a definition whose base is not pinned", {"defn": {"base_image_digest": None}}, "not_a_derived_harness_image"),
+                       ("a record of another binary", {"record": {"harness_binary_sha256": "5" * 64}}, "record_differs_from_pin"),
+                       ("a record of another harness version", {"record": {"harness_version": "2.1.333"}}, "record_differs_from_pin"),
+                       ("a record signed by another key", {"record": {"harness_signing_fingerprint": "A" * 40}}, "record_differs_from_pin"),
+                       ("a record derived from another base", {"record": {"base_image_digest": "sha256:" + "8" * 64}},
+                        "record_base_differs_from_pin"),
+                       ("a record without the harness fields (a pulled or published image)",
+                        {"record": {k: None for k in _WI.HARNESS_FIELDS}}, "record_provenance_invalid")):
+    w = egress_world(session="scheduler", authorizations=lambda **kw: ([(dict(H_REC), "d")], []))
+    harness_configured(w, **kw)
+    if label.startswith("a record without"):
+        rp = _WI.provenance_path(os.path.join(w.root, "node"), H_ID)
+        with open(rp) as f:
+            r = {k: v for k, v in json.load(f).items() if v is not None}
+        os.unlink(rp)
+        fd = os.open(rp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.write(fd, json.dumps(r).encode())
+        os.close(fd)
+    rep = w.submit(mode_ad, profile="full", rigor="mvp", envelope=dict(EG_ENV))
+    seen, t, det, sup = first_attempt(w, mode_ad, ct, rep)
+    C.check("api-key-container, %s: refused harness_unavailable (%s) before any launch, never retried" % (label, why),
+            (seen, det["class"], det["launched"], why in det["message"], t["state"]), ([], "harness_unavailable", False, True, "failed"))
+w = egress_world(session="runner")
+harness_configured(w)
+rep = w.submit(ad, profile="full", rigor="mvp", envelope=dict(EG_ENV))
+seen, t, det, sup = first_attempt(w, ad, ct, rep)
+C.check("another adapter's container attempt still runs the configured (published) worker image, never the harness image",
+        seen[0].image["image_id"] if seen else None, W_ID)
+# (d) the vault environment: exactly the slots the env grants name; never the service's own environment
+sup = egress_world(session="scheduler", credentials=lambda slots: {"WF_ANTHROPIC_KEY": "synthetic-not-a-key", "OTHER": "x",
+                                                                   "WF_NUM": 3}).supervisor(ad, ct)
+R1 = _types.SimpleNamespace(grants=("ANTHROPIC_API_KEY=env:WF_ANTHROPIC_KEY", "N=env:WF_NUM", "F=file:/x"))
+C.check("vault_environ: only the granted env slots, string values only", sup.vault_environ(R1), {"WF_ANTHROPIC_KEY": "synthetic-not-a-key"})
+C.check("vault_environ: no grant -> nothing", sup.vault_environ(_types.SimpleNamespace(grants=())), {})
+sup.credentials = lambda slots: (_ for _ in ()).throw(OSError("vault"))
+C.check("vault_environ: a failing vault -> nothing (the controller then refuses credential_unavailable)", sup.vault_environ(R1), {})
+sup.credentials = None
+C.check("vault_environ: no vault injected -> nothing", sup.vault_environ(R1), {})
+from forgeworker import run as _RUN  # noqa: E402
+_real, got = _RUN.run_attempt, []
+try:
+    _RUN.run_attempt = lambda req, **kw: got.append(kw) or {"status": "x"}
+    sup.credentials = lambda slots: {"WF_ANTHROPIC_KEY": "synthetic-not-a-key"}
+    sup._default_run_attempt(R1)
+    w2 = egress_world(session="runner")
+    w2.supervisor(ad, ct)._default_run_attempt(R1)
+finally:
+    _RUN.run_attempt = _real
+C.check("the autonomous controller gets the vault environment; a runner's keeps WF-008A's default (no environ passed)",
+        (got[0].get("environ"), "environ" in got[1]), ({"WF_ANTHROPIC_KEY": "synthetic-not-a-key"}, False))
+C.check("NEG data root: the controller's forgeworker env carries the injected container config's data root, never a "
+        "request field (none injected -> None: continuity stays unknown)", (got[0]["env"].data_root, got[1]["env"].data_root),
+        (CONT.get("data_root"), CONT.get("data_root")))
+wdr = egress_world(session="scheduler")
+wdr.cfg = _dc.replace(wdr.cfg, container=dict(CONT, data_root="/var/lib/wellforge/home/.local/share/docker"))
+C.check("NEG data root: an injected data root reaches the controller env and the reconcile verifier's argv",
+        wdr.supervisor(ad, ct)._worker_env().data_root, "/var/lib/wellforge/home/.local/share/docker")
+
+# the reconcile verifier (its own forge-worker process) gets the same data root as an argument, never from a request
+from forgesched import recovery as _REC  # noqa: E402
+_runs = []
+_real_run = _REC.subprocess.run
+try:
+    _REC.subprocess.run = lambda argv, **kw: _runs.append(argv) or _types.SimpleNamespace(stdout=b'{"ok": true}', returncode=0)
+    _REC.cli_verifier(python="/p", node_state="/s", runs_root="/r", repo="/g", authorized_by="runner:1")("run-1", "att-1")
+    _REC.cli_verifier(python="/p", node_state="/s", runs_root="/r", repo="/g", authorized_by="runner:1",
+                      data_root="/srv/docker-root")("run-1", "att-1")
+finally:
+    _REC.subprocess.run = _real_run
+C.check("NEG verifier argv: no data root -> no --data-root; a data root -> exactly `--data-root <path>` at the end",
+        ("--data-root" in _runs[0], _runs[1][-2:]), (False, ["--data-root", "/srv/docker-root"]))
+# the injected container config validates its data root like every other path the node hands over
+C.check("container_config keeps a normalized absolute data root", CF.container_config(dict(CONT, data_root="/srv/d"))["data_root"], "/srv/d")
+for _bad_dr in ("relative/d", "/srv/../d", "", "/srv/d/", 7):
+    try:
+        CF.container_config(dict(CONT, data_root=_bad_dr))
+        _got = "accepted"
+    except Exception as e:  # noqa: BLE001
+        _got = getattr(e, "code", type(e).__name__)
+    C.check("container_config refuses data root %r (config_invalid)" % (_bad_dr,), _got, "config_invalid")
 
 for wd in WORLDS:
     wd.close()

@@ -18,6 +18,12 @@
 * `uninstall_plan` - unload, remove definitions and trees, remove identities; `<data>/state` and the deployment
   configuration are kept (a reinstall reuses the same ids: N12) unless `purge_state`, which first requires quiescence.
 
+WF-008C amendment (Linux, the classic image store, forgenode/imagestore.py): the plan starts with `image_store_preflight`
+(an existing runtime that may hold resources under another image store is refused `image_store_migration_required`
+before anything changes; only an empty one is stopped and switched), writes the root-owned `docker-daemon.json` with the
+definitions, and checks the EFFECTIVE store through the daemon right after starting it (`require_image_store`); `verify`
+byte-compares the file and checks the unit's `--config-file`.
+
 Root never writes under a service-owned path (B3): `node.json`, the Lima instance and the runtime registration are
 written by children running as the service identity. Service ids come from the deployment configuration and the account
 database, never from the service-owned `node.json`.
@@ -38,8 +44,10 @@ import subprocess
 import sys
 import time
 
+from . import bundle as BU
 from . import config as CF
 from . import identity as ID
+from . import imagestore as IS
 from . import lifecycle as LC
 from .errors import NodeError
 from .layout import LIMA_INSTANCE, LIMA_LABEL, PLATFORMS, SERVICE_LABEL, SHASUM_BIN, staging_ids
@@ -67,7 +75,10 @@ LIMA_CREATE_TIMEOUT_S = 1800              # downloads the pinned guest image
 RECHECK_S = {"darwin": 15.0, "linux": 0.0}
 RECHECK_POLL_S = 0.25
 FRESH_READER_TIMEOUT_S = 5.0
-LINUX_UNITS = {"node_unit": "wellforge-node.service", "docker_user_unit": "wellforge-docker.service"}
+LINUX_UNITS = {"node_unit": "wellforge-node.service", "docker_user_unit": "wellforge-docker.service",
+               # WF-008C D1 amendment (2026-12-22): the guest-local egress guard and its periodic check
+               "egress_guard_unit": "wellforge-egress-guard.service",
+               "egress_guard_timer": "wellforge-egress-guard-check.timer"}
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 _SUM_LINE = re.compile(r"([0-9a-f]{64})  \./(.+)\Z")
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\Z")
@@ -258,6 +269,17 @@ def verify_bundle_dir(path, expect_digest=None):
     return out
 
 
+def _runtime_missing(top, entries):
+    """`bundle.runtime_missing` over a bundle's or a release's SHA256SUMS entries (the release tree's paths: python/ and
+    lima/ are installed elsewhere and hold none of the runtime inventory)."""
+    def pins():
+        return _read_regular(os.path.join(top, BU.GATE_PINS), MAX_RELEASE)
+
+    def declaration():
+        return _read_regular(os.path.join(top, BU.ADAPTER_DECLARATION_AT), MAX_RELEASE)
+    return BU.runtime_missing([rel for _h, rel in entries], pins, declaration)
+
+
 def _trees(layout, release, rid):
     """[(kind, bundle prefix, destination)] - python and Lima live outside the release, keyed by version (B6)."""
     t = [("install_python", "python/", layout.python_home(release["python_version"]))]
@@ -285,10 +307,13 @@ def _select(entries, prefix, platform, sums_hex):
 
 
 # ── provisioning commands (plan §4 steps 2-4) ───────────────────────────────────────────────────────
-def provisioning_commands(layout, *, digest, bundle_src, operator="<operator>", authorized_by="<authorized-by>"):
+def provisioning_commands(layout, *, digest, bundle_src, operator="<operator>", authorized_by="<authorized-by>",
+                          acceptance_profile=None):
     """The exact shell lines of plan §4 steps 2-4 for this platform. System binaries by absolute path; the inventory is
     compared against `SHA256SUMS` with `! -path ./SHA256SUMS` (stricter than `-name`: a planted `SHA256SUMS` deeper in
-    the tree is still an extra file)."""
+    the tree is still an extra file). `acceptance_profile` ("synthetic", WF-008C) is carried into the install line."""
+    if acceptance_profile not in (None, "synthetic"):
+        raise ValueError("acceptance_profile is None or 'synthetic'")
     if not isinstance(digest, str) or not _HEX64.match(digest):
         raise ValueError("digest must be 64 lowercase hex characters")
     q = shlex.quote
@@ -325,8 +350,9 @@ def provisioning_commands(layout, *, digest, bundle_src, operator="<operator>", 
         sh("%s -c %s" % (shasum, SUMS)),
         sh('test "$(%s %s | /usr/bin/cut -c 1-64)" = %s' % (shasum, SUMS, digest)),
         sudo + "%s/python/bin/python3.13 -I -S -B %s/wellforge/forge-node.py install --bundle %s --expect-digest %s "
-               "--operator %s --authorized-by %s"
-               % (q(dst), q(dst), q(dst), digest, q(operator), q(authorized_by)),
+               "--operator %s --authorized-by %s%s"
+               % (q(dst), q(dst), q(dst), digest, q(operator), q(authorized_by),
+                  " --acceptance-profile synthetic" if acceptance_profile else ""),
     ]
     return lines
 
@@ -394,6 +420,14 @@ def plan(layout, bundle_dir, cfg, *, operator, ids, definitions=None, authorized
     _raw, entries, digest = read_sums(bundle_dir)
     release = read_release(os.path.join(bundle_dir, RELEASE_JSON))
     rid = release_id(release, digest)
+    missing = _runtime_missing(bundle_dir, entries)
+    if missing:
+        # WF-008C G-C: a bundle that lacks what the installed scheduler, supervisor or verification reads never installs
+        raise _unverified("the bundle lacks files the installed node reads at runtime", missing=missing[:50],
+                          count=len(missing))
+    forbidden = BU.runtime_forbidden([rel for _h, rel in entries])
+    if forbidden:
+        raise _unverified("the bundle carries the harness's test doubles", forbidden=forbidden[:50], count=len(forbidden))
     if release["platform"] != layout.platform:
         raise _unverified("the bundle is for %s" % release["platform"])
     if rid != cfg["release_id"]:
@@ -402,7 +436,14 @@ def plan(layout, bundle_dir, cfg, *, operator, ids, definitions=None, authorized
     defs = _definitions(layout, cfg, release, definitions)
     plat, svc, ops = layout.platform, cfg["service"], cfg["ops"]
     who = authorized_by or cfg["authorized_by"]
-    steps = [
+    steps = []
+    if plat == "linux":
+        # WF-008C amendment (image store): first, before anything changes, an EXISTING runtime is judged; one that may hold
+        # resources under another image store is refused `image_store_migration_required` (imagestore.preflight_decision)
+        steps.append(Step("image_store_preflight", data_root=layout.runtime_data_root, home=layout.home_dir,
+                          config_path=layout.docker_daemon_config, socket=cfg["runtime"]["socket"], uid=svc["uid"],
+                          gid=svc["gid"], user=svc["user"]))
+    steps += [
         Step("ensure_group", name=svc["user"], gid=svc["gid"], role="service", platform=plat),
         Step("ensure_user", name=svc["user"], uid=svc["uid"], gid=svc["gid"], home=layout.home_dir, platform=plat),
         Step("ensure_group", name=ops["group"], gid=ops["gid"], role="ops", platform=plat),
@@ -418,8 +459,23 @@ def plan(layout, bundle_dir, cfg, *, operator, ids, definitions=None, authorized
     steps.append(Step("write_file", path=layout.node_config, content=CF.dumps(cfg), mode=0o644, **_own(ids, "root", "root")))
     steps.append(Step("write_file", path=layout.operators_config, content=operators_bytes(cfg), mode=0o644,
                       **_own(ids, "root", "root")))
+    if plat == "linux":                          # the classic image store, read by dockerd through --config-file
+        steps.append(Step("write_file", path=layout.docker_daemon_config, content=IS.daemon_config_bytes(), mode=0o644,
+                          **_own(ids, "root", "root")))
     for path in sorted(defs):
         steps.append(Step("write_file", path=path, content=defs[path], mode=0o644, **_own(ids, "root", "root")))
+    if plat == "linux":
+        # WF-008C §7.60: the stop timeout of the service identity's user manager alone (never the user@ template)
+        from . import egressguard as EG
+        dropin = layout.p(EG.user_stop_dropin(svc["uid"]))
+        steps.append(Step("mkdir", path=os.path.dirname(dropin), mode=0o755, **_own(ids, "root", "root")))
+        steps.append(Step("write_file", path=dropin, content=EG.USER_STOP_DROPIN_TEXT.encode("utf-8"), mode=0o644,
+                          **_own(ids, "root", "root")))
+        # §7.64: the service identity's runtime directory is part of the guard (recreated on every guard restart)
+        rdrop = layout.p(EG.runtime_dir_dropin(svc["uid"]))
+        steps.append(Step("mkdir", path=os.path.dirname(rdrop), mode=0o755, **_own(ids, "root", "root")))
+        steps.append(Step("write_file", path=rdrop, content=EG.RUNTIME_DIR_DROPIN_TEXT.encode("utf-8"), mode=0o644,
+                          **_own(ids, "root", "root")))
     lima = {}
     if plat == "linux":
         steps.append(Step("copy_dmi", source=DMI_SOURCE, path=layout.product_uuid, mode=0o444, **_own(ids, "root", "root")))
@@ -439,9 +495,18 @@ def plan(layout, bundle_dir, cfg, *, operator, ids, definitions=None, authorized
         steps.append(Step("load_service", key="lima_plist", path=defs_by_key["lima_plist"], label=LIMA_LABEL, scope="system",
                           platform=plat))
     else:
+        # WF-008C D1 amendment (2026-12-22): the egress guard is loaded, enforced and verified BEFORE the service identity's
+        # user manager first starts (linger): dockerd, slirp4netns and every container only ever run under it. A guard that
+        # cannot be established fails the install here (its unit fails; nothing that requires it starts).
+        steps.append(Step("load_service", key="egress_guard_unit", path=defs_by_key["egress_guard_unit"],
+                          label=LINUX_UNITS["egress_guard_unit"], scope="system", platform=plat))
+        steps.append(Step("load_service", key="egress_guard_timer", path=defs_by_key["egress_guard_timer"],
+                          label=LINUX_UNITS["egress_guard_timer"], scope="system", platform=plat))
         steps.append(Step("enable_linger", user=svc["user"]))
         steps.append(Step("load_service", key="docker_user_unit", path=defs_by_key["docker_user_unit"],
                           label=LINUX_UNITS["docker_user_unit"], scope="user", user=svc["user"], platform=plat))
+        # the EFFECTIVE store, through the daemon itself (never the file): anything but classic fails the install here
+        steps.append(Step("require_image_store", socket=cfg["runtime"]["socket"], uid=svc["uid"], gid=svc["gid"]))
     if canary_image is not None:                 # one-shot: the canary Id is already in the runtime (A13)
         steps += activation_steps(layout, cfg, release, ids=ids, canary_image=canary_image, authorized_by=who,
                                   runtime_id=runtime_id)
@@ -503,11 +568,27 @@ def uninstall_plan(layout, cfg, *, purge_state=False):
         steps += [Step("unload_service", key="node_unit", label=LINUX_UNITS["node_unit"], scope="system", platform=plat),
                   Step("unload_service", key="docker_user_unit", label=LINUX_UNITS["docker_user_unit"], scope="user",
                        user=svc["user"], platform=plat),
-                  Step("disable_linger", user=svc["user"])]
+                  Step("disable_linger", user=svc["user"]),
+                  # the guard goes last, once nothing of the service identity runs, and its table with it
+                  Step("unload_service", key="egress_guard_timer", label=LINUX_UNITS["egress_guard_timer"], scope="system",
+                       platform=plat),
+                  Step("unload_service", key="egress_guard_unit", label=LINUX_UNITS["egress_guard_unit"], scope="system",
+                       platform=plat),
+                  Step("remove_egress_guard", uid=svc["uid"])]
+        from . import egressguard as EG
+        dropin = layout.p(EG.user_stop_dropin(svc["uid"]))
+        # only our file, then the directory only if nothing else is in it (an administrator's own drop-ins stay); the
+        # failed-closed marker (/var/lib/wellforge-egress-guard) is never removed: a reinstall stays failed closed (§7.60)
+        steps += [Step("remove_path", path=dropin), Step("remove_empty_dir", path=os.path.dirname(dropin))]
+        rdrop = layout.p(EG.runtime_dir_dropin(svc["uid"]))
+        steps += [Step("remove_path", path=rdrop), Step("remove_empty_dir", path=os.path.dirname(rdrop))]
     for key in sorted(d):
         steps.append(Step("remove_path", path=d[key]))
     if plat == "linux":
         steps.append(Step("remove_path", path=layout.ipc_dir))      # created by tmpfiles at boot, not by us: nothing else removes it
+    # WF-008C A1: one-shot attempt authorizations never survive an uninstall (a reinstall must not inherit an unconsumed
+    # one). The egress catalogue is configuration like deployment.json: it stays, unless the state is purged with etc.
+    steps.append(Step("remove_path", path=layout.authorizations_dir))
     for p in (layout.releases_dir, layout.install_root + "/python", layout.incoming_dir) + \
             ((layout.install_root + "/lima",) if plat == "darwin" else ()):
         steps.append(Step("remove_path", path=p))
@@ -754,6 +835,16 @@ class _Executor:
         finally:
             os.close(out)
 
+    def _do_remove_empty_dir(self, path):
+        self._guard(path)
+        if not os.path.lexists(path):
+            return "absent"
+        st = os.lstat(path)
+        if not stat.S_ISDIR(st.st_mode) or os.listdir(path):
+            return "kept"
+        os.rmdir(path)
+        return "removed"
+
     def _do_remove_path(self, path):
         self._guard(path)
         if not os.path.lexists(path):
@@ -846,6 +937,8 @@ class _Executor:
             self._cmd([SYSTEMD_TMPFILES, "--create", path])
         elif scope == "user":
             self._cmd([SYSTEMCTL, "--global", "enable", label])
+            # a reinstall rewrote the unit (WF-008C: --config-file): the user manager must read it before the start
+            self._cmd([SYSTEMCTL, "--user", "--machine=%s@.host" % user, "daemon-reload"])
             self._cmd([SYSTEMCTL, "--user", "--machine=%s@.host" % user, "start", label])
         else:
             self._cmd([SYSTEMCTL, "daemon-reload"])
@@ -864,6 +957,56 @@ class _Executor:
             self._cmd([SYSTEMCTL, "disable", "--now", label], ok=None)
         return "unloaded"
 
+    def _do_remove_egress_guard(self, uid):
+        """The guard's table, after its units and the whole service identity are stopped (uninstall only). The user
+        manager is stopped once more first: a login session can keep it alive after linger is off (security re-review I2).
+        The guard's systemd-resolved drop-in goes with it."""
+        from . import egressguard as EG
+        self._cmd([SYSTEMCTL, "stop", "user@%d.service" % uid], ok=None)
+        if self._nft_present():                  # nft absent (never installed / removed): no table to delete (re-review L4)
+            rc = self._cmd([EG.NFT, "delete", "table", EG.FAMILY, EG.TABLE], ok=None)
+        else:
+            rc = 1
+        dropin = self._guard((self.root + EG.RESOLVED_DROPIN) if self.root else EG.RESOLVED_DROPIN)
+        if os.path.lexists(dropin):
+            os.unlink(dropin)
+            self._cmd([SYSTEMCTL, "restart", "systemd-resolved.service"], ok=None)
+        return "removed" if rc == 0 else "absent"
+
+    def _nft_present(self):
+        """Staging (a root prefix) always records the delete; a real host deletes only when nft exists."""
+        from . import egressguard as EG
+        return bool(self.root) or os.path.exists(EG.NFT)
+
+    # the runtime's image store (WF-008C amendment; forgenode/imagestore.py)
+    def _image_store_observe(self, socket, uid, gid, resources, wait_s=0.0):
+        raise NotImplementedError
+
+    def _data_root_state(self, data_root, home, uid, gid):
+        raise NotImplementedError
+
+    def _config_matches(self, config_path):
+        if not os.path.lexists(config_path):
+            return False
+        try:
+            return _read_regular(config_path, len(IS.daemon_config_bytes()) + 1) == IS.daemon_config_bytes()
+        except (NodeError, OSError):
+            return False
+
+    def _do_image_store_preflight(self, data_root, home, config_path, socket, uid, gid, user):
+        state = self._data_root_state(data_root, home, uid, gid)
+        matches = state == "present" and self._config_matches(config_path)
+        obs = (self._image_store_observe(socket, uid, gid, True)
+               if state == "present" and not matches else None)
+        decision = IS.preflight_decision(state, matches, obs)
+        if decision == "switch_empty":            # an EMPTY runtime under another store: stop it, the new unit starts it
+            self._cmd([SYSTEMCTL, "--user", "--machine=%s@.host" % user, "stop", LINUX_UNITS["docker_user_unit"]])
+        return decision
+
+    def _do_require_image_store(self, socket, uid, gid):
+        IS.require(self._image_store_observe(socket, uid, gid, False, IS.READY_WAIT_S))
+        return "classic"
+
     @staticmethod
     def lima_env(lima_bin, lima_home, home):
         """The fixed environment `limactl` gets (N8): never the caller's."""
@@ -877,7 +1020,8 @@ class StagingExecutor(_Executor):
     Injected: `accounts` (the account database the identity steps check; default: empty, so they are recorded),
     `layers` (WF-008A identity layers for `provision_node`, run in-process), `dmi_uuid` (what `copy_dmi` writes)."""
 
-    def __init__(self, layout_root, *, accounts=None, layers=None, dmi_uuid="00000000-0000-4000-8000-000000000000"):
+    def __init__(self, layout_root, *, accounts=None, layers=None, dmi_uuid="00000000-0000-4000-8000-000000000000",
+                 runtime=None):
         if not layout_root or not os.path.isabs(layout_root) or layout_root == "/":
             raise ValueError("a staging executor needs an absolute staging root other than /")
         super().__init__(root=layout_root)
@@ -885,6 +1029,9 @@ class StagingExecutor(_Executor):
         self.accounts = accounts if accounts is not None else ID.Snapshot()
         self.layers = layers
         self.dmi_uuid = dmi_uuid
+        # `runtime(resources) -> observation` (imagestore.observe's shape) stands for the node's daemon; None: no daemon
+        # in staging, so the effective-store step is recorded as not checked and an existing runtime is not inspectable
+        self.runtime = runtime
         self.commands = []
 
     def _ids(self, a):
@@ -911,6 +1058,21 @@ class StagingExecutor(_Executor):
     def _do_copy_dmi(self, source, path, mode, owner, group, uid, gid):
         self._guard(path)
         return self._write_atomic(path, (self.dmi_uuid + "\n").encode(), *self._ids({"owner": owner, "group": group}), mode)
+
+    def _data_root_state(self, data_root, home, uid, gid):
+        self._guard(data_root)
+        return IS.data_root_state(data_root)
+
+    def _image_store_observe(self, socket, uid, gid, resources, wait_s=0.0):
+        if self.runtime is None:
+            return {"reachable": False, "error": "staging_no_daemon"}
+        return self.runtime(resources)
+
+    def _do_require_image_store(self, socket, uid, gid):
+        if self.runtime is None:
+            self.commands.append((["<image-store-check>", socket], uid, None))
+            return "not_checked"
+        return super()._do_require_image_store(socket, uid, gid)
 
     def _do_create_lima_instance(self, instance, template, limactl, lima_bin, lima_home, home, uid, gid):
         self._guard(lima_home)
@@ -1055,6 +1217,14 @@ class RealExecutor(_Executor):
     def _do_provision_node(self, **args):
         return provision_in_child(args)
 
+    def _data_root_state(self, data_root, home, uid, gid):
+        if not os.path.lexists(home):
+            return "absent"                            # a fresh node: no service-owned tree to look into yet
+        return LC.call_as_service(uid, gid, lambda: IS.data_root_state(data_root))
+
+    def _image_store_observe(self, socket, uid, gid, resources, wait_s=0.0):
+        return IS.probe(socket, uid, gid, resources=resources, wait_s=wait_s)
+
     def _do_register_runtime(self, python, script, state_dir, runtime_id, socket, canary_image, authorized_by, data_root,
                              uid, gid):
         if not canary_image:
@@ -1109,6 +1279,8 @@ def _tree_findings(top, expected, mode_of, uid, gid, policy):
 
 def _entry_findings(e, ids, policy):
     from forgeworker import closure as CL
+    if e.optional and not os.path.lexists(e.path):
+        return []                                        # administrator-managed and absent: the capability is unavailable
     out = CL.check_path(e.path, policy, "layout")
     try:
         s = os.lstat(e.path)
@@ -1121,6 +1293,35 @@ def _entry_findings(e, ids, policy):
         out.append(_finding(e.path, "layout", "owner", uid=s.st_uid, gid=s.st_gid))
     if stat.S_IMODE(s.st_mode) != e.mode:
         out.append(_finding(e.path, "layout", "mode", mode="%04o" % stat.S_IMODE(s.st_mode), want="%04o" % e.mode))
+    return out
+
+
+def _authorization_findings(layout, ids):
+    """WF-008C A1: every entry of the authorizations directory is a `<record_id>.json` regular file, root-owned, mode
+    0644, one link. Anything else (a temporary file, a symlink, a writable or foreign-owned record) is a finding: the
+    service would refuse the record anyway, and a stray file is how a tampering attempt shows."""
+    from . import authorizations as AU
+    d = layout.authorizations_dir
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        return []                                        # the directory itself is an entry: its absence is reported there
+    out, want = [], (ids["owner"]["root"], ids["group"]["root"])
+    for n in names:
+        p = os.path.join(d, n)
+        try:
+            s = os.lstat(p)
+        except OSError:
+            continue
+        if AU.record_id_of(n) is None:
+            out.append(_finding(p, "authorization", "unexpected_name"))
+        elif not stat.S_ISREG(s.st_mode) or s.st_nlink != 1:
+            out.append(_finding(p, "authorization", "kind"))
+        elif (s.st_uid, s.st_gid) != want:
+            out.append(_finding(p, "authorization", "owner", uid=s.st_uid, gid=s.st_gid))
+        elif stat.S_IMODE(s.st_mode) != AU.RECORD_MODE:
+            out.append(_finding(p, "authorization", "mode", mode="%04o" % stat.S_IMODE(s.st_mode),
+                                want="%04o" % AU.RECORD_MODE))
     return out
 
 
@@ -1144,6 +1345,12 @@ def verify(layout, cfg, *, ids, closure_policy=None, definitions=None, accounts=
     if release is not None:
         if release_id(release, digest) != rid or release["platform"] != layout.platform:
             out.append(_finding(os.path.join(rel, SUMS), "release", "digest_mismatch", digest=digest))
+        missing = _runtime_missing(rel, entries)
+        if missing:
+            out.append(_finding(rel, "release", "runtime_incomplete", missing=missing[:50], count=len(missing)))
+        forbidden = BU.runtime_forbidden([r for _h, r in entries])
+        if forbidden:
+            out.append(_finding(rel, "release", "test_double_shipped", forbidden=forbidden[:50], count=len(forbidden)))
         exe = _executables(release)
         root_ids = (ids["owner"]["root"], ids["group"]["root"])
         for _kind, prefix, dest in _trees(layout, release, rid):
@@ -1157,6 +1364,7 @@ def verify(layout, cfg, *, ids, closure_policy=None, definitions=None, accounts=
         out.extend(_native(layout, release, policy))
     for e in layout.entries():
         out.extend(_entry_findings(e, ids, policy))
+    out.extend(_authorization_findings(layout, ids))
     if layout.platform == "linux":                      # created at boot by systemd-tmpfiles (N5): checked live
         out.extend(_entry_findings(Entry("ipc", layout.ipc_dir, "dir", "service", "ops", 0o2750), ids, policy))
     if release is not None or definitions is not None:
@@ -1172,8 +1380,44 @@ def verify(layout, cfg, *, ids, closure_policy=None, definitions=None, accounts=
                 have = None
             if have != want:
                 out.append(_finding(path, "definition", "missing" if have is None else "mismatch"))
+    if layout.platform == "linux":
+        out.extend(_image_store_findings(layout, rendered_units=definitions is None))
     out.extend(ID.verify(layout, cfg, accounts))
     return out
+
+
+def _image_store_findings(layout, *, rendered_units):
+    """WF-008C amendment (image store): the root-owned daemon configuration is exactly this release's (its digest is
+    reported), and - when the real unit rendering is in use - the installed rootless unit passes it with `--config-file`.
+    Owner, mode and the parent chain are the layout entry's findings. The EFFECTIVE store is doctor's and the service's
+    check (`runtime_image_store`), through the daemon; this one is read-only and file-level."""
+    from . import services as SVC
+    out, path, want = [], layout.docker_daemon_config, IS.daemon_config_bytes()
+    try:
+        have = _read_regular(path, len(want) + 1)
+    except (NodeError, OSError):
+        have = None
+    if have != want:
+        out.append(_finding(path, "image_store", "config_missing" if have is None else "config_mismatch",
+                            want_sha256=IS.daemon_config_sha256(),
+                            sha256=None if have is None else hashlib.sha256(have).hexdigest()))
+    if rendered_units:
+        unit = layout.service_definitions["docker_user_unit"]
+        arg = IS.config_arg(_prod_layout(layout).docker_daemon_config)
+        try:
+            parsed = SVC.parse(unit, _read_regular(unit, SVC.MAX_DEFINITION))
+            exec_start = parsed.get("Service", {}).get("ExecStart", [])
+        except (NodeError, OSError):
+            exec_start = None
+        if exec_start is not None and exec_start != ["%s %s" % (SVC.DOCKERD_ROOTLESS, arg)]:
+            out.append(_finding(unit, "image_store", "config_flag_missing", want=arg))
+    return out
+
+
+def _prod_layout(layout):
+    """The production layout of `layout`'s platform: unit CONTENT names production paths (services.render)."""
+    from .layout import Layout
+    return Layout(layout.platform)
 
 
 def _native(layout, release, policy):

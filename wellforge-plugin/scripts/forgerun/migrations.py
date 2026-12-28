@@ -1,4 +1,4 @@
-"""Ordered, forward-only, transactional migrations (AC-2.4): schema v1, v2 (WF-008) and v3 (WF-009).
+"""Ordered, forward-only, transactional migrations (AC-2.4): schema v1, v2 (WF-008), v3 (WF-009) and v4 (WF-008C A1).
 
 `ensure_schema()`: a store already at SCHEMA_VERSION is not written. A newer store is
 refused (`schema_unsupported`) with no write. An older one is migrated inside one
@@ -527,6 +527,27 @@ V3 += (
 V3_OBJECTS = _objects(V3)
 
 
+# ── schema v4: one-shot attempt authorizations (WF-008C A1, integration.md 7.3) ──
+# Additive: one append-only table. A row records that a root-owned authorization record was consumed by exactly one
+# attempt, in the transaction that binds the attempt (`obligations.bind_attempt`). The unique keys make "the first
+# committed binding wins" structural: the same record (by id or by digest) can never bind a second attempt, and an
+# attempt can never consume two records. No row is ever changed or removed (cancellation, cleanup and retirement
+# included), so a crashed attempt's consumption stays visible to reconcile. Same tamper-evidence caveat (M1).
+A1_PROCEDURES = ("native-execute", "native-review")
+
+V4 = [
+    """CREATE TABLE attempt_authorizations (
+  attempt_id TEXT PRIMARY KEY REFERENCES attempts(attempt_id),
+  run_id TEXT NOT NULL REFERENCES runs(run_id),
+  record_id TEXT NOT NULL UNIQUE CHECK (length(record_id) = 32),
+  record_digest TEXT NOT NULL UNIQUE CHECK (length(record_digest) = 64),
+  request_sha256 TEXT NOT NULL, procedure TEXT NOT NULL CHECK (procedure IN (%s)),
+  attempt_seq INTEGER NOT NULL CHECK (attempt_seq >= 1),
+  expires_at TEXT NOT NULL, consumed_at TEXT NOT NULL CHECK (consumed_at < expires_at))""" % _in(A1_PROCEDURES),
+] + _immutable("attempt_authorizations", "attempt_authorization")
+V4_OBJECTS = _objects(V4)
+
+
 def _digest(conn, objects):
     have = {(r[0], r[1]): tuple(r) for r in conn.execute(
         "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")}
@@ -549,11 +570,17 @@ def contract_v3(conn):
     return _digest(conn, V3_OBJECTS)
 
 
-_CONTRACTS = (("schema_contract", "v2", contract), ("schema_contract_v3", "v3", contract_v3))
+def contract_v4(conn):
+    """The same digest over the v4 objects (`meta.schema_contract_v4`), compared the same way."""
+    return _digest(conn, V4_OBJECTS)
+
+
+_CONTRACTS = (("schema_contract", "v2", contract), ("schema_contract_v3", "v3", contract_v3),
+              ("schema_contract_v4", "v4", contract_v4))
 
 
 def verify_contract(conn):
-    """`store_corrupted` unless the v2 and v3 schema objects are exactly what their migrations recorded. Run
+    """`store_corrupted` unless the v2, v3 and v4 schema objects are exactly what their migrations recorded. Run
     inside a write transaction whenever `PRAGMA schema_version` moved since the last verification, and by
     `doctor`. Detects a trigger dropped or altered in place, a table replaced, a stray object; it is
     not protection against a principal who may rewrite `meta` as well (plan 7.3, M1)."""
@@ -575,9 +602,13 @@ def _v3_contract(conn, ctx):
     conn.execute("INSERT INTO meta (key, value) VALUES ('schema_contract_v3', ?)", (contract_v3(conn),))
 
 
+def _v4_contract(conn, ctx):
+    conn.execute("INSERT INTO meta (key, value) VALUES ('schema_contract_v4', ?)", (contract_v4(conn),))
+
+
 # (version, [sql statement | callable(conn, ctx)]) — append only, never edit a shipped step.
-MIGRATIONS = [(1, V1 + [_v1_meta]), (2, V2 + [_v2_contract]), (3, V3 + [_v3_contract])]
-SCHEMA_VERSION = 3
+MIGRATIONS = [(1, V1 + [_v1_meta]), (2, V2 + [_v2_contract]), (3, V3 + [_v3_contract]), (4, V4 + [_v4_contract])]
+SCHEMA_VERSION = 4
 
 
 def user_version(conn):

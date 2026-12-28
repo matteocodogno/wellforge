@@ -1434,6 +1434,7 @@ jobs:
       # resolve, recover and the claim boundary, with the administrative-closure record exact.
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-effects.test.py
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-replay.test.py
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-a1.test.py
       - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgerun-export.test.py
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-import.test.py
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgerun-cli.test.py
@@ -1637,6 +1638,12 @@ jobs:
         env:
           WF_REQUIRE_STORE: "1"
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgesched-delivery.test.py
+      # WF-008C: the controlled-egress contract and relay, deterministic: the protected catalogue, canonical hosts, the forbidden
+      # address table, real `ssl` ClientHellos and a hostile corpus, the relay over socketpairs and as real processes, and targeted
+      # mutants that must all be killed. Its real-daemon half is section X of forgeworker-docker.test.py (both jobs below).
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-egress.test.py
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-i15.test.py
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/images-publish.test.py
       # WF-008 T16: the shipped layout. Renders forgeworker + forge-worker.py through the Codex generator and the
       # OpenCode/Copilot ship(), asserts the file set equals the source set (no __pycache__, test or fixture),
       # imports every submodule from the copy and runs `check`/`--help` from it. The generator needs pyyaml.
@@ -1648,6 +1655,21 @@ jobs:
         run: |
           sudo install -d -m 0755 -o "$(id -u)" -g "$(id -g)" /usr/local/wf-tmp
           ls -ld / /usr /usr/local /usr/local/wf-tmp
+      # WF-008C A1: the attempt-authorization verifier reads the root-owned <etc> and admits no sticky ancestor (no allow_sticky
+      # seam), so its suite needs the same protected temp dir (it refuses to run, as a FAIL, under a world-writable one).
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-a1.test.py
+        env:
+          TMPDIR: /usr/local/wf-tmp
+      # WF-008C G-A: the node's production wiring through the REAL target_scheduler, autonomous.serve and Supervisor on an
+      # installed-like layout (no Docker); the synthetic acceptance adapter's worker program run locally (no network). The
+      # wired scheduler judges its state chain as a node does (no sticky ancestor): the same protected temp dir (CI run
+      # 49266652989 ran it under /tmp in the hooks job: install_unsafe (state_unsafe), as the product must answer).
+      - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgenode-wiring.test.py
+        env:
+          TMPDIR: /usr/local/wf-tmp
+      - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgesched-acceptance.test.py
+        env:
+          TMPDIR: /usr/local/wf-tmp
       # WF-008B: the node-deployment suites (standard library only, staging roots and fake system seams; none of them is real-host
       # evidence: the real Linux install is the forgenode-linux-e2e job, the digests are forgenode-bundle-digest).
       # WF-008B T1: the single source of every path/owner/mode (both platforms, staging prefix), the slot rules, the closed error-code set pinned to plan 8.
@@ -1655,9 +1677,45 @@ jobs:
         env:
           TMPDIR: /usr/local/wf-tmp
       # WF-008B T2: the pinned manifest, safe extraction refusals, the deterministic bundle (no symlink, canonical modes, SHA256SUMS, digest), the dirty-source refusal.
-      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-bundle.test.py
+      # WF-008C G-C: pyyaml only to build the stand-in wheel the real-tree probe stages; the probe itself runs -I -S and
+      # imports PyYAML from the staged release alone.
+      - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgenode-bundle.test.py
         env:
           TMPDIR: /usr/local/wf-tmp
+      # WF-008C track D: the REAL bundle (`forge-node stage` of this tree, offline from a pre-seeded cache) installed into a
+      # staging root, then the INSTALLED release's own service (target_scheduler -> wiring -> autonomous.serve -> gateway)
+      # admits a native controlled-egress submit from the installed forge-sched client naming the synthetic acceptance
+      # adapter, and fails closed with its diagnostic when each piece is removed. Stops at the first dispatch (no Docker).
+      - run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgenode-installed-acceptance.test.py
+        env:
+          TMPDIR: /usr/local/wf-tmp
+      # WF-008C round 8: a failed execute attempt yields actionable, bounded, secret-safe diagnostics (wf008c-node-run.py diag
+      # on the real run-state schema); negative control: `facts` loses the reason.
+      - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-node-diag.test.py
+      # WF-008C round 13 (§7.44): the G1 driver's probes and judges (K3 sampler, K4-negative, K5d, H2-H7, K6, K8, network,
+      # exit slice, crash, N1, N6), each with negative controls; and H5's two sub-cases on the real verifier binding path.
+      - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-probes.test.py
+      - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-canaries.test.py
+      - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-guardcapture.test.py
+      - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-rtdir.test.py
+      - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-reboot.test.py
+      - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-suites.test.py
+      - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-testimage.test.py
+      - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-reuse.test.py
+      - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-expectfile.test.py
+      - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-g2rehearsal.test.py
+      - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-ac61.test.py
+      - run: uv run --managed-python --python 3.13 python scripts/tests/node-diagnostic-workflow.test.py
+      - run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/wf008c-g1-judges.test.py
+      - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-k7ctl.test.py
+      - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-waitworker.test.py
+      - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-diagnostic.test.py
+      - run: uv run --managed-python --python 3.13 python scripts/tests/wf008c-g1-a20.test.py
+      # round 14 (§7.47): K3/K3dual fixture footprints pairwise disjoint, so the product scheduler (real store, default node
+      # bounds) runs the ungranted runs beside the granted worker; the in-window co-liveness judge; negative controls with docs/**.
+      - run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/wf008c-g1-concurrency.test.py
+      - run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/wf008c-g1-net.test.py
+      - run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/wf008c-h5-binding.test.py
       # WF-008B T3: identity command plans (dscl/dseditgroup, useradd/groupadd/usermod), first free id pair, reuse only with the configured ids, conflict refusals.
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-identity.test.py
         env:
@@ -1692,6 +1750,17 @@ jobs:
           TMPDIR: /usr/local/wf-tmp
       # WF-008B T6: pull by authorized digest and the WF-008A provenance record, against the fake Engine API.
       - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-images.test.py
+        env:
+          TMPDIR: /usr/local/wf-tmp
+      # WF-008C §7.7: derive-harness (official signed release, node-local derived image, never published), against the fake
+      # Engine API; on this runner gpg/gpgv are installed, so the real-gpg round trip runs too.
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-harness.test.py
+        env:
+          TMPDIR: /usr/local/wf-tmp
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-egress.test.py
+        env:
+          TMPDIR: /usr/local/wf-tmp
+      - run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgenode-egressguard.test.py
         env:
           TMPDIR: /usr/local/wf-tmp
       # WF-008B T7: every doctor check reports ok/fail/unverifiable on a staging layout; unit exit 243 maps to credential_unavailable.
@@ -1809,6 +1878,107 @@ jobs:
           WF_DOCKER_KILL_CMD: sudo systemctl kill --signal=SIGKILL docker.service containerd.service 'docker-*.scope'; sudo systemctl reset-failed docker.service containerd.service docker.socket; sudo systemctl start containerd docker
         run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-docker.test.py
 
+  # WF-008C integration (integration.md §4.3, §5.3): the PUBLISHED images on their own platform, linux/arm64, rootful dockerd.
+  # - The images are the committed pins only (wf008c-pinned-images.py: worker-image-gate's definition.json `published`,
+  #   HISTORY_VERIFIER_IMAGE, ENFORCEMENT_IMAGE["published"]), all in the private `wellforge-wf008c-*` packages; an unpublished,
+  #   malformed or disagreeing pin fails the job before it logs in. The worker is the PUBLISHED worker (worker contract plus the
+  #   I13-P1 gate runtime, no harness, integration.md §7.6); the harness image is never pulled from a registry.
+  # - Registry credential: the job-scoped GITHUB_TOKEN with packages: read (contents: read; nothing else), on docker login's stdin
+  #   only. Each image is pulled by <repository>@<platform manifest digest> and its Id compared with the pin. The job then logs out
+  #   and removes ~/.docker/config.json and checks that no credential is left, BEFORE any test step: no test process or container
+  #   ever runs while a registry credential exists on the runner. The step that holds the token logs out on every exit path.
+  # - The node provenance records are written inside each suite's own node state, from the already-pulled local images: by
+  #   forge-node's own provisioning code in the H1/H7 suite (forgenode.images.adopt: every pull check except the pull), and in
+  #   forgeworker-docker (a WF-008A suite, which never imports forgenode: AC-9) from the image's labels after the pinned Id,
+  #   RepoDigests and platform checks, then WF-008A's own image verification.
+  # - Then H1/H7 (forgesched-nativecontainer-docker.test.py) and forgeworker-docker's controlled-egress sections X1-X9 with the
+  #   pinned enforcement image (WF_DOCKER_EGRESS_IMAGE=published: never built), rootful, WF_REQUIRE_DOCKER=1: nothing here can
+  #   be skipped. X5-X9 are the real-daemon I11/I11a/I12a/I12b/I12c sections (integration.md 7.13 G-B): this job is the only
+  #   place they run against the PUBLISHED enforcement image (the rootful and rootless jobs run them against the image they build).
+  #   No secret, no model, no paid step. The `none` network gates and verifier never reach the network.
+  wf008c-arm64-integration:
+    name: WF-008C integration (linux/arm64, rootful dockerd, published images)
+    # Package isolation in depth (integration.md §7.6): the private images are never pulled for a pull request from a fork,
+    # in addition to the repository's approval requirement for all external contributors and the packages' Actions access
+    # list (this repository only). A fork that edits this file still needs an owner's approval to run at all.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+      - name: What this job runs against
+        run: |
+          set -eu
+          uname -a
+          test "$(uname -m)" = aarch64
+          grep PRETTY_NAME /etc/os-release
+          id
+          docker version
+          docker info --format 'security={{.SecurityOptions}} driver={{.Driver}} cgroup={{.CgroupDriver}}/{{.CgroupVersion}} root={{.DockerRootDir}}'
+          ls -l /var/run/docker.sock
+          test -z "${PYTHONDONTWRITEBYTECODE:-}"
+      - name: The pinned images (fails while any pin is unpublished or disagrees)
+        run: |
+          set -eu
+          python3 -I scripts/tests/wf008c-pinned-images.py > "$RUNNER_TEMP/wf008c-pins.txt"
+          cat "$RUNNER_TEMP/wf008c-pins.txt"
+          test "$(wc -l < "$RUNNER_TEMP/wf008c-pins.txt")" -eq 3
+          test "$(cut -d' ' -f3 "$RUNNER_TEMP/wf008c-pins.txt" | sort | tr '\n' ' ')" = "egress history-verifier worker "
+          if grep -q claude "$RUNNER_TEMP/wf008c-pins.txt"; then echo "refused: a harness image is pinned for a registry pull" >&2; exit 1; fi
+      - name: Pull every pinned image by digest with the job token, verify its Id, log out
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          cleanup() { docker logout ghcr.io >/dev/null 2>&1 || true; rm -f "$HOME/.docker/config.json"; }
+          trap cleanup EXIT
+          printf '%s' "$TOKEN" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+          unset TOKEN
+          while read -r ref id name; do
+            case "$ref" in ghcr.io/*/wellforge-wf008c-"$name"@sha256:*) ;; *) echo "refused: $name is not pinned as ghcr.io/<owner>/wellforge-wf008c-$name@sha256: ($ref)" >&2; exit 1 ;; esac
+            docker pull --quiet --platform linux/arm64 "$ref"
+            got=$(docker image inspect --format '{{.Id}}' "$ref")
+            if [ "$got" != "$id" ]; then echo "refused: $name pulled as $got, the pin is $id" >&2; exit 1; fi
+            echo "verified: $name $ref -> $got"
+          done < "$RUNNER_TEMP/wf008c-pins.txt"
+      - name: No registry credential is left on the runner (before any test)
+        id: nocred
+        if: always()
+        run: |
+          set -eu
+          docker logout ghcr.io >/dev/null 2>&1 || true
+          rm -f "$HOME/.docker/config.json"
+          test ! -e "$HOME/.docker/config.json"
+          if [ -d "$HOME/.docker" ] && grep -rqsE '"auths"|"credsStore"|"credHelpers"' "$HOME/.docker"; then
+            echo "refused: a registry credential configuration is still present under ~/.docker" >&2; exit 1
+          fi
+          if [ -n "${DOCKER_CONFIG:-}" ] && [ -e "$DOCKER_CONFIG/config.json" ]; then echo "refused: $DOCKER_CONFIG/config.json exists" >&2; exit 1; fi
+          echo "no registry credential on the runner"
+      - name: forgesched-nativecontainer-docker.test.py (H1/H7, published harness-free worker and verifier images)
+        env:
+          WF_REQUIRE_DOCKER: "1"
+          WF_DOCKER_SOCKET: /var/run/docker.sock
+          WF_DOCKER_PROFILE: linux-rootful
+        run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/forgesched-nativecontainer-docker.test.py
+      - name: forgeworker-docker.test.py X1-X9 (controlled egress, I11/I11a/I12a-c, pinned published enforcement image, rootful)
+        # independent of H1/H7: it still runs (and reports) when that step failed, never when the job was cancelled, and
+        # never unless the no-credential check above passed
+        if: (success() || failure()) && steps.nocred.outcome == 'success'
+        env:
+          WF_REQUIRE_DOCKER: "1"
+          WF_DOCKER_SOCKET: /var/run/docker.sock
+          WF_DOCKER_PROFILE: linux-rootful
+          WF_DOCKER_LABEL: GitHub-hosted ubuntu-24.04-arm, rootful dockerd (CI)
+          WF_DOCKER_EGRESS_IMAGE: published
+          WF_ONLY: X
+        run: uv run --managed-python --python 3.13 python wellforge-plugin/scripts/tests/forgeworker-docker.test.py
+
   # WF-009 T11: the headless runner end to end (specs/20261211-headless-runner, AC-1.1-AC-10.1). A real `serve` process (real store,
   # gateway socket, scheduler, supervisor), real WF-008A controllers, real git and the fake execution adapter, on BOTH backends: the
   # container backend against this rootful dockerd (the suite builds its own labelled worker image and removes everything it labelled),
@@ -1908,6 +2078,17 @@ jobs:
       # sha256). Ephemeral runner only; nothing is stubbed and the rigor tier is not lowered.
       - name: Provision the real native gate's pinned toolchain into /usr/local (ephemeral runner only)
         run: bash scripts/tests/ci-realgate-tools.sh
+      # WF-008C I13: the trusted history verifier (adapters/history-verifier-image/verify.py) and the runner's half
+      # (forgesched/historyverify.py), H2-H6 and H8, with the pinned betterleaks just provisioned (its absence fails here).
+      - name: forgesched-historyverify.test.py (trusted history verifier, real betterleaks 1.9.0)
+        env:
+          WF_BETTERLEAKS: /usr/local/bin/betterleaks
+          WF_REQUIRE_BETTERLEAKS: "1"
+        run: uv run --managed-python --python 3.13 --with pyyaml python wellforge-plugin/scripts/tests/forgesched-historyverify.test.py
+      # WF-008C I13-P1: the supervisor wiring for native on container (three-way gate-runtime admission, delegated gates, the
+      # verifier's fenced attempt, the bound verdict in the gate step); its real-daemon H1/H7 half is wf008c-arm64-integration.
+      - name: forgesched-nativecontainer.test.py (native on container through the supervisor, I13-P1)
+        run: uv run --managed-python --python 3.13 --with pyyaml python scripts/tests/forgesched-nativecontainer.test.py
       - name: forgesched-scenarios.test.py (container on rootful dockerd, then host)
         env:
           WF_REQUIRE_REAL_GATE: "1"
@@ -1940,6 +2121,38 @@ jobs:
         env:
           WF_REQUIRE_CLAUDE_CLI: "1"
         run: WF_CLAUDE_CLI="$RUNNER_TEMP/cc/node_modules/.bin/claude" python3 scripts/tests/claude-code-settings-boundary.test.py
+
+  claude-code-apikey-limits:
+    name: Claude Code API-key mode limits (pinned official linux-arm64 CLI, fake API through a CONNECT proxy)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # WF-008C integration.md §3.1, the verification before G2. The pinned OFFICIAL binary (the lock's URL; the test refuses
+      # any other size or sha256) runs in the bootstrap's api-key-container environment against a fake Messages API reached
+      # only through a local CONNECT proxy that admits api.anthropic.com:443. No model, no credential: the key is synthetic and
+      # no secret of this repository is exposed to the job. It measures the request count per --max-turns, the output-token
+      # cap, the deadline kill, the key's only header and the hosts contacted.
+      - name: Download the pinned official binary (temp dir; checked by the test)
+        run: |
+          set -eu
+          URL="$(python3 -c 'import json; print(json.load(open("adapters/worker-image-claude/harness.lock.json"))["binary"]["url"])')"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 -o "$RUNNER_TEMP/claude" "$URL"
+          chmod 0755 "$RUNNER_TEMP/claude"
+      - name: Measured limits of the container API-key mode
+        env:
+          WF_REQUIRE_CLAUDE_CLI: "1"
+        run: WF_CLAUDE_CLI="$RUNNER_TEMP/claude" python3 scripts/tests/claude-code-apikey-limits.test.py
+      # WF-008C §7.35 part b: the same pinned CLI on the shapes of round 11 (parallel tool calls; a review in a workspace
+      # built by WF-008A's provisioning at the scheduler's review depth, whose base diff the simulated provider receives;
+      # the fixture judged by provenance; model responses vs num_turns). umask 022: the node's path checks refuse
+      # group-writable directories.
+      - name: D7 rehearsal on the pinned CLI (simulated provider)
+        run: umask 022 && WF_CLAUDE_CLI="$RUNNER_TEMP/claude" python3 scripts/tests/wf008c-d7-rehearsal-cli.py
 
   forgeworker-docker-rootless:
     name: forgeworker real Docker (Linux, rootless dockerd as the runner user)
@@ -2106,7 +2319,7 @@ jobs:
           rm -f /tmp/docker-apt-key.asc
           echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | sudo tee /etc/apt/sources.list.d/docker-ce.list
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends docker-ce-rootless-extras uidmap slirp4netns dbus-user-session
+          sudo apt-get install -y --no-install-recommends docker-ce-rootless-extras uidmap slirp4netns dbus-user-session nftables
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo mkdir -p /etc/systemd/system/user@.service.d
           printf '[Service]\nDelegate=cpu cpuset io memory pids\n' | sudo tee /etc/systemd/system/user@.service.d/delegate.conf
@@ -2120,6 +2333,25 @@ jobs:
           ls -ld /opt; getfacl -p /opt || true; ls -ld /etc/systemd/user /etc/tmpfiles.d || true
           # the runner's own rootful dockerd is left alone: the node has its own rootless one, and the canary fixture is pulled into that one
           systemctl is-active docker || true
+      # WF-008C §7.62/§7.63: D1 requires /etc/resolv.conf to name the systemd-resolved stub alone. The hosted runner image
+      # changed to list a local DNS proxy and a cloud resolver beside it; this ephemeral runner is made what an administrator's
+      # node is (the stub file), as the other prerequisites above. The original is kept for the real negative control; only
+      # the nameserver count is printed (no addresses). The guard's own check is unchanged.
+      - name: Administrator prerequisite (resolv.conf is the systemd-resolved stub alone)
+        run: |
+          set -eu
+          sudo cp -L /etc/resolv.conf "$RUNNER_TEMP/resolv.conf.runner"
+          echo "runner image resolv.conf: $(grep -c '^nameserver' "$RUNNER_TEMP/resolv.conf.runner") nameserver line(s); stub listed: $(grep -cx 'nameserver 127.0.0.53' "$RUNNER_TEMP/resolv.conf.runner")"
+          test -s /run/systemd/resolve/stub-resolv.conf
+          sudo ln -sfn ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+          test "$(grep '^nameserver' /etc/resolv.conf)" = "nameserver 127.0.0.53"
+          resolvectl dns >/dev/null && echo "resolved upstreams: $(resolvectl dns | grep -c ':.*[0-9a-f]') link(s) with servers"
+          getent ahosts github.com >/dev/null && echo "resolution through the stub: ok"
+      # WF-008C D1 amendment (2026-12-22): the egress guard's ruleset in the REAL kernel, before the install loads its own:
+      # the real `nft -j` listing must pass the structure judge, the UDP canaries are refused and counted by their own rules,
+      # the matched uid and both ends of its subordinate range get EPERM (the next uid and root do not), the full verify passes
+      - name: forgenode-egressguard.test.py (real nft, root)
+        run: sudo env WF_EGRESS_GUARD_REAL=1 WF_EGRESS_GUARD_RUNNER_RESOLV="$RUNNER_TEMP/resolv.conf.runner" python3 -I -B wellforge-plugin/scripts/tests/forgenode-egressguard.test.py
       - name: forgenode-linux-e2e.sh
         run: scripts/tests/forgenode-linux-e2e.sh 2>&1 | tee "$RUNNER_TEMP/e2e.log"; exit "${PIPESTATUS[0]}"
       - name: Evidence lines
@@ -2132,6 +2364,138 @@ jobs:
         with:
           name: forgenode-linux-e2e-evidence
           path: ${{ runner.temp }}/e2e-evidence.txt
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # WF-008C track D: the installed-artifact acceptance. The REAL bundle (forge-node stage, linux/arm64, from this commit) is
+  # installed on this disposable runner (`install --acceptance-profile synthetic`), the published images pulled by digest with
+  # the job token, and the installed service's gateway takes synthetic native runs from the installed client as the operator:
+  # an authorized run closes accepted (gates, history verifier, in-worker digest probe `match`, egress probe through the
+  # per-run relay, A1 consumed), then restart, cancel, relay loss, a worker tamper probe, each wiring piece removed and
+  # restored, and credential revocation with the service up. Only the model is replaced (the shipped synthetic adapter); no
+  # provider is reached. The node-side driver is the G1 guest driver (specs/20261211-controlled-egress/g1/g1-guest.sh).
+  forgenode-installed-acceptance:
+    name: forge-node installed-artifact acceptance (linux/arm64, installed service, synthetic adapter)
+    # the private images are never pulled for a pull request from a fork (as wf008c-arm64-integration)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 330
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Administrator prerequisites (as forgenode-linux-e2e; the driver's prereq phase repeats and records them)
+        run: |
+          set -eux
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /tmp/docker-apt-key.asc
+          test "$(gpg --show-keys --with-colons /tmp/docker-apt-key.asc | awk -F: '$1=="fpr"{print $10; exit}')" = 9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+          sudo install -m 0644 /tmp/docker-apt-key.asc /etc/apt/keyrings/docker.asc
+          rm -f /tmp/docker-apt-key.asc
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | sudo tee /etc/apt/sources.list.d/docker-ce.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends docker-ce-rootless-extras uidmap slirp4netns dbus-user-session nftables
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo mkdir -p /etc/systemd/system/user@.service.d
+          printf '[Service]\nDelegate=cpu cpuset io memory pids\n' | sudo tee /etc/systemd/system/user@.service.d/delegate.conf
+          sudo systemctl daemon-reload
+          ls -ld /opt; getfacl -p /opt || true
+          sudo chmod 0755 /opt
+          sudo setfacl -b -k /opt
+          ls -ld /opt; getfacl -p /opt || true; ls -ld /etc/systemd/user /etc/tmpfiles.d || true
+          # The arm runner image (never used for a node install before) carries ACLs where the x86 one has none (/opt above,
+          # /home). Every ancestor the installed node's protected paths and the staging copy hang from is audited, printed, and
+          # made what an administrator's base system is (root-owned, no ACL, not group/other-writable): ephemeral runner only;
+          # no product check changes. The printed lines are the evidence of what the image carried.
+          for d in / /usr /usr/lib /usr/local /usr/bin /etc /etc/systemd /etc/systemd/system /var /var/lib /run /opt; do
+            [ -d "$d" ] || continue
+            if [ -n "$(getfacl -s -p "$d" 2>/dev/null)" ] || [ -n "$(find "$d" -maxdepth 0 \( -perm -g=w -o -perm -o=w \) ! -perm -1000 2>/dev/null)" ] \
+               || [ "$(stat -c %u "$d")" != 0 ]; then
+              echo "::warning::runner image: $d is $(stat -c '%A %U:%G' "$d")$(getfacl -s -p "$d" >/dev/null 2>&1 && [ -n "$(getfacl -s -p "$d")" ] && echo ' with an ACL'); normalising"
+              sudo setfacl -b -k "$d"; sudo chmod go-w "$d"; sudo chown root:root "$d"
+            fi
+            echo "ok: $(stat -c '%A %U:%G %n' "$d")"
+          done
+          systemctl is-active docker || true
+      # WF-008C §7.62/§7.63: D1 requires /etc/resolv.conf to name the systemd-resolved stub alone. The hosted runner image
+      # changed to list a local DNS proxy and a cloud resolver beside it; this ephemeral runner is made what an administrator's
+      # node is (the stub file), as the other prerequisites above. The original is kept for the real negative control; only
+      # the nameserver count is printed (no addresses). The guard's own check is unchanged.
+      - name: Administrator prerequisite (resolv.conf is the systemd-resolved stub alone)
+        run: |
+          set -eu
+          sudo cp -L /etc/resolv.conf "$RUNNER_TEMP/resolv.conf.runner"
+          echo "runner image resolv.conf: $(grep -c '^nameserver' "$RUNNER_TEMP/resolv.conf.runner") nameserver line(s); stub listed: $(grep -cx 'nameserver 127.0.0.53' "$RUNNER_TEMP/resolv.conf.runner")"
+          test -s /run/systemd/resolve/stub-resolv.conf
+          sudo ln -sfn ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+          test "$(grep '^nameserver' /etc/resolv.conf)" = "nameserver 127.0.0.53"
+          resolvectl dns >/dev/null && echo "resolved upstreams: $(resolvectl dns | grep -c ':.*[0-9a-f]') link(s) with servers"
+          getent ahosts github.com >/dev/null && echo "resolution through the stub: ok"
+      - name: Stage, install, credential, catalogue and adapters
+        run: |
+          set -euo pipefail
+          G=specs/20261211-controlled-egress/g1/g1-guest.sh
+          for p in stage prereq install k1 catalogue predoctor; do
+            sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_RUN_ID,GITHUB_WORKSPACE bash "$G" "$p"
+          done
+      - name: Pull the pinned images (job token on stdin only)
+        env:
+          # The credential-ingress boundary: Actions can hand a secret to a step only through the step's environment. CI run
+          # 49280151093 found it, raw, in two live processes during the leak search: this step's shell and the `sudo` of a
+          # `printf | sudo` pipeline (sudo keeps the environment it was started with, whatever it passes on). Now the shell
+          # `exec`s `env -u` (the token and actor removed) into sudo, so no process that lives while the product pulls has
+          # it in its environment or argv; the token reaches the driver on stdin through a process substitution whose
+          # printf exits once its ~100 bytes are in the pipe. The only exposure left is transient and before any product
+          # process: this shell, `env` and that printf, for milliseconds (documented in g1/RUNBOOK.md, apart from the
+          # product's credential-delivery guarantees). The driver's leak search still covers every live process.
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          exec env -u TOKEN -u ACTOR sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_RUN_ID \
+            bash specs/20261211-controlled-egress/g1/g1-guest.sh images < <(printf '%s\n%s\n' "$ACTOR" "$TOKEN")
+      - name: Register, then the installed-node runs (run, restart, cancel, enforcement, resolver, guard, tamper, wiring, K7, final, revoke)
+        run: |
+          set -euo pipefail
+          G=specs/20261211-controlled-egress/g1/g1-guest.sh
+          # register, a1 and run are prerequisites (abort on failure); the later phases each need only `run`, so one failing
+          # phase does not hide the others: every phase runs, a failed one is reported, and the step fails at the end
+          for p in register a1 run; do
+            sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_RUN_ID bash "$G" "$p"
+          done
+          rc=0
+          for p in harness restart cancel enforcement resolver guard tamper wiring k7 final revoke; do
+            sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_RUN_ID bash "$G" "$p" || { echo "::error::phase $p failed"; rc=1; }
+          done
+          exit "$rc"
+      - name: Evidence (fails on any FAIL line)
+        if: always()
+        run: |
+          set -euo pipefail
+          # round 8: before anything is torn down, open runs are cancelled and every run's reconciliation reported (wrapup);
+          # each run's diagnostics (evidence/diag/<phase>-<run>: whole status, diag.json, service and daemon logs, container
+          # lifecycle, provenance; bounded, searched for secrets in the job) are uploaded with the evidence
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_RUN_ID bash specs/20261211-controlled-egress/g1/g1-guest.sh wrapup || true
+          mkdir -p "$RUNNER_TEMP/installed-acceptance-diag"
+          if sudo test -d /var/lib/wf-g1/evidence/diag; then
+            sudo tar -C /var/lib/wf-g1/evidence -cf - diag | tar -C "$RUNNER_TEMP/installed-acceptance-diag" -xf -
+          fi
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_RUN_ID bash specs/20261211-controlled-egress/g1/g1-guest.sh summary \
+            > "$RUNNER_TEMP/installed-acceptance-evidence.txt" 2>&1 || true
+          { echo '### forge-node installed-artifact acceptance'; echo; echo '```'; cat "$RUNNER_TEMP/installed-acceptance-evidence.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          n="$(grep -c '^G1-EVIDENCE [^ ]* FAIL ' "$RUNNER_TEMP/installed-acceptance-evidence.txt" || true)"
+          grep -q '^G1-EVIDENCE [^ ]* PASS ' "$RUNNER_TEMP/installed-acceptance-evidence.txt" || { echo "::error::no evidence recorded"; exit 1; }
+          [ "$n" = 0 ] || { echo "::error::$n FAIL line(s) in the installed-node evidence"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: forgenode-installed-acceptance-evidence
+          path: |
+            ${{ runner.temp }}/installed-acceptance-evidence.txt
+            ${{ runner.temp }}/installed-acceptance-diag
           if-no-files-found: ignore
           retention-days: 30
 
@@ -2528,6 +2892,7 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - adapter-smoke
+      - claude-code-apikey-limits
       - claude-code-settings-boundary
       - cli
       - evals-preflight
@@ -2546,6 +2911,8 @@ jobs:
       - forgesched-scenarios
       - forgenode-bundle-digest
       - forgenode-linux-e2e
+      - forgenode-installed-acceptance
+      - wf008c-arm64-integration
       - subdir-release
       - subdir-isolation
       - skill-examples

@@ -764,6 +764,27 @@ class RunRepo:
             sha = self._commit(s, g, tree, head_sha, (OVERLAY_SUBJECT + "\n").encode(), _check_date(ts))
             return self._publish_into_repo(s, g, sha, "ephemeral")
 
+    def import_input(self, git_dir, names):
+        """WF-008C I13: an EPHEMERAL, parentless data commit built by the runner (`historyverify.input_repository`) brought into
+        repo.git, so a WF-008A attempt (whose store and source are repo.git) can be provisioned from it. Its HEAD must be one
+        commit with no parent whose tree is exactly the regular files `names`. Anchored at `refs/wf/ephemeral/<sha>`."""
+        with _Scratch(self.tmp) as s:
+            head = self._rev(s, git_dir, "HEAD^{commit}")
+            if head is None:
+                raise _refuse("unknown_input", "the data commit has no HEAD")
+            raw = self._run(s, git_dir, ["cat-file", "commit", head])
+            if any(line.startswith(b"parent ") for line in raw.split(b"\n\n", 1)[0].split(b"\n")):
+                raise _refuse("bad_input", "the data commit has a parent")
+            rows = self._ls_tree(s, git_dir, head + "^{tree}")
+            if sorted((m, t, n) for m, t, _o, n in rows) != sorted(("100644", "blob", n.encode()) for n in names):
+                raise _refuse("bad_input", "the data commit holds other than %s" % sorted(names))
+            self._check_repo()
+            ref = "refs/wf/ephemeral/%s" % head
+            self._fetch(s, self.path, self._url(git_dir), "HEAD", ref)
+            if self._rev(s, self.path, ref + "^{commit}") != head:
+                raise _failed("fetch_back", "the data commit did not reach repo.git")
+            return head
+
     def publish(self, run_id, sha):
         """Expose `sha` as `refs/heads/wf/<run_id>` in repo.git (the operator fetches it)."""
         check_run_id(run_id)
@@ -820,6 +841,36 @@ class RunRepo:
         except BaseException:
             shutil.rmtree(path, ignore_errors=True)
             raise
+
+    def preparation_delta(self, base, prep, path):
+        """WF-008C §7.39: what the commits `base..prep` change, read from repo.git only. -> (commit count, the
+        `--name-status` lines of base..prep, the added lines and the removed lines of `path` in that range: unified diff
+        with no context, hunk content only). `base` must be an ancestor of `prep` (`not_descendant`)."""
+        _check_sha(base, "base")
+        _check_sha(prep)
+        self._check_repo()
+        with _Scratch(self.tmp) as s:
+            for x in (base, prep):
+                if self._rev(s, self.path, x + "^{commit}") != x:
+                    raise _refuse("unknown_commit", "a commit is not in repo.git")
+            rc, _ = self._run(s, self.path, ["merge-base", "--is-ancestor", base, prep], ok=(0, 1))
+            if rc != 0:
+                raise _refuse("not_descendant", "base is not an ancestor of the preparation")
+            n = int(self._run(s, self.path, ["rev-list", "--count", "%s..%s" % (base, prep)]).strip() or b"0")
+            ns = self._run(s, self.path, ["diff", "--name-status", "--no-renames", base, prep]).decode("utf-8", "replace")
+            d = self._run(s, self.path, ["diff", "-U0", "--no-renames", "--no-color", base, prep, "--", path]).decode(
+                "utf-8", "replace")
+        added, removed, in_hunk = [], [], False
+        for ln in d.splitlines():
+            if ln.startswith("diff --git "):
+                in_hunk = False
+            elif ln.startswith("@@"):
+                in_hunk = True
+            elif in_hunk and ln.startswith("+"):
+                added.append(ln[1:])
+            elif in_hunk and ln.startswith("-"):
+                removed.append(ln[1:])
+        return n, [x for x in ns.splitlines() if x], added, removed
 
     def depth_between(self, base, sha):
         """The number of commits in `base..sha` (0 when equal); `base` must be an ancestor of `sha`."""

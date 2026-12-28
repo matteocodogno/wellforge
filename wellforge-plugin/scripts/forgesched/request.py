@@ -80,9 +80,10 @@ IDENTITY_FIELDS = ("uid", "user", "caller")
 PROFILES = ("full", "native")
 RIGORS = ("mvp", "production")
 RISKS = ("low", "standard", "critical")
-ADAPTERS = ("fake", "claude-code")
+ADAPTERS = ("fake", "claude-code", "synthetic-acceptance")   # forgesched.acceptance.NAME: offered only on a synthetic node
 BACKENDS = ("host", "container")
-NETWORK_POLICIES = ("unrestricted", "none", "run-local")
+NETWORK_POLICIES = ("unrestricted", "none", "run-local", "controlled-egress")
+EGRESS_POLICY = "controlled-egress"      # WF-008C: names a protected-catalogue profile (envelope.egress_profile); container only
 EFFECT_SCOPES = ("workspace", "external")
 DEFAULT_TOOLS = ("Read", "Glob", "Grep", "Edit", "Write")
 BUDGET_DEFAULTS = {"run_wall_s": 3600, "attempt_timeout_s": 1200, "max_attempts": 2, "max_remediation": 1,
@@ -111,6 +112,7 @@ _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$")
 _VERIFY = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,99}$")
 _FULL_SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+_EGRESS_PROFILE = re.compile(r"\A[a-z][a-z0-9-]{0,47}\Z")   # the WF-008A catalogue's profile grammar
 _STEP = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
@@ -120,11 +122,20 @@ _FS = None
 
 
 def forge_state():
+    """forge-state.py next to this package. Missing or unloadable (a broken install): `plan_not_executable`, reason
+    `forge_state_unavailable`, structured and journaled like every refusal, never an unhandled error that drops the
+    operator's connection without a reply (WF-008C track D: found by the installed-bundle acceptance)."""
     global _FS
     if _FS is None:
-        sp = importlib.util.spec_from_file_location("wf_forge_state", os.path.join(_SCRIPTS, "forge-state.py"))
-        mod = importlib.util.module_from_spec(sp)
-        sp.loader.exec_module(mod)
+        path = os.path.join(_SCRIPTS, "forge-state.py")
+        try:
+            sp = importlib.util.spec_from_file_location("wf_forge_state", path)
+            mod = importlib.util.module_from_spec(sp)
+            sp.loader.exec_module(mod)
+        except Exception as e:  # noqa: BLE001 - an install without its workflow state engine admits nothing
+            raise SchedError("plan_not_executable", "the workflow state engine %s cannot be loaded (%s): the installed "
+                             "release is incomplete; run `forge-node verify`, then reinstall the release" % (path, type(e).__name__),
+                             {"reason": "forge_state_unavailable", "path": path}) from None
         _FS = mod
     return _FS
 
@@ -228,12 +239,23 @@ def parse_request(raw):
     out["scope"] = {"paths": _list(s.get("paths", []), "scope.paths", _glob),
                     "resources": _list(s.get("resources", []), "scope.resources",
                                        lambda v, f: _str(v, f, pattern=_NAME, max_len=100))}
-    e = _obj(r["envelope"], "envelope", ("backend", "network_policy", "effect_scope"), ("backend",))
+    e = _obj(r["envelope"], "envelope", ("backend", "network_policy", "effect_scope", "egress_profile"), ("backend",))
     out["envelope"] = {"backend": _str(e["backend"], "envelope.backend", enum=BACKENDS),
                        "network_policy": _str(e.get("network_policy", "none"), "envelope.network_policy",
                                               enum=NETWORK_POLICIES),
                        "effect_scope": _str(e.get("effect_scope", "workspace"), "envelope.effect_scope",
                                             enum=EFFECT_SCOPES)}
+    # WF-008C: controlled-egress names ONE catalogue profile (never a destination list), and only it carries one; the profile is
+    # part of the envelope, so the approval scope digest (scope_digest) covers it. The host backend cannot enforce it.
+    if out["envelope"]["network_policy"] == EGRESS_POLICY:
+        if "egress_profile" not in e:
+            raise _invalid("envelope.egress_profile", "controlled-egress names a catalogue profile")
+        out["envelope"]["egress_profile"] = _str(e["egress_profile"], "envelope.egress_profile", pattern=_EGRESS_PROFILE, max_len=48)
+        if out["envelope"]["backend"] != "container":
+            raise _invalid("envelope.backend", "controlled-egress is enforced only by the container backend",
+                           reason_code="egress_needs_container")
+    elif "egress_profile" in e:
+        raise _invalid("envelope.egress_profile", "only a controlled-egress envelope names an egress profile")
     b = _obj(r.get("budgets", {}), "budgets", tuple(BUDGET_DEFAULTS))
     budgets = dict(BUDGET_DEFAULTS, **b)
     _int(budgets["run_wall_s"], "budgets.run_wall_s", 1, MAX_RUN_WALL_S)
@@ -535,31 +557,93 @@ def check_envelope(node_profile, envelope, kinds):
                          dict(base, reason="envelope_unsupported", refusal_code=code, task_kind=kind, requested=requested))
 
 
-NATIVE_HISTORY_BACKENDS = ("host",)   # D-NATCONT-1: where a native gate attempt receives the base's whole history
+def egress_capability(cfg):
+    """The node's controlled-egress capability `{available, reason, profiles, enforcement_image_id}`, from the probe the node
+    service injects (`Config.egress`; forgenode.egress.check). No probe, a probe that fails or answers anything else: unavailable
+    - never assumed."""
+    probe = getattr(cfg, "egress", None)
+    if probe is None:
+        return {"available": False, "reason": "egress_not_configured", "profiles": [], "enforcement_image_id": None}
+    try:
+        cap = probe()
+    except Exception as e:  # noqa: BLE001 - a probe that cannot answer is an unavailable capability
+        return {"available": False, "reason": "egress_probe_failed:%s" % type(e).__name__, "profiles": [],
+                "enforcement_image_id": None}
+    if not isinstance(cap, dict) or cap.get("available") is not True or not isinstance(cap.get("profiles"), (list, tuple)) \
+            or not isinstance(cap.get("enforcement_image_id"), str):
+        why = cap.get("reason") if isinstance(cap, dict) else None
+        return {"available": False, "reason": why[:200] if isinstance(why, str) and why else "egress_unavailable", "profiles": [],
+                "enforcement_image_id": None}
+    return {"available": True, "reason": None, "profiles": [p for p in cap["profiles"] if isinstance(p, str)],
+            "enforcement_image_id": cap["enforcement_image_id"]}
 
 
-def check_native_history(req):
+def check_egress_capability(cfg, envelope):
+    """WF-008C (T8/T9): a controlled-egress envelope is accepted only when the node says the capability is available, the profile
+    is in its protected catalogue, and the enforcement image the node verified is the one this scheduler launches. Refused
+    `harness_unavailable` (AC-5.1's code for an envelope this node cannot run), before anything is written."""
+    cap = egress_capability(cfg)
+    base = {"stage": "submit", "network_policy": EGRESS_POLICY, "egress_profile": envelope.get("egress_profile")}
+    if not cap["available"]:
+        raise SchedError(ENVELOPE_REFUSAL, "controlled egress is not available on this node (%s)" % cap["reason"],
+                         dict(base, reason="egress_unavailable", capability_reason=cap["reason"]))
+    if envelope.get("egress_profile") not in cap["profiles"]:
+        raise SchedError(ENVELOPE_REFUSAL, "egress profile %s is not in this node's catalogue" % envelope.get("egress_profile"),
+                         dict(base, reason="egress_profile_unknown", profiles=sorted(cap["profiles"])))
+    eimg = ((getattr(cfg, "container", None) or {}).get("egress_image") or {}).get("image_id")
+    if eimg != cap["enforcement_image_id"]:
+        raise SchedError(ENVELOPE_REFUSAL, "the configured enforcement image is not the one the node verified",
+                         dict(base, reason="egress_image_mismatch"))
+
+
+# D-NATCONT-1, replaced by I13 (WF-008C amendment I13-P1): host gates judge the base's whole history; container gates delegate
+# it to the trusted history verifier, so native on container is accepted only where that verifier is usable (below)
+NATIVE_HISTORY_BACKENDS = ("host", "container")
+VERIFIED_HISTORY_BACKENDS = ("container",)
+
+
+def native_history_verifier(cfg):
+    """None when this node can run the trusted history verifier (the library pin is published and the node's container config
+    names exactly that image), else why not. Read at submit; the supervisor re-checks it, three-way, before every gate."""
+    from . import historyverify as HV
+    try:
+        pub = HV.require_published()
+    except SchedError:
+        return "history_verifier_unpublished"
+    img = ((getattr(cfg, "container", None) or {}).get("history_verifier_image") or {})
+    if img.get("image_id") != pub["image_id"]:
+        return "history_verifier_not_configured"
+    return None
+
+
+def check_native_history(req, cfg=None):
     """D-NATCONT-1 (AC-5.1): refuse `profile: native` on a backend whose workers never receive the authorized base's whole
     history. The native gate judges that history (the spec's first commit, work before base, the full-history secret scan);
     WF-008A gives an isolated (container) worker a depth-1 source bundle, and that is deliberately not widened here. Checked
     first, from the request alone: before the base is fetched, before any row, readiness or credential. Dispatch keeps its
     own layers, unchanged: WF-008A refuses a harness config directory on the container backend (harness_config_host_only,
     so the Claude Code adapter never starts there) and the shipped native gate refuses incomplete history
-    (history_incomplete). The trusted history-verification architecture is a separate decision (WF-008C)."""
+    (history_incomplete). WF-008C I13 replaces the refusal on the container backend where the trusted history verifier is
+    usable (`native_history_verifier`): there the gates delegate every history-dependent check to it; elsewhere, and on any
+    other backend, native stays refused (`verifier` names why)."""
     backend = req["envelope"]["backend"]
-    if req["profile"] == "native" and backend not in NATIVE_HISTORY_BACKENDS:
+    why = None
+    if req["profile"] == "native" and backend in VERIFIED_HISTORY_BACKENDS:
+        why = native_history_verifier(cfg)
+    if req["profile"] == "native" and (backend not in NATIVE_HISTORY_BACKENDS or why):
         raise SchedError("verification_unavailable",
                          "the native profile cannot be verified on the %s backend: its workers receive a depth-1 history, "
                          "and the native gate needs the authorized base's whole history. Submit with envelope.backend "
                          "host, or use the full profile" % backend,
                          {"stage": "submit", "reason": "native_history_unavailable", "profile": "native",
-                          "backend": backend, "supported_backends": list(NATIVE_HISTORY_BACKENDS)})
+                          "backend": backend, "supported_backends": list(NATIVE_HISTORY_BACKENDS),
+                          **({"verifier": why} if why else {})})
 
 
 def _submit_checked(store, cfg, req, digest, caller_uid, adapters, spec_reader, clock, fetch_base=None,
                     node_profile=None):
     # 1b. D-NATCONT-1: a native request the envelope's backend cannot verify, before anything else is touched
-    check_native_history(req)
+    check_native_history(req, cfg)
     # 2. base, present in `repo` and fetched into the run repository (hardened)
     if not _FULL_SHA.match(req["base"]):
         raise SchedError("base_invalid", "base must be a full lowercase commit sha (40 or 64 hex)", {"base": req["base"]})
@@ -612,6 +696,13 @@ def _submit_checked(store, cfg, req, digest, caller_uid, adapters, spec_reader, 
     except Exception as e:  # noqa: BLE001 - an adapter that cannot say what it does runs nothing
         raise SchedError("harness_unavailable", "adapter %s capabilities failed: %s" % (name, type(e).__name__),
                          {"adapter": name}) from None
+    if (getattr(adapter, "__dict__", None) or {}).get("credential_mode") == "api-key-container" and (
+            req["envelope"]["backend"] != "container" or req["envelope"]["network_policy"] != EGRESS_POLICY
+            or getattr(cfg, "session", "runner") != "scheduler"):
+        # WF-008C §3.1: never reached by fallback; only isolated, under controlled egress, on an autonomous node (A1)
+        raise SchedError("harness_unavailable", "adapter %s runs its container API-key mode only on an autonomous node's "
+                         "container backend under controlled-egress" % name,
+                         {"adapter": name, "reason": "api_key_container_not_isolated"})
     built = dispatch.build_tasks(plan, req["profile"], req, caps)
     approval_refs = set(built.approvals)
     unknown = [g for g in req["preauthorized"] if g not in approval_refs]
@@ -624,6 +715,8 @@ def _submit_checked(store, cfg, req, digest, caller_uid, adapters, spec_reader, 
                          {"backend": req["envelope"]["backend"], "available": list(cfg.backends)})
     check_envelope(node_profile if node_profile is not None else _node_profile(cfg), req["envelope"],
                    [s["kind"] for s in built.specs.values()])
+    if req["envelope"]["network_policy"] == EGRESS_POLICY:
+        check_egress_capability(cfg, req["envelope"])
     try:
         ready = adapter.readiness(None)
     except Exception as e:  # noqa: BLE001

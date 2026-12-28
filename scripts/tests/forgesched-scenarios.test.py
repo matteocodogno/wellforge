@@ -110,8 +110,9 @@ class NotApplicable(Exception):
 
 
 def need_native(ctx):
-    """D-NATCONT-1: submit refuses `profile: native` on the container backend (verification_unavailable /
-    native_history_unavailable; s16 asserts it), so a scenario whose subject is a native run does not apply there. Its subject is
+    """D-NATCONT-1/I13: submit refuses `profile: native` on the container backend unless the trusted history verifier is usable
+    (verification_unavailable / native_history_unavailable; s16 asserts it; this rig configures none), so a scenario whose subject
+    is a native run does not apply there. Its subject is
     covered on the host backend; the refusal itself is the container's evidence."""
     if ctx.backend == "container":
         raise NotApplicable("native runs are refused on the container backend at submit (D-NATCONT-1, asserted by s16)")
@@ -1299,7 +1300,8 @@ def s15_real_native_gate(ctx):
 
 @scenario
 def s16_native_container_refused(ctx):
-    """D-NATCONT-1 (AC-5.1, AC-2.2): a native request on the container backend is refused at submit with verification_unavailable /
+    """D-NATCONT-1 / I13 (AC-5.1, AC-2.2): without a usable trusted history verifier (this rig configures none; the published image
+    is required) a native request on the container backend is refused at submit with verification_unavailable /
     native_history_unavailable, journaled, before anything exists: no run, task or attempt, no worker container, no network; full on
     the container backend and native on the host backend are unaffected."""
     if ctx.backend != "container":
@@ -1310,9 +1312,11 @@ def s16_native_container_refused(ctx):
     for pol in ("none", "run-local", "unrestricted"):
         rc, rep = submit(ctx, ctx.rig.request("s16 native on container", paths=("src/s16/**",), network_policy=pol))
         d = rep.get("detail") or {}
-        C.check("s16 native + container + %s: refused verification_unavailable / native_history_unavailable, journaled" % pol,
-                (rc, rep.get("ok"), rep.get("error"), d.get("reason"), d.get("backend"), rep.get("journaled")),
-                (1, False, "verification_unavailable", "native_history_unavailable", "container", True))
+        C.check("s16 native + container + %s: refused verification_unavailable / native_history_unavailable, journaled, the "
+                "missing verifier named" % pol,
+                (rc, rep.get("ok"), rep.get("error"), d.get("reason"), d.get("backend"), rep.get("journaled"),
+                 d.get("verifier") in ("history_verifier_unpublished", "history_verifier_not_configured")),
+                (1, False, "verification_unavailable", "native_history_unavailable", "container", True, True))
     C.check("s16 the three refusals are journaled", refusals(ctx.R)[-3:], ["verification_unavailable"] * 3)
     C.check("s16 nothing was created: no run, no attempt, no worker container",
             (len(ctx.R.runs()), ctx.R.query("SELECT count(*) AS n FROM attempts")[0]["n"],

@@ -108,7 +108,7 @@ def replay_ok(w, desc, run_id=None):
 
 # ══ 1. the schema: version, tables, the v3 contract ══════════════════════════════════════════════
 w = T.World(ROOT, "schema")
-C.check("a new store is at schema version 3", (migrations.SCHEMA_VERSION, w.s.info()["schema_version"]), (3, 3))
+C.check("a new store is at schema version 4 (v3 and the additive v4)", (migrations.SCHEMA_VERSION, w.s.info()["schema_version"]), (4, 4))
 raw = w.raw()
 have = {r[0] for r in raw.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
 C.check("the ten v3 tables exist", sorted(have & set(T.V3_TABLES)), sorted(T.V3_TABLES))

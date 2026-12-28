@@ -42,6 +42,7 @@ from forgenode import proof as P  # noqa: E402
 from forgenode import secrets as S  # noqa: E402
 from forgenode import service as SV  # noqa: E402
 from forgenode.layout import EXIT_INTERNAL, EXIT_STOPPED, EXIT_TRANSIENT, Layout, staging_ids  # noqa: E402
+from forgenode.layout import systemd_credential_id as CID  # noqa: E402
 from forgeworker.errors import WorkerError  # noqa: E402
 from forgeworker.runtime import Continuity  # noqa: E402
 
@@ -137,8 +138,10 @@ class FakeRuntime:
         self.closed = True
 
 
-def cont(state="continuous", *reasons):
-    return Continuity(state, tuple(reasons))
+def cont(state="continuous", *reasons, epoch="canary-epoch-1"):
+    """A continuity answer; a continuous one has a running epoch canary unless `epoch=None` (WF-008C §7.58)."""
+    return Continuity(state, tuple(reasons), epoch=epoch if state == "continuous" else None,
+                      epoch_changed=(epoch is None) if state == "continuous" else None)
 
 
 class World:
@@ -191,11 +194,24 @@ def payload_fd(values):
     return r
 
 
+STORE_CLASSIC = {"reachable": True, "Driver": "overlay2", "DriverStatus": [["Backing Filesystem", "extfs"]],
+                 "ServerVersion": "29.10.2"}
+STORE_CONTAINERD = {"reachable": True, "Driver": "overlayfs", "DriverStatus": [["driver-type", "io.containerd.snapshotter.v1"]],
+                    "ServerVersion": "29.10.2"}
+STORE_DOWN = {"reachable": False, "error": "connect_failed"}
+
+
 class FakeSeams(SV.RealSeams):
     def __init__(self, world, *, env=None, findings=(), node=None, node_error=None, invocation_error=None,
                  binding_error=None, probes=None, stop_after=1, on_wait=None, closure_error=None, reopen_error=None,
-                 runtime_error=None, self_cred=None, runtime_id=None, target_fn=None):
+                 runtime_error=None, self_cred=None, runtime_id=None, target_fn=None, store=None, guard=None,
+                 rotations=None):
         self.w = world
+        self.rotations = list(rotations) if rotations is not None else None   # WF-008C §7.58: rotate_epoch results
+        # WF-008C D1 amendment: what egressguard.read_status answers (None = proven); a list is consumed in order, last kept
+        self.guard = guard
+        # the runtime's /info as forgenode.imagestore.observe returns it; a list is consumed in order, its last entry kept
+        self.store = store if store is not None else STORE_CLASSIC
         self.target_fn = target_fn
         svc = world.cfg["service"]
         self.self_cred = self_cred if self_cred is not None else {
@@ -240,6 +256,20 @@ class FakeSeams(SV.RealSeams):
             raise cur
         return cur
 
+    def egress_guard(self, uid):
+        self.calls.append(("egress_guard", uid))
+        self.guard_times = getattr(self, "guard_times", []) + [self.stop.clock.t]
+        cur = self.guard
+        if isinstance(cur, list):
+            cur = cur.pop(0) if len(cur) > 1 else cur[0]
+        return cur
+
+    def image_store(self, runtime):
+        self.calls.append(("image_store", runtime is self.runtime))
+        cur = self.store.pop(0) if isinstance(self.store, list) and len(self.store) > 1 else (
+            self.store[0] if isinstance(self.store, list) else self.store)
+        return dict(cur)
+
     def load_config(self, path):
         self.calls.append("load_config")
         return CF.load(path, owners=(0, EUID))
@@ -265,7 +295,7 @@ class FakeSeams(SV.RealSeams):
 
     def vault_from_directory(self, path, names):
         self.calls.append("vault_dir")
-        return S.Vault.from_credentials_directory(path, names=names)
+        return SV.RealSeams.vault_from_directory(path, names)      # the real seam (WF-008C: missing_ok)
 
     def load_node(self, state_dir):
         self.calls.append("load_node")
@@ -291,7 +321,19 @@ class FakeSeams(SV.RealSeams):
 
     def probe_runtime(self, runtime):
         self.probe_times.append(self.clock())
-        return self.probes.pop(0) if len(self.probes) > 1 else self.probes[0]
+        cur = self.probes.pop(0) if len(self.probes) > 1 else self.probes[0]
+        if isinstance(cur, BaseException):
+            raise cur
+        return cur
+
+    def rotate_epoch(self, runtime):
+        """WF-008C §7.58: `rotations` is a list of results (an exception is raised); default: a new epoch id."""
+        self.calls.append(("rotate_epoch", runtime is self.runtime))
+        rot = self.rotations or ["canary-epoch-2"]
+        cur = rot.pop(0) if len(rot) > 1 else rot[0]
+        if isinstance(cur, BaseException):
+            raise cur
+        return cur
 
     def stderr(self, text):
         self.lines.append(text)
@@ -385,21 +427,37 @@ C.check("macOS: a hand-off without the declared slot refuses credential_unavaila
         (EXIT_STOPPED, "credential_unavailable"))
 
 wl = World("linux")
+# WF-008C: a slot systemd did not load (never stored, or removed with `credential remove`) no longer stops the node: the
+# service reaches ready, names the slot in `credentials_missing`, logs it, and only the attempts that need it are refused
+# credential_unavailable (forgenode.wiring.vault_reader). Negative control: at dda62c7 both runs below end in phase
+# refused (credential_unavailable no_credentials_directory / missing), so the node exited and nothing else worked.
 code, sx = run(wl)
-C.check("Linux: no $CREDENTIALS_DIRECTORY with declared slots refuses credential_unavailable",
-        (code, wl.status()["code"], wl.status()["reason"]), (EXIT_STOPPED, "credential_unavailable", "no_credentials_directory"))
+C.check("Linux: no $CREDENTIALS_DIRECTORY (nothing stored): the service stays up, ready then stopping",
+        (code, wl.status()["phase"], wl.status()["code"]), (EXIT_STOPPED, "stopping", None))
+C.check("Linux: ... and names every declared slot missing, none loaded",
+        (wl.status()["credentials"], wl.status().get("credentials_missing")), ([], [SLOT]))
+C.true("Linux: ... and the log names the missing slot (never a value)",
+       any("credential" in ln and SLOT in ln for ln in sx.lines))
 C.check("Linux: CREDENTIALS_DIRECTORY is the only variable looked up", set(sx.environ.seen), {"CREDENTIALS_DIRECTORY"})
 creds = os.path.join(wl.root, "creds")
 os.makedirs(creds, mode=0o700)
 code, sx = run(wl, env={"CREDENTIALS_DIRECTORY": creds})
-C.check("Linux: a declared slot the service manager did not load refuses credential_unavailable",
-        (code, wl.status()["code"], wl.status()["reason"]), (EXIT_STOPPED, "credential_unavailable", "missing"))
-with open(os.path.join(creds, SLOT), "w") as f:
+C.check("Linux: a declared slot the service manager did not load (credential removed): ready, then stopping",
+        (code, wl.status()["phase"], wl.status().get("credentials_missing")), (EXIT_STOPPED, "stopping", [SLOT]))
+with open(os.path.join(creds, CID(SLOT)), "w") as f:
+    f.write("")
+os.chmod(os.path.join(creds, CID(SLOT)), 0o400)
+code, sx = run(wl, env={"CREDENTIALS_DIRECTORY": creds})
+C.check("Linux: a loaded but unusable slot (empty) still refuses credential_unavailable",
+        (code, wl.status()["phase"], wl.status()["code"]), (EXIT_STOPPED, "refused", "credential_unavailable"))
+os.chmod(os.path.join(creds, CID(SLOT)), 0o600)
+with open(os.path.join(creds, CID(SLOT)), "w") as f:
     f.write(VAL)
-os.chmod(os.path.join(creds, SLOT), 0o400)
+os.chmod(os.path.join(creds, CID(SLOT)), 0o400)
 code, sx = run(wl, env={"CREDENTIALS_DIRECTORY": creds, "HOME": "/elsewhere", "PATH": "/bin"})
 C.check("Linux: credentials loaded from the directory, ready, then stopping", (code, wl.status()["phase"]), (EXIT_STOPPED, "stopping"))
 C.check("Linux: the status lists the loaded names only", wl.status()["credentials"], [SLOT])
+C.check("Linux: nothing missing once the slot is stored (the key is absent)", "credentials_missing" in wl.status(), False)
 C.check("Linux: still only CREDENTIALS_DIRECTORY was looked up", set(sx.environ.seen), {"CREDENTIALS_DIRECTORY"})
 C.check("Linux: no service log reopen (journald)", called(sx, "reopen_logs"), False)
 
@@ -466,6 +524,72 @@ code, sx = run(wl, env=LENV, runtime_id=[{"ok": False, "processes": [BADROW], "b
                                          {"ok": False, "processes": [], "bad": [], "missing": ["containerd"]}])
 C.check("A20 runtime: a different finding in the second snapshot still refuses",
         (code, wl.status()["phase"], wl.status()["reason"]), (EXIT_STOPPED, "refused", "runtime_identity"))
+# WF-008C amendment: the runtime's EFFECTIVE image store, after A20 and before ready. Negative control: at 926cf07 the
+# service never asks, so a containerd-store runtime reaches ready there and these refusals do not happen.
+code, sx = run(wl, env=LENV)
+C.check("image store: a classic runtime -> ready, the capability named in the status file",
+        (code, wl.status()["phase"], (wl.status().get("capabilities") or {}).get("runtime_image_store")),
+        (EXIT_STOPPED, "stopping", "ok"))
+C.true("image store: asked of the OPENED registered runtime, after A20 and before ready",
+       ("image_store", True) in sx.calls
+       and max(i for i, c in enumerate(sx.calls) if isinstance(c, tuple) and c[0] == "runtime_identity")
+       < sx.calls.index(("image_store", True)))
+for desc, store, reason in (
+        ("the containerd image store", STORE_CONTAINERD, "containerd_snapshotter"),
+        ("a daemon that stays unreachable (re-asked once)", [STORE_DOWN, STORE_DOWN], "daemon_unreachable"),
+        ("a malformed /info", {"reachable": True, "Driver": "overlay2"}, "driver_status_missing"),
+        ("overlay2 whose DriverStatus names the snapshotter",
+         dict(STORE_CLASSIC, DriverStatus=[["Storage", "io.containerd.snapshotter.v1.overlayfs"]]), "containerd_snapshotter")):
+    code, sx = run(wl, env=LENV, store=list(store) if isinstance(store, list) else store)
+    st = wl.status()
+    C.check("image store: %s -> refused image_store_unsupported %s, exit 0" % (desc, reason),
+            (code, st["phase"], st["code"], st["reason"]), (EXIT_STOPPED, "refused", "image_store_unsupported", reason))
+    C.true("image store: %s -> never ready, the log line names the check" % desc,
+           "ready" not in "".join(sx.lines) and any("runtime_image_store_" + reason in ln for ln in sx.lines))
+    rec, verdict = doctor_view(wl)
+    C.check("image store: %s -> doctor reads the refusal with its code" % desc, (verdict["outcome"], verdict.get("code")),
+            ("fail", "image_store_unsupported"))
+code, sx = run(wl, env=LENV, store=[STORE_DOWN, STORE_CLASSIC])
+C.check("image store: a daemon unreachable once, classic on the re-check -> ready",
+        (code, wl.status()["phase"], sum(1 for c in sx.calls if isinstance(c, tuple) and c[0] == "image_store")),
+        (EXIT_STOPPED, "stopping", 2))
+# WF-008C D1 amendment (2026-12-22): the guest-local egress guard must be proven (egressguard.read_status) for the service
+# uid, FIRST of the identity checks, before ready. Negative control: at f34814e the service never asks, so a node whose
+# guard status is missing, stale or foreign reaches ready there and none of these refusals happen.
+UID = wl.cfg["service"]["uid"]
+code, sx = run(wl, env=LENV)
+C.true("egress guard: asked for the service uid, before A20 and the image store, then ready",
+       ("egress_guard", UID) in sx.calls and wl.status()["phase"] == "stopping"
+       and sx.calls.index(("egress_guard", UID)) < min(i for i, c in enumerate(sx.calls)
+                                                      if isinstance(c, tuple) and c[0] in ("runtime_identity", "image_store")))
+for reason in ("status_missing", "status_unsafe", "status_unreadable", "status_not_enforced", "status_other_uid",
+               "policy_mismatch", "status_stale", "status_from_future"):
+    code, sx = run(wl, env=LENV, guard=reason)
+    st = wl.status()
+    C.check("egress guard: %s -> refused egress_guard_unverified %s, exit 0" % (reason, reason),
+            (code, st["phase"], st["code"], st["reason"]), (EXIT_STOPPED, "refused", "egress_guard_unverified", reason))
+    C.true("egress guard: %s -> never ready, A20 and the image store not even asked, the line names doctor" % reason,
+           "ready" not in "".join(sx.lines) and not called(sx, "runtime_identity") and not called(sx, "image_store")
+           and any("egress_guard_unverified" in ln and reason in ln for ln in sx.lines))
+    rec, verdict = doctor_view(wl)
+    C.check("egress guard: %s -> doctor reads the refusal with its code" % reason, (verdict["outcome"], verdict.get("code")),
+            ("fail", "egress_guard_unverified"))
+# a missing or stale status is re-read once after GUARD_RECHECK_S (a late timer tick, security re-review L3); any other
+# reason is never re-read. Negative control: at 3e88ceb a single stale read refuses at once.
+for reason in ("status_stale", "status_missing"):
+    code, sx = run(wl, env=LENV, guard=[reason, None])
+    C.true("egress guard: one %s read, then a fresh one after the bounded wait -> ready (not refused)" % reason,
+           wl.status()["phase"] == "stopping" and sum(1 for c in sx.calls if c == ("egress_guard", UID)) >= 2
+           and sx.stop.waits >= 1 and any("ready" in ln for ln in sx.lines))
+    C.true("egress guard: %s: the re-read comes GUARD_RECHECK_S (%ss) after the first read, not at once (QE re-review S-3)"
+           % (reason, SV.GUARD_RECHECK_S), sx.guard_times[1] - sx.guard_times[0] >= SV.GUARD_RECHECK_S)
+for reason in ("policy_mismatch", "status_other_uid", "status_not_enforced", "status_unsafe"):
+    code, sx = run(wl, env=LENV, guard=[reason, None])
+    C.check("egress guard: %s is never re-read: refused on the first answer" % reason,
+            (wl.status()["phase"], sum(1 for c in sx.calls if c == ("egress_guard", UID))), ("refused", 1))
+C.true("egress guard: the re-read waits longer than one check interval, less than the status's whole age",
+       SV.GUARD_RECHECK_S > __import__("forgenode.egressguard", fromlist=["x"]).CHECK_INTERVAL_S
+       and SV.GUARD_RECHECK_S < __import__("forgenode.egressguard", fromlist=["x"]).STATUS_MAX_AGE_S)
 w = World()
 fd = payload_fd({SLOT: VAL})
 try:
@@ -477,6 +601,8 @@ finally:
         pass
 C.true("A20: the macOS (deferred) path does not read Linux /proc credentials",
        not called(sx, "self_credential") and not called(sx, "runtime_identity"))
+C.true("image store: the macOS path never asks a node dockerd's image store", not called(sx, "image_store"))
+C.true("egress guard: the macOS (deferred) path does not ask the Linux guard", not called(sx, "egress_guard"))
 
 # ── 3. node, identity, binding ───────────────────────────────────────────────────────────────────────
 print("# step 3: node, identity, binding")
@@ -553,6 +679,51 @@ for reasons in (("daemon_id_changed",), ("sentinel_missing", "daemon_unavailable
 code, sx = started(w, probes=[cont("unknown", "daemon_unavailable")], stop_after=1)
 C.check("SIGTERM during the runtime wait: stopping, exit 0", (code, w.status()["phase"]), (EXIT_STOPPED, "stopping"))
 C.check("the fake runtime ledger is closed on every exit", sx.runtime.closed, True)
+
+# WF-008C §7.58: a daemon restarted with the same identity is continuous with its epoch canary exited; the node starts the
+# next epoch itself before `ready` (through Runtime.rotate_epoch) instead of reporting ready and refusing every create.
+# Negative control: before this fix no test rotated, and a continuous probe without an epoch reached `ready` unchanged.
+print("# step 4: the epoch after a same-identity daemon restart (WF-008C §7.58)")
+from forgeworker import dockerapi as DA
+
+
+def rotations(sx):
+    return [c for c in sx.calls if isinstance(c, tuple) and c[0] == "rotate_epoch"]
+
+
+w = World(wait_s=7)
+code, sx = started(w)
+C.check("an epoch canary runs: no rotation (negative control)", (code, rotations(sx)), (EXIT_STOPPED, []))
+phases = []
+code, sx = started(w, probes=[cont(epoch=None)], on_wait=lambda stop: phases.append(w.status()["phase"]))
+C.check("continuous without a running epoch canary: the node starts one (once, on its own runtime), then ready",
+        (code, w.status()["phase"], rotations(sx)), (EXIT_STOPPED, "stopping", [("rotate_epoch", True)]))
+C.check("... the rotation comes before the target (ready is never written without an epoch)",
+        ("rotate_epoch", True) in sx.calls and ("target", "none") in sx.calls
+        and sx.calls.index(("rotate_epoch", True)) < sx.calls.index(("target", "none")), True)
+phases = []
+code, sx = started(w, probes=[cont(epoch=None)], stop_after=4,     # 3 waits in the runtime wait, the 4th in the target
+                   rotations=[WorkerError("continuity_lost", "lost", {}), WorkerError("timeout", "rt.lock held", {}),
+                              DA.DockerApiError(503, "busy"), "canary-epoch-3"],
+                   on_wait=lambda stop: phases.append(w.status()["phase"]))
+C.check("a transient rotation failure (continuity_lost, lock timeout, daemon 5xx) keeps waiting; the next one succeeds -> ready",
+        (code, w.status()["phase"], len(rotations(sx))), (EXIT_STOPPED, "stopping", 4))
+C.check("... waiting_runtime while the epoch is being started, ready only after it runs", phases,
+        ["waiting_runtime"] * 3 + ["ready"])
+code, sx = started(w, probes=[cont(epoch=None)], stop_after=50, rotations=[WorkerError("timeout", "rt.lock held", {})])
+C.check("an epoch that can never be started within runtime.wait_s: exit 75 runtime_unavailable/timeout (bounded, no ready)",
+        (code, w.status()["phase"], w.status()["code"], w.status()["reason"]),
+        (EXIT_TRANSIENT, "runtime_unavailable", "runtime_unavailable", "timeout"))
+C.check("... the rotations are bounded by the poll interval", len(rotations(sx)) <= int(7 / SV.POLL_S) + 2, True)
+for desc, err, want in (("ownership_mismatch (a look-alike canary)", WorkerError("ownership_mismatch", "nonce", {}), "epoch_unavailable"),
+                        ("fs_unsafe_path (the ledger replaced)", WorkerError("fs_unsafe_path", "lock", {}), "epoch_unavailable"),
+                        ("runtime_retired", WorkerError("runtime_retired", "retired", {}), "retired"),
+                        ("a daemon 404 (the canary image is gone)", DA.DockerApiError(404, "no such image"), "epoch_start_refused")):
+    code, sx = started(w, probes=[cont(epoch=None)], stop_after=50, rotations=[err])
+    C.check("a definite rotation failure, %s: a permanent refusal (exit 0), never ready" % desc,
+            (code, w.status()["phase"], w.status()["code"], w.status()["reason"], len(rotations(sx))),
+            (EXIT_STOPPED, "refused", "runtime_unavailable", want, 1))
+    C.check("... %s: the target never runs" % desc, called(sx, "target"), False)
 
 # ── 5./6. ready, target none, SIGTERM; status contents ───────────────────────────────────────────────
 print("# steps 5-6: ready, target none, stopping")
@@ -750,6 +921,7 @@ try:
     class RealWiring(FakeSeams):
         load_node = staticmethod(SV.RealSeams.load_node)
         probe_runtime = staticmethod(SV.RealSeams.probe_runtime)
+        rotate_epoch = staticmethod(SV.RealSeams.rotate_epoch)
 
         def check_invocation(self, node):
             N.check_invocation(node, session="scheduler", unattended=True, accounts=Accounts(), console=Console())
@@ -776,6 +948,30 @@ try:
                        node, euid=EUID + 7, session="scheduler", unattended=True, accounts=Accounts(), console=Console())})(w))
     C.check("real check_invocation with another euid: identity_conflict, exit 0",
             (code, w.status()["code"], w.status()["reason"]), (EXIT_STOPPED, "identity_conflict", "not_service_uid"))
+
+    # WF-008C §7.58, end to end through the real seams: the daemon restarts with the same identity (the epoch canary
+    # exits), the real check_continuity answers continuous without an epoch, the real Runtime.rotate_epoch starts the
+    # next canary before ready; the old canary is kept. Negative control: before the fix this reached ready with no
+    # canary running (every later create refused epoch_changed).
+    led = R.Runtime.open(w.lay.state_dir, "wellforge-node", data_root_reader=N.identity_reader(disk), allow_sticky=True)
+    old = led._read_record()["canary"]["id"]
+    led.close()
+    fake.restart("graceful")
+    C.check("after the graceful daemon restart the old canary no longer runs", fake.containers[old]["State"]["Running"], False)
+    sx = RealWiring(w, stop_after=1)
+    code = SV.main(w.argv("--credentials-fd", str(payload_fd({SLOT: VAL}))), seams=sx)
+    led = R.Runtime.open(w.lay.state_dir, "wellforge-node", data_root_reader=N.identity_reader(disk), allow_sticky=True)
+    new = led._read_record()["canary"]["id"]
+    led.close()
+    C.check("real seams: ready after a same-identity daemon restart (then stopping)", (code, w.status()["phase"]),
+            (EXIT_STOPPED, "stopping"))
+    C.check("... a new epoch canary was started and runs; the old one is kept (exited)",
+            (new != old, fake.containers[new]["State"]["Running"], old in fake.containers), (True, True, True))
+    before = len(fake.requests)
+    sx = RealWiring(w, stop_after=1)
+    code = SV.main(w.argv("--credentials-fd", str(payload_fd({SLOT: VAL}))), seams=sx)
+    C.check("a second start with the epoch running: ready, and the daemon saw only reads (no second canary)",
+            (code, [r["method"] for r in fake.requests[before:] if r["method"] not in ("GET", "HEAD")]), (EXIT_STOPPED, []))
 
     fake.stop()
     sx = RealWiring(w, stop_after=None)
@@ -816,9 +1012,9 @@ def sched_world(platform="linux"):
     os.chmod(w.lay.operators_config, 0o644)
     creds = os.path.join(w.root, "creds")
     os.makedirs(creds, mode=0o700)
-    with open(os.path.join(creds, SLOT), "w") as f:
+    with open(os.path.join(creds, CID(SLOT)), "w") as f:
         f.write(VAL)
-    os.chmod(os.path.join(creds, SLOT), 0o400)
+    os.chmod(os.path.join(creds, CID(SLOT)), 0o400)
     w.creds = creds
     return w
 
@@ -836,8 +1032,8 @@ def target_with(serve_fn):
 seen = {}
 
 
-def fake_serve(node, cfg, stop, *, verify_identity):
-    seen.update(node=node, cfg=cfg, verify=verify_identity, phase=None)
+def fake_serve(node, cfg, stop, *, verify_identity, **kw):
+    seen.update(node=node, cfg=cfg, verify=verify_identity, phase=None, kw=kw)
     verify_identity()                      # the node's A20 check, as forgesched.serve calls it before a dispatch
     while not stop.wait(1.0):
         pass
@@ -857,6 +1053,99 @@ C.check("scheduler target: the autonomous configuration (session scheduler, gate
 C.check("scheduler target: the node handed over is the service's checked node", seen["node"] is sx.node, True)
 C.check("scheduler target: verify_identity is the A20 runtime check (one call at ready, one from the target)",
         sum(1 for c in sx.calls if isinstance(c, tuple) and c[0] == "runtime_identity"), 2)
+C.check("scheduler target: ... and the image-store check (one at ready, one before the dispatch)",
+        sum(1 for c in sx.calls if isinstance(c, tuple) and c[0] == "image_store"), 2)
+C.check("scheduler target: the status capabilities keep runtime_image_store beside the wiring pieces",
+        (w.status().get("capabilities") or {}).get("runtime_image_store"), "ok")
+C.check("scheduler target: ... and the egress guard (one at ready, one before the dispatch)",
+        sum(1 for c in sx.calls if isinstance(c, tuple) and c[0] == "egress_guard"), 2)
+# the guard is lost after ready (its status removed by the root check, or gone stale): the next dispatch is refused
+w = sched_world()
+code, sx = sched_run(w, stop_after=2, target_fn=target_with(fake_serve), guard=[None, "status_missing"])
+C.check("egress guard: a guard lost after ready -> the next dispatch is refused egress_guard_unverified, exit 0",
+        (code, w.status()["phase"], w.status()["code"], w.status()["reason"]),
+        (EXIT_STOPPED, "refused", "egress_guard_unverified", "status_missing"))
+C.check("egress guard: ... before A20 is asked again (one A20 call, at ready)",
+        sum(1 for c in sx.calls if isinstance(c, tuple) and c[0] == "runtime_identity"), 1)
+# WF-008C §7.58: the daemon restarted while the node serves. Before every dispatch the runtime must be continuous with a
+# running epoch canary: a restarted daemon with the same identity gets its new epoch there and the dispatch proceeds; one
+# that is not back yet is Transient (exit 75, the service manager restarts the node into its runtime wait); a definite
+# continuity loss refuses. Probes: the startup wait, the check at ready, then the one before the dispatch.
+w = sched_world()
+code, sx = sched_run(w, stop_after=2, target_fn=target_with(fake_serve), probes=[cont(), cont(), cont(epoch=None)])
+C.check("dispatch after a same-identity daemon restart: one new epoch, then the dispatch proceeds (served until SIGTERM)",
+        (code, w.status()["phase"], rotations(sx)), (EXIT_STOPPED, "stopping", [("rotate_epoch", True)]))
+w = sched_world()
+code, sx = sched_run(w, stop_after=2, target_fn=target_with(fake_serve), probes=[cont(), cont()])
+C.check("dispatch with the epoch canary running: the runtime is probed, nothing rotated (negative control)",
+        (code, rotations(sx), len(sx.probe_times)), (EXIT_STOPPED, [], 3))
+for desc, probe, rot, want in (
+        ("the daemon not back yet", cont("unknown", "daemon_unavailable"), None,
+         (EXIT_TRANSIENT, "runtime_unavailable", "runtime_unavailable", "runtime_waiting")),
+        ("the epoch cannot be started yet", cont(epoch=None), [WorkerError("timeout", "rt.lock held", {})],
+         (EXIT_TRANSIENT, "runtime_unavailable", "runtime_unavailable", "epoch_unavailable")),
+        ("another daemon on the socket", cont("unknown", "daemon_id_changed"), None,
+         (EXIT_STOPPED, "refused", "runtime_unavailable", "continuity_lost")),
+        ("a look-alike canary", cont(epoch=None), [WorkerError("ownership_mismatch", "nonce", {})],
+         (EXIT_STOPPED, "refused", "runtime_unavailable", "epoch_unavailable"))):
+    w = sched_world()
+    served = []
+
+    def serving(node, cfg, stop, *, verify_identity, **kw):
+        verify_identity()
+        served.append(1)                     # reached only when the check passed: the dispatch would proceed
+    code, sx = sched_run(w, stop_after=None, target_fn=target_with(serving), probes=[cont(), cont(), probe], rotations=rot)
+    st = w.status()
+    C.check("dispatch, %s: %s" % (desc, "/".join(map(str, want[1:]))), (code, st["phase"], st["code"], st["reason"]), want)
+    C.check("dispatch, %s: nothing dispatched" % desc, served, [])
+# QE (4f2c559) item 1: the check at ready (the second probe) finds the daemon gone right after the wait: exit 75, the
+# consecutive-failure count raised, never ready
+w = sched_world()
+code, sx = sched_run(w, stop_after=None, target_fn=target_with(fake_serve), probes=[cont(), cont("unknown", "daemon_unavailable")])
+st = w.status()
+C.check("the check at ready: the daemon gone after the wait -> exit 75 runtime_unavailable, failures 1, the target never runs",
+        (code, st["phase"], st["code"], st["reason"], st["failures"], called(sx, "target")),
+        (EXIT_TRANSIENT, "runtime_unavailable", "runtime_unavailable", "runtime_waiting", 1, False))
+# QE item 4: the probe itself raises at dispatch (a transient error, or the runtime retired meanwhile)
+for desc, exc, want in (("a probe error", WorkerError("unverifiable", "socket", {}),
+                         (EXIT_TRANSIENT, "runtime_unavailable", "runtime_unavailable", "runtime_unverified")),
+                        ("the runtime retired", WorkerError("runtime_retired", "retired", {}),
+                         (EXIT_STOPPED, "refused", "runtime_unavailable", "retired"))):
+    w = sched_world()
+    code, sx = sched_run(w, stop_after=None, target_fn=target_with(fake_serve), probes=[cont(), cont(), exc])
+    st = w.status()
+    C.check("dispatch, %s from the probe: %s" % (desc, "/".join(map(str, want[1:]))),
+            (code, st["phase"], st["code"], st["reason"]), want)
+# ... through the real dispatch wrapper (forgesched.serve.guarded -> DispatchRefused), as production calls it: the epoch's
+# Transient stays transient (exit 75), it is not turned into a permanent identity refusal.
+from forgesched import serve as FSV
+
+
+def guarded_serve(node, cfg, stop, *, verify_identity, **kw):
+    import threading
+    dispatch, refused = FSV.guarded(lambda task: True, verify_identity, threading.Event(), lambda: None)
+    dispatch("task-1")
+    if refused:
+        raise FSV.DispatchRefused(refused[0])
+
+
+w = sched_world()
+code, sx = sched_run(w, stop_after=None, target_fn=target_with(guarded_serve),
+                     probes=[cont(), cont(), cont("unknown", "daemon_unavailable")])
+st = w.status()
+C.check("through forgesched.serve.guarded: a daemon not back yet before a dispatch is exit 75 runtime_unavailable "
+        "(not refused identity_unverifiable)", (code, st["phase"], st["code"], st["reason"]),
+        (EXIT_TRANSIENT, "runtime_unavailable", "runtime_unavailable", "runtime_waiting"))
+w = sched_world()
+code, sx = sched_run(w, stop_after=None, target_fn=target_with(guarded_serve), probes=[cont(), cont(), cont(epoch=None)])
+C.check("through forgesched.serve.guarded: a restarted daemon gets its epoch and the dispatch passes",
+        (code, rotations(sx)), (EXIT_STOPPED, [("rotate_epoch", True)]))
+# the store changes after ready (e.g. the runtime restarted with another configuration): the next dispatch is refused
+w = sched_world()
+code, sx = sched_run(w, stop_after=2, target_fn=target_with(fake_serve), store=[STORE_CLASSIC, STORE_CONTAINERD])
+C.check("image store: a store that is no longer classic before a dispatch -> refused image_store_unsupported (nothing "
+        "dispatched), exit 0", (code, w.status()["phase"], w.status()["code"], w.status()["reason"]),
+        (EXIT_STOPPED, "refused", "image_store_unsupported", "containerd_snapshotter"))
 
 for desc, exc, want in (
         ("the identity check refused while serving",
@@ -871,7 +1160,7 @@ for desc, exc, want in (
         ("an invalid operators file", SchedError("config_invalid", "x", {}), ("config_invalid", "config_invalid")),
         ("an unusable store", SchedError("store_unavailable", "x", {}), ("install_unsafe", "store_unavailable")),
         ("an unknown scheduler code", SchedError("internal_error", "x", {}), ("config_invalid", "internal_error"))):
-    def boom(node, cfg, stop, *, verify_identity, _e=exc):
+    def boom(node, cfg, stop, *, verify_identity, _e=exc, **_kw):
         raise _e
     w = sched_world()
     code, sx = sched_run(w, stop_after=None, target_fn=target_with(boom))
@@ -881,7 +1170,7 @@ for desc, exc, want in (
 w = sched_world()
 
 
-def held(node, cfg, stop, *, verify_identity):
+def held(node, cfg, stop, *, verify_identity, **_kw):
     raise SchedError("scheduler_active", "another scheduler owns this state dir", {})
 
 

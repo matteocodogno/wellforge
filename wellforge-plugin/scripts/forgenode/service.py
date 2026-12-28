@@ -11,13 +11,20 @@ CLI's first stage. In order:
    paths (the release's pinned interpreter, the layout's git, the release, state, IPC and, on macOS, Lima).
 2. The `Vault` (§5.4): the bootstrap's pipe on macOS (`--credentials-fd`), systemd's `$CREDENTIALS_DIRECTORY` on Linux.
    `CREDENTIALS_DIRECTORY` is the ONLY environment variable read (the closure check scans the environment for forbidden
-   loader variables, WF-008A, and reads no value).
+   loader variables, WF-008A, and reads no value). On Linux a declared slot that is not stored (never set, or removed with
+   `credential remove`) is NOT a refusal (WF-008C, installed-node integration closure): the service starts with the slots
+   that are loaded, the status file names the missing ones (`credentials_missing`), and only an attempt that needs a
+   missing slot is refused `credential_unavailable`. A value that is present but unusable still refuses the service.
 3. WF-008A `node.load`; the profile must be `autonomous_isolated` (`profile_mismatch`); `check_invocation(session=
    "scheduler", unattended=True)`; `node.json` must name the configured identities and interpreter; the binding check.
 4. The bounded runtime wait: the runtime recorded in `node.json` for the configured socket, opened through the WF-008A ledger
    (`runtime.Runtime.open`), probed with `check_continuity` (endpoint policy and peer, daemon ID, sentinel, data-root
    evidence) until `continuous` or `runtime.wait_s` passes. `waiting_runtime` first; on timeout `runtime_unavailable` with
-   the consecutive-failure count kept in the status file (N4), exit 75.
+   the consecutive-failure count kept in the status file (N4), exit 75. WF-008C §7.58: a continuous runtime whose epoch
+   canary no longer runs (the daemon restarted with the same identity: a guard restart, a host reboot) gets its next
+   epoch here (`Runtime.rotate_epoch`, under rt.lock with continuity) before `ready`; a transient failure keeps waiting, a
+   definite one refuses `runtime_unavailable`. The same check runs before every dispatch: a daemon not back yet, or an
+   epoch that cannot be started yet, is exit 75 (`runtime_unavailable`), never a dispatch.
 4b. Linux (A20): the KERNEL credentials of the node, not its configuration. At start, before the release is read, this
    process's own `/proc/self/status` must be exactly the service uid/gid, no supplementary group but the service gid, no
    capability, initial user namespace (`identity_conflict` `service_credential`). Once the runtime is continuous and before
@@ -26,11 +33,19 @@ CLI's first stage. In order:
    `identity_conflict` `runtime_identity` (`identity_unverifiable` when /proc cannot be read). Both are permanent refusals:
    a membership or a PAM change needs an administrator, not a restart. The target gets the same check as
    `NodeContext.verify_identity` (WF-009 T12: before every dispatch).
+4c. Linux (WF-008C amendment, 2026-12-14): the runtime's EFFECTIVE image store, from its daemon's own `/info`
+   (`forgenode.imagestore.require`): only the classic store (overlay2, no containerd snapshotter), else
+   `image_store_unsupported` with the closed reason (an unreachable daemon gets one re-check). Run after 4b, before
+   `ready`, and again before every dispatch inside `verify_identity`; `capabilities.runtime_image_store` names it.
 5. `phase: ready`, then the configured target (`NodeContext`, the WF-009 hook, §10):
    * `scheduler` (WF-008B T12): WF-009's scheduler in the `scheduler` session (`forgesched.autonomous`): recovery before
      any dispatch, the gateway at `<ipc>/sched.sock` (ops group, 0660) authorizing the kernel peer uid against the
      root-owned `operators.json`, and `verify_identity` before EVERY dispatch. Its refusals are permanent (`phase:
-     refused`); a held `sched.lock` (an administrator's upgrade child) is transient (`scheduler_unavailable`, exit 75);
+     refused`); a held `sched.lock` (an administrator's upgrade child) is transient (`scheduler_unavailable`, exit 75).
+     WF-008C (G-A): the scheduler gets the node's production wiring (`forgenode.wiring.build`): the container execution
+     config, the controlled-egress probe, the vault reader, the A1 record reader and the execution adapters, each from
+     root-owned deployment state; a missing or invalid piece refuses that capability only, is logged with its fix and
+     named in the status file (`capabilities`), and `doctor` prints the action;
    * `none`: an idle node (no dispatch, no recovery, no scheduling) until SIGTERM.
    Either way SIGTERM ends it: `stopping`, exit 0. The dispatch path is imported only inside the `scheduler` target.
 
@@ -143,6 +158,8 @@ class StatusWriter:
         self.owners, self.allow_sticky = owners, allow_sticky
         self.release_id = None
         self.credentials = ()
+        self.credentials_missing = ()          # declared slots the service manager did not load (WF-008C: not a refusal)
+        self.capabilities = None               # the scheduler's wiring summary {capability: "ok" | "<state>:<reason>"}
         self.proof_sha256 = None
         self.failures = self._previous_failures()
         self.last = None
@@ -182,6 +199,10 @@ class StatusWriter:
                "cloud_connected": CLOUD_CONNECTED, "failures": self.failures}
         if self.proof_sha256 is not None:
             rec["proof"] = {"sha256": self.proof_sha256}
+        if self.credentials_missing:
+            rec["credentials_missing"] = sorted(self.credentials_missing)
+        if self.capabilities is not None:
+            rec["capabilities"] = dict(sorted(self.capabilities.items()))
         return rec
 
     def write(self, phase, code=None, reason=None):
@@ -217,6 +238,7 @@ class NodeContext:
     config: dict = field(repr=False)
     stop: object = field(repr=False)
     verify_identity: object = field(default=None, repr=False)   # Linux: () -> None or raises Refusal (A20; T12 calls it)
+    log: object = field(default=None, repr=False)               # (outcome, code, reason) -> one service log line
 
 
 def target_none(ctx):
@@ -236,30 +258,52 @@ TRANSIENT_SCHED = frozenset({"scheduler_active"})
 
 
 class Transient(Exception):
-    """The target cannot serve yet; the service exits 75 so the service manager retries (bounded by its own limits)."""
+    """The target cannot serve yet; the service exits 75 so the service manager retries (bounded by its own limits).
+    `phase`/`code` are what the status file records (default: the scheduler's `scheduler_unavailable`/`not_quiescent`;
+    the runtime's epoch check before a dispatch records `runtime_unavailable`)."""
 
-    def __init__(self, reason):
+    def __init__(self, reason, phase="scheduler_unavailable", code="not_quiescent"):
         super().__init__(reason)
         self.reason = reason
+        self.phase = phase
+        self.code = code
 
 
-def target_scheduler(ctx, *, read_protected=None, serve=None):
+def runtime_id_of(ctx):
+    """The registered runtime the service opened (its WF-008A ledger id), else the one `node.json` records for the socket."""
+    rid = getattr(ctx.runtime, "runtime_id", None)
+    if isinstance(rid, str) and rid:
+        return rid
+    from .wiring import registered_runtime
+    return registered_runtime(getattr(ctx.node, "record", None), ctx.config)
+
+
+def target_scheduler(ctx, *, read_protected=None, serve=None, owners=(0,), state_owners=None, allow_sticky=False,
+                     wiring=None):
     """WF-009's scheduler in the `scheduler` session (WF-008B T12, plan §10, AC-8, AC-11): `forgesched.autonomous`, with the
     gateway at `<ipc>/sched.sock` (ops group, 0660), the root-owned `operators.json`, recovery before any dispatch and the
     A20 identity check (`ctx.verify_identity`) before every dispatch. Imported here, lazily: the service reaches the
-    dispatch path only through this target. Refusals map to the node's closed codes (`Refusal`)."""
+    dispatch path only through this target. Refusals map to the node's closed codes (`Refusal`).
+    WF-008C (G-A): the node's production wiring (`forgenode.wiring.build`) is injected into the configuration and the
+    adapters it refused are offered as refusals. `owners`/`state_owners`/`allow_sticky`/`wiring` are test seams (a
+    staging root's owners); production passes none of them."""
     from forgesched import SchedError
     from forgesched import autonomous as AU
     from forgesched import serve as SV
     from . import config as CF
+    from . import wiring as WR
     lay = ctx.layout
     try:
+        w = (wiring or WR.build)(lay, ctx.config, runtime_id=runtime_id_of(ctx), vault=ctx.vault, owners=owners,
+                                 state_owners=state_owners, allow_sticky=allow_sticky)
+        _report_wiring(ctx, w)
         cfg = AU.configure(state_dir=lay.state_dir, ipc_dir=lay.ipc_dir, ops_gid=ctx.config["ops"]["gid"],
-                           service_uid=ctx.config["service"]["uid"], operators_file=lay.operators_config, read_protected=read_protected or CF.read_protected)
-        (serve or AU.serve)(ctx.node, cfg, ctx.stop, verify_identity=ctx.verify_identity)
+                           service_uid=ctx.config["service"]["uid"], operators_file=lay.operators_config,
+                           read_protected=read_protected or CF.read_protected, **w.configure_kwargs())
+        (serve or AU.serve)(ctx.node, cfg, ctx.stop, verify_identity=ctx.verify_identity, refused=dict(w.refused))
     except SV.DispatchRefused as e:
         cause = e.cause
-        if isinstance(cause, Refusal):
+        if isinstance(cause, (Refusal, Transient)):     # a Transient: the runtime's epoch check (§7.58), exit 75
             raise cause from None
         raise Refusal("identity_unverifiable", "runtime_identity") from None
     except SchedError as e:
@@ -267,6 +311,18 @@ def target_scheduler(ctx, *, read_protected=None, serve=None):
             raise Transient(e.code) from None
         raise Refusal(_SCHED_TO_NODE.get(e.code, "config_invalid"), e.code) from None
     return EXIT_STOPPED
+
+
+def _report_wiring(ctx, w):
+    """Each capability that is not ready: one log line with its fix (closed words and the fixed action text, never a value),
+    and the closed summary in the status file (`capabilities`), rewritten while `ready`."""
+    log = getattr(ctx, "log", None)
+    for p in w.problems():
+        if log is not None:
+            log("capability", p["name"], "%s:%s -> %s" % (p["state"], p["reason"], p.get("action") or "see forge-node doctor"))
+    # merged: the service's own pieces (WF-008C amendment: `runtime_image_store`, checked before `ready`) stay named
+    ctx.status.capabilities = dict(ctx.status.capabilities or {}, **w.summary())
+    ctx.status.write("ready")
 
 
 TARGETS = {"none": target_none, "scheduler": target_scheduler}
@@ -332,7 +388,7 @@ class RealSeams:
     @staticmethod
     def vault_from_directory(path, names):
         from .secrets import Vault
-        return Vault.from_credentials_directory(path, names=names)
+        return Vault.from_credentials_directory(path, names=names, missing_ok=True)
 
     @staticmethod
     def self_credential():
@@ -348,6 +404,21 @@ class RealSeams:
         from . import runtimeid as RI
         from .services import NODE_UNIT
         return RI.verify(uid=uid, gid=gid, user=user, node_unit=NODE_UNIT)
+
+    @staticmethod
+    def egress_guard(uid):
+        from . import egressguard as EG
+        return EG.read_status(time.time(), uid)
+
+    @staticmethod
+    def image_store(runtime):
+        """What the registered runtime's daemon reports on /info (forgenode.imagestore.observe; read-only, no lock)."""
+        from . import imagestore as IS
+        try:
+            client = runtime.client()
+        except Exception as e:  # noqa: BLE001 - the recorded endpoint cannot be used: not verified
+            return {"reachable": False, "error": IS._error_word(e)}
+        return IS.observe(client)
 
     @staticmethod
     def autonomous_refusal(platform):
@@ -376,6 +447,10 @@ class RealSeams:
     @staticmethod
     def probe_runtime(runtime):
         return runtime.check_continuity()
+
+    @staticmethod
+    def rotate_epoch(runtime):
+        return runtime.rotate_epoch()
 
     @staticmethod
     def stderr(text):
@@ -510,7 +585,10 @@ def _start(args, run, cfg, stop):
                 raise Refusal("closure_unverified", "findings")
             vault = _vault(sx, lay, cfg, args["fd"])
             run.status.credentials = vault.names()
-            if PROOF_SLOT in CF.slot_names(cfg):
+            run.status.credentials_missing = tuple(n for n in CF.slot_names(cfg) if n not in vault)
+            for name in run.status.credentials_missing:
+                run.line("credential", "credential_unavailable", "slot_%s_not_loaded" % name)
+            if PROOF_SLOT in vault:
                 run.status.proof_sha256 = hashlib.sha256(
                     vault.environ([PROOF_SLOT]).get(PROOF_SLOT).encode("utf-8")).hexdigest()
             node = _node(sx, lay, cfg, release)
@@ -534,29 +612,39 @@ def _start(args, run, cfg, stop):
             run.line("transient", "runtime_unavailable", "timeout")
             return EXIT_TRANSIENT
 
-        # 4b. the runtime's kernel credentials (A20)
+        # 4b. the runtime's kernel credentials (A20), then its EFFECTIVE image store (WF-008C amendment): both before
+        # `ready` and both again before every dispatch
         verify_identity = None
         if lay.platform == "linux":
             def verify_identity():
+                _check_egress_guard(sx, cfg, run, stop)
                 _check_runtime(sx, cfg, run, stop)
+                _check_image_store(sx, rt, run, stop)
+                _check_epoch(sx, rt, run)
             try:
                 verify_identity()
             except Refusal as r:
                 return run.refuse(r)
+            except Transient as t:
+                run.status.failures += 1
+                run.status.write(t.phase, t.code, t.reason)
+                run.line("transient", t.code, t.reason)
+                return EXIT_TRANSIENT
+            run.status.capabilities = dict(run.status.capabilities or {}, runtime_image_store="ok")
 
         # 5./6. ready, then the target
         run.status.failures = 0
         run.status.write("ready")
         run.line("ready", "ok", "target_%s" % cfg["target"])
         ctx = NodeContext(node=node, vault=vault, ipc_dir=lay.ipc_dir, status=run.status, runtime=rt, layout=lay,
-                          config=cfg, stop=stop, verify_identity=verify_identity)
+                          config=cfg, stop=stop, verify_identity=verify_identity, log=run.line)
         try:
             sx.target(cfg["target"])(ctx)
         except Refusal as r:
             return run.refuse(r)
         except Transient as t:
-            run.status.write("scheduler_unavailable", "not_quiescent", t.reason)
-            run.line("transient", "not_quiescent", t.reason)
+            run.status.write(t.phase, t.code, t.reason)
+            run.line("transient", t.code, t.reason)
             return EXIT_TRANSIENT
         return _stopping(run)
     except NodeError as e:                         # a status write failed mid-way: the IPC directory is not ours
@@ -603,6 +691,41 @@ def _check_runtime(sx, cfg, run, stop):
         for name in res["missing"]:
             run.line("refused", "identity_conflict", "runtime_identity missing_%s" % name)
         raise Refusal("identity_conflict", "runtime_identity")
+
+
+GUARD_RECHECK_S = 6                              # longer than one check interval: a late tick is re-read, not fatal
+GUARD_RECHECK_REASONS = ("status_missing", "status_stale")
+
+
+def _check_egress_guard(sx, cfg, run, stop=None):
+    """WF-008C D1 amendment (2026-12-22): the guest-local egress guard (forgenode/egressguard.py) must be proven enforced
+    for this service uid, with this policy, by a root-owned status fresher than STATUS_MAX_AGE_S. Before `ready` and before
+    every dispatch; never assumed. A missing or stale status is re-read once after GUARD_RECHECK_S (a late timer tick or a
+    status being replaced, security re-review L3); it, and any other reason (foreign, other policy, not enforced), then
+    refuses."""
+    reason = sx.egress_guard(cfg["service"]["uid"])
+    if reason in GUARD_RECHECK_REASONS and stop is not None:
+        stop.wait(GUARD_RECHECK_S)
+        reason = sx.egress_guard(cfg["service"]["uid"])
+    if reason is not None:
+        run.line("refused", "egress_guard_unverified", "%s -> see forge-node doctor (egress_guard)" % reason)
+        raise Refusal("egress_guard_unverified", reason)
+
+
+def _check_image_store(sx, rt, run, stop):
+    """The runtime must run the classic image store (forgenode.imagestore.require, through /info). An unreachable daemon is
+    re-asked once after DISPATCH_RECHECK_S (a restarting dockerd); any other answer refuses at once: never assumed."""
+    from . import imagestore as IS
+    obs = sx.image_store(rt)
+    if isinstance(obs, dict) and obs.get("reachable") is False:
+        stop.wait(IS.DISPATCH_RECHECK_S)
+        obs = sx.image_store(rt)
+    try:
+        IS.require(obs)
+    except NodeError as e:
+        reason = e.detail.get("reason") or "unexpected"
+        run.line("refused", e.code, "runtime_image_store_%s -> %s" % (reason, "see forge-node doctor (runtime_image_store)"))
+        raise Refusal(e.code, reason) from None
 
 
 def _stopping(run):
@@ -654,7 +777,8 @@ def _vault(sx, lay, cfg, fd):
             from .secrets import Vault
             return Vault.empty()
         return sx.vault_from_fd(fd, names)
-    # The only environment read: systemd sets it when the unit loads credentials (LoadCredentialEncrypted=).
+    # The only environment read: systemd sets it when the unit loads credentials (LoadCredentialEncrypted=). A declared slot
+    # that is not stored is simply not loaded (WF-008C): only the attempts that need it are refused.
     return sx.vault_from_directory(sx.environ.get(CREDENTIALS_ENV), names)
 
 
@@ -705,7 +829,9 @@ def _wait_runtime(sx, rt, wait_s, stop, run):
                 raise Refusal("runtime_unavailable", "retired") from None
             cont = None                            # any other probe failure: not available yet
         if cont is not None and cont.state == "continuous":
-            return True
+            if _ensure_epoch(sx, rt, cont, run):
+                return True
+            cont = None                            # the epoch could not be started yet: keep waiting (bounded)
         if cont is not None and set(cont.reasons) - TRANSIENT_REASONS:
             run.line("refused", "runtime_unavailable", "continuity_" + "_".join(sorted(set(cont.reasons) - TRANSIENT_REASONS)))
             raise Refusal("runtime_unavailable", "continuity_lost")
@@ -714,3 +840,64 @@ def _wait_runtime(sx, rt, wait_s, stop, run):
             return False
         stop.wait(min(POLL_S, left))
     return False
+
+
+# WF-008C §7.58: a daemon restarted with the same identity (the guard's restart restarts the user manager; a host reboot)
+# is `continuous` with its epoch canary exited, and nothing on the idle path ever started a new epoch: every later
+# create was refused `epoch_changed` while the node reported ready. The node now starts the next epoch itself, through the
+# WF-008A primitive (`Runtime.rotate_epoch`: under rt.lock, continuity required, the old canary kept, `epoch.changed`
+# journaled). Nothing created in an earlier epoch can start in the new one (`guard_start` compares the creation epoch),
+# and the quiesce barriers are unchanged (barrier (b) only counts canaries journaled `barrier.canary`).
+EPOCH_TRANSIENT = frozenset({"continuity_lost", "timeout", "daemon_unavailable", "unavailable", "connection_failed"})
+
+
+def _ensure_epoch(sx, rt, cont, run):
+    """True when the continuous runtime has a running epoch canary (started now if it had none); False when one cannot be
+    started yet (a transient daemon or lock answer: the caller keeps waiting); a definite failure refuses."""
+    from forgeworker import dockerapi
+    if cont.epoch is not None:
+        return True
+    try:
+        sx.rotate_epoch(rt)
+    except dockerapi.DockerApiError as e:
+        if isinstance(e.status, int) and e.status >= 500:
+            run.line("transient", "runtime_unavailable", "epoch_daemon_%d" % e.status)
+            return False
+        run.line("refused", "runtime_unavailable", "epoch_start_refused_%s" % e.status)
+        raise Refusal("runtime_unavailable", "epoch_start_refused") from None
+    except OSError:
+        run.line("transient", "runtime_unavailable", "epoch_daemon_unreachable")
+        return False
+    except Exception as e:  # noqa: BLE001 - WorkerError and anything else: only the known transient codes wait
+        code = getattr(e, "code", None)
+        if code == "runtime_retired":
+            raise Refusal("runtime_unavailable", "retired") from None
+        if code in EPOCH_TRANSIENT:
+            run.line("transient", "runtime_unavailable", "epoch_%s" % code)
+            return False
+        word = code if isinstance(code, str) and code.replace("_", "").isalnum() else "error"
+        run.line("refused", "runtime_unavailable", "epoch_%s" % word)
+        raise Refusal("runtime_unavailable", "epoch_unavailable") from None
+    run.line("epoch", "ok", "new_epoch_started")
+    return True
+
+
+def _check_epoch(sx, rt, run):
+    """Before every dispatch (and before `ready`): the runtime is continuous and an epoch canary runs, started now if the
+    daemon restarted. A runtime that is not continuous for a transient reason, or an epoch that cannot be started yet, is
+    `Transient` (exit 75: the service manager restarts the node, which waits for the runtime again); a definite
+    continuity loss refuses as at start."""
+    try:
+        cont = sx.probe_runtime(rt)
+    except Exception as e:  # noqa: BLE001
+        if getattr(e, "code", None) == "runtime_retired":
+            raise Refusal("runtime_unavailable", "retired") from None
+        raise Transient("runtime_unverified", "runtime_unavailable", "runtime_unavailable") from None
+    if cont.state != "continuous":
+        lost = set(cont.reasons) - TRANSIENT_REASONS
+        if lost:
+            run.line("refused", "runtime_unavailable", "continuity_" + "_".join(sorted(lost)))
+            raise Refusal("runtime_unavailable", "continuity_lost")
+        raise Transient("runtime_waiting", "runtime_unavailable", "runtime_unavailable")
+    if not _ensure_epoch(sx, rt, cont, run):
+        raise Transient("epoch_unavailable", "runtime_unavailable", "runtime_unavailable")

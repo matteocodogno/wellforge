@@ -17,6 +17,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import forgenode_testlib as T  # noqa: E402
 
+from forgenode import bundle as BU  # noqa: E402
+HP = "adapters/runtime/%s/" % BU.HARNESS_PACKAGE   # the harness package's directory (repository layout)
+HPB = BU.ADAPTERS_AT + HP                          # ... and in a bundle or release
 from forgenode import identity as ID  # noqa: E402
 from forgenode import install as I  # noqa: E402
 from forgenode import layout as L  # noqa: E402
@@ -52,8 +55,25 @@ def write(path, data, mode=0o644):
     os.chmod(path, mode)
 
 
-def make_bundle(d, platform="darwin", version="2.80.0", python_version="3.13.18+20261208", store_schema=2):
-    files = {
+def runtime_stand_ins(omit=()):
+    """WF-008C G-C: stand-ins for the runtime inventory a bundle must carry (bundle.RUNTIME_FILES + the gate closure of
+    its own config/gate-runtime.json), so install and verify accept it; `omit` drops named paths."""
+    files = {p: b"# runtime stand-in\n" for p in BU.RUNTIME_FILES}
+    files[BU.GATE_PINS] = json.dumps({"schema": 1, "files": ["config/gate-runtime.json", "scripts/*.py"]}).encode()
+    files[BU.ADAPTER_DECLARATION_AT] = json.dumps({"kind": "execution", "test_double": False, "implementation": {
+        "kind": "module", "path": HP + "exec_mod/adapter.py"}}).encode()
+    for f in BU.ADAPTER_PACKAGE_FILES + ("exec_mod/__init__.py", "exec_mod/adapter.py"):
+        files[HPB + f] = b"# adapter stand-in\n"
+    for m in BU.YAML_MODULES:
+        files["%s/%s.py" % (BU.YAML_DIR, m)] = b"# yaml stand-in\n"
+    files["scripts/native-gate.py"] = b"# gate closure stand-in\n"
+    return {k: v for k, v in files.items() if k not in omit}
+
+
+def make_bundle(d, platform="darwin", version="2.80.0", python_version="3.13.18+20261208", store_schema=2, omit=(),
+                extra=None):
+    files = dict(extra or {})
+    files.update({
         "python/bin/python3.13": b"#!fake interpreter\n",
         "python/lib/python3.13/os.py": b"# os\n",
         "python/lib/python3.13/site-packages/README.txt": b"site\n",
@@ -62,7 +82,9 @@ def make_bundle(d, platform="darwin", version="2.80.0", python_version="3.13.18+
         "wellforge/forge-worker.py": b"# forge-worker\n",
         "wellforge/forgenode/__init__.py": b"",
         "wellforge/config/node/lima/wellforge-node.yaml": b"vmType: vz\nmounts: []\n",
-    }
+    })
+    for k, data in runtime_stand_ins(omit).items():
+        files.setdefault(k, data)
     if platform == "darwin":
         files["lima/bin/limactl"] = b"fake limactl\n"
         files["lima/share/lima/templates/default.yaml"] = b"mounts: []\n"
@@ -258,6 +280,27 @@ C.raises("the plan refuses another operator", "config_invalid",
          lambda: I.plan(lay, bdir, cfg, operator="root", ids=IDS, definitions=defs_for(lay)))
 C.raises("the plan refuses definitions that do not cover the layout", "service_definition_mismatch",
          lambda: I.plan(lay, bdir, cfg, operator=OPERATOR, ids=IDS, definitions={}))
+# WF-008C G-C: a bundle without a file the installed node reads at runtime never installs, whatever its digest says
+for n, (desc, omit, named) in enumerate([
+        ("forge-state.py", "wellforge/forge-state.py", "wellforge/forge-state.py"),
+        ("the plan schema", "config/workflows/plan-0.1.schema.json", "config/workflows/plan-0.1.schema.json"),
+        ("the claude-code declaration", "wellforge/adapters/contract/declarations/claude-code.execution.json",
+         "wellforge/adapters/contract/declarations/claude-code.execution.json"),
+        ("a gate-runtime closure file (its pattern selects nothing)", "scripts/native-gate.py",
+         "scripts/*.py (gate-runtime closure)"),
+        ("the gate-runtime pin", BU.GATE_PINS, BU.GATE_PINS),
+        ("the declared adapter module", HPB + "exec_mod/adapter.py",
+         HPB + "exec_mod/adapter.py"),
+        ("the adapter's contract binding", HPB + "execution.py",
+         HPB + "execution.py"),
+        ("the bundled PyYAML", BU.YAML_DIR + "/scanner.py", BU.YAML_DIR + "/scanner.py")]):
+    glay, gbdir, gdigest, gcfg = staged("incomplete-%d" % n, omit=(omit,))
+    C.check("G-C: the bundle lacking %s is still self-consistent (SHA256SUMS)" % desc, I.verify_bundle_dir(gbdir, gdigest), [])
+    e = C.raises("G-C: install refuses a bundle lacking %s" % desc, "bundle_unverified",
+                 lambda: I.install(glay, gbdir, gcfg, I.StagingExecutor(glay.root), operator=OPERATOR, ids=IDS,
+                                   expect_digest=gdigest, definitions=defs_for(glay)))
+    C.check("G-C: the refusal names what is missing (%s)" % desc, (e.detail.get("missing") if e else None), [named])
+    C.check("G-C: nothing was installed (%s)" % desc, os.listdir(glay.root), [])
 rendered = [s for s in I.plan(lay, bdir, cfg, operator=OPERATOR, ids=IDS) if s.kind == "write_file"]
 from forgenode import services as SV  # noqa: E402
 want_defs = SV.render(lay, cfg, python_version="3.13.18+20261208", lima_version="2.3.0")
@@ -268,13 +311,59 @@ C.true("steps describe themselves without content bytes", "<" in [s for s in ste
 lin, lbdir, ldigest, lcfg = staged("plan-linux", "linux")
 lsteps = I.plan(lin, lbdir, lcfg, operator=OPERATOR, ids=IDS, definitions=defs_for(lin))
 C.check("Linux step order (B8), no canary", compressed(lsteps),
-        ["identity", "mkdir", "install_python", "install_release", "write_file", "copy_dmi", "provision_node",
-         "enable_linger", "load_service:docker_user_unit"])
+        ["image_store_preflight", "identity", "mkdir", "install_python", "install_release", "write_file",
+         "mkdir", "write_file",       # WF-008C §7.60: user@<uid>.service.d and its stop-timeout drop-in
+         "mkdir", "write_file",       # WF-008C §7.64: user-runtime-dir@<uid>.service.d and its PartOf-the-guard drop-in
+         "copy_dmi",
+         # WF-008C D1 amendment: the egress guard (and its check timer) before the user manager ever starts
+         "provision_node", "load_service:egress_guard_unit", "load_service:egress_guard_timer", "enable_linger",
+         "load_service:docker_user_unit", "require_image_store"])
 C.check("Linux step order (B8), with a canary",
         compressed(I.plan(lin, lbdir, lcfg, operator=OPERATOR, ids=IDS, definitions=defs_for(lin), canary_image="sha256:" + "c" * 64)),
-        ["identity", "mkdir", "install_python", "install_release", "write_file", "copy_dmi", "provision_node",
-         "enable_linger", "load_service:docker_user_unit", "register_runtime", "load_service:tmpfiles",
-         "load_service:node_unit"])
+        ["image_store_preflight", "identity", "mkdir", "install_python", "install_release", "write_file",
+         "mkdir", "write_file",       # WF-008C §7.60: user@<uid>.service.d and its stop-timeout drop-in
+         "mkdir", "write_file",       # WF-008C §7.64: user-runtime-dir@<uid>.service.d and its PartOf-the-guard drop-in
+         "copy_dmi",
+         "provision_node", "load_service:egress_guard_unit", "load_service:egress_guard_timer", "enable_linger",
+         "load_service:docker_user_unit", "require_image_store", "register_runtime",
+         "load_service:tmpfiles", "load_service:node_unit"])
+from forgenode import egressguard as EGI  # noqa: E402
+_dp = lin.p(EGI.user_stop_dropin(lcfg["service"]["uid"]))
+_dw = [s_ for s_ in lsteps if s_.kind == "write_file" and s_.args["path"] == _dp]
+C.true("§7.60: the stop-timeout drop-in is written for user@<service uid>.service alone, root 0644, TimeoutStopSec=30s",
+       len(_dw) == 1 and _dw[0].args["mode"] == 0o644 and _dw[0].args["content"] == EGI.USER_STOP_DROPIN_TEXT.encode()
+       and ("/user@%d.service.d/" % lcfg["service"]["uid"]) in _dp)
+C.true("§7.60: no install step writes into the user@ template's drop-in directory (no global systemd change)",
+       not [s_ for s_ in lsteps if "/user@.service.d" in str(s_.args.get("path", ""))])
+C.true("§7.60: a darwin plan has no such drop-in", not [s_ for s_ in steps if "user@" in str(s_.args.get("path", ""))])
+_ur = [s_.args["path"] for s_ in I.uninstall_plan(lin, lcfg) if s_.kind == "remove_path"]
+_ue = [s_.args["path"] for s_ in I.uninstall_plan(lin, lcfg) if s_.kind == "remove_empty_dir"]
+_rp = lin.p(EGI.runtime_dir_dropin(lcfg["service"]["uid"]))
+C.true("§7.60/§7.64: uninstall removes our drop-in files, and their directories only if empty (never rmtree: an "
+       "administrator's drop-ins stay)", _dp in _ur and _rp in _ur and os.path.dirname(_dp) not in _ur
+       and os.path.dirname(_rp) not in _ur and _ue == [os.path.dirname(_dp), os.path.dirname(_rp)])
+_rw = [s_ for s_ in lsteps if s_.kind == "write_file" and s_.args["path"] == _rp]
+C.true("§7.64: the runtime-directory drop-in is written for user-runtime-dir@<service uid>.service alone, root 0644, "
+       "PartOf the guard", len(_rw) == 1 and _rw[0].args["mode"] == 0o644
+       and _rw[0].args["content"] == EGI.RUNTIME_DIR_DROPIN_TEXT.encode()
+       and ("/user-runtime-dir@%d.service.d/" % lcfg["service"]["uid"]) in _rp)
+C.true("§7.64: no install step writes into the user-runtime-dir@ template's drop-in directory",
+       not [s_ for s_ in lsteps if "/user-runtime-dir@.service.d" in str(s_.args.get("path", ""))])
+C.true("§7.64: a darwin plan has no runtime-directory drop-in",
+       not [s_ for s_ in steps if "user-runtime-dir@" in str(s_.args.get("path", ""))])
+import tempfile as _tf  # noqa: E402
+_rd = _tf.mkdtemp(prefix="wf-rmempty-")
+_ex = I.StagingExecutor(_rd)
+os.makedirs(_rd + "/d1")
+os.makedirs(_rd + "/d2")
+open(_rd + "/d2/admin.conf", "w").close()
+C.check("remove_empty_dir: an empty directory removed, one with an admin's file kept, an absent one absent",
+        (_ex._do_remove_empty_dir(_rd + "/d1"), _ex._do_remove_empty_dir(_rd + "/d2"), _ex._do_remove_empty_dir(_rd + "/d3"),
+         os.path.exists(_rd + "/d2/admin.conf")), ("removed", "kept", "absent", True))
+shutil.rmtree(_rd)
+C.true("§7.60: uninstall never removes the failed-closed marker directory",
+       not [s_ for s_ in I.uninstall_plan(lin, lcfg, purge_state=True) if "wellforge-egress-guard" in str(s_.args.get("path", ""))
+            and "/var/lib" in str(s_.args.get("path", ""))])
 C.raises("activation without a canary Id is refused", "config_invalid",
          lambda: I.activation_steps(lin, lcfg, {"python_version": "3.13.18+20261208"}, ids=IDS, canary_image="", authorized_by="t"))
 
@@ -367,6 +456,64 @@ for desc, act, undo, want in TAMPER:
     C.true("verify catches %s (want %s, got %s)" % (desc, sorted(want), got), want <= set(got) and got)
     undo()
     C.check("verify clean again after undoing %s" % desc, v(), [])
+
+# WF-008C G-C: a bundle that carries the harness's test doubles or conformance suites never installs
+for n, rel_ in enumerate((HPB + "fake/exec_adapter.py", HPB + "conformance/runtime_suite.py")):
+    flay, fbdir, fdigest, fcfg = staged("double-%d" % n, extra={rel_: b"# a test double\n"})
+    e = C.raises("G-C: install refuses a bundle carrying %s" % rel_, "bundle_unverified",
+                 lambda: I.install(flay, fbdir, fcfg, I.StagingExecutor(flay.root), operator=OPERATOR, ids=IDS,
+                                   expect_digest=fdigest, definitions=defs_for(flay)))
+    C.check("G-C: the refusal names it (%s)" % rel_, (e.detail.get("forbidden") if e else None), [rel_])
+    C.check("G-C: nothing was installed (%s)" % rel_, os.listdir(flay.root), [])
+
+# WF-008C G-C: verify re-checks the installed release's inventory against the runtime requirement (a release staged by a
+# bundle.py that shipped less is reported, not only a tampered one)
+_saved = BU.RUNTIME_FILES
+BU.RUNTIME_FILES = _saved + ("config/workflows/compiled/native/spike.plan.json",)
+got = v()
+C.check("verify: a release lacking a runtime file is runtime_incomplete",
+        [(f["reason"], f.get("missing")) for f in got], [("runtime_incomplete", ["config/workflows/compiled/native/spike.plan.json"])])
+BU.RUNTIME_FILES = _saved
+C.check("verify clean again with the real requirement", v(), [])
+# ... and reports a test double found in an installed release's inventory
+_orig_forbidden = BU.runtime_forbidden
+BU.runtime_forbidden = lambda paths: ["%sfake/adapter.py" % HPB] if "wellforge/forge-worker.py" in paths else []
+C.check("verify: a release carrying a test double is test_double_shipped", [f["reason"] for f in v()], ["test_double_shipped"])
+BU.runtime_forbidden = _orig_forbidden
+C.check("verify clean again", v(), [])
+# ── WF-008C I1 / A1: the optional catalogue and the attempt-authorization records ───────────────────────
+from forgenode import authorizations as AZ  # noqa: E402
+C.check("A1: the authorizations directory is installed root 0755", (os.path.isdir(lay.authorizations_dir),
+        T.mode(lay.authorizations_dir)), (True, 0o755))
+C.check("I1: no catalogue is installed by default (optional, administrator-managed)", os.path.exists(lay.egress_catalogue), False)
+write(lay.egress_catalogue, b'{"schema": "x"}\n', 0o644)
+C.check("I1: a present catalogue with the right owner and mode is clean (content is doctor's, not verify's)", v(), [])
+os.chmod(lay.egress_catalogue, 0o664)
+C.check("I1: a group-writable catalogue is a finding", reasons(v()), ["group_other_writable", "mode"])
+os.unlink(lay.egress_catalogue)
+os.symlink(ROOT, lay.egress_catalogue)
+C.true("I1: a symlinked catalogue is a finding", "kind" in reasons(v()) or "symlink" in reasons(v()))
+os.unlink(lay.egress_catalogue)
+C.check("I1: verify clean again with no catalogue", v(), [])
+_rec = AZ.build(request_digest="a" * 64, procedure="native-execute", attempt_seq=1, egress_profile="anthropic",
+                policy_digest="b" * 64, worker_image_id="sha256:" + "1" * 64, enforcement_image_id="sha256:" + "2" * 64,
+                grants=[("ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY")], ttl_s=600, now=1_800_000_000, record_id="c" * 32)
+_rpath, _ = AZ.write(lay.authorizations_dir, _rec, euid=0, root_ids=(EUID, EGID))
+C.check("A1: a written record is clean under verify", v(), [])
+os.chmod(_rpath, 0o664)
+C.check("A1: a group-writable record is a finding", reasons(v()), ["mode"])
+os.chmod(_rpath, 0o644)
+write(lay.authorizations_dir + "/.cccc.tmp", b"x", 0o600)
+C.check("A1: a stray temporary file is a finding", reasons(v()), ["unexpected_name"])
+os.unlink(lay.authorizations_dir + "/.cccc.tmp")
+os.symlink(_rpath, lay.authorizations_dir + "/" + "d" * 32 + ".json")
+C.check("A1: a symlinked record is a finding", reasons(v()), ["kind"])
+os.unlink(lay.authorizations_dir + "/" + "d" * 32 + ".json")
+os.link(_rpath, ROOT + "/hardlink")
+C.check("A1: a hard-linked record is a finding", reasons(v()), ["kind"])
+os.unlink(ROOT + "/hardlink")
+C.check("A1: verify clean again", v(), [])
+
 C.check("verify catches an admin service identity", reasons(v(accounts=accounts_for(
     lay, cfg, groups=[ID.group("_wellforge", 401), ID.group("_wellforge_ops", 402, [OPERATOR]), ID.group("admin", 80, ["_wellforge"])]))),
     ["admin", "supplementary_groups"])
@@ -453,6 +600,60 @@ I.install(lin, lbdir, lcfg, lex, operator=OPERATOR, ids=IDS, expect_digest=ldige
 lt = tree(lin.root)
 I.apply(I.plan(lin, lbdir, lcfg, operator=OPERATOR, ids=IDS, definitions=defs_for(lin), canary_image=CANARY), I.StagingExecutor(lin.root, layers=FakeLayers(), dmi_uuid="12345678-1234-4123-8123-123456789abc"))
 _us = I.uninstall_plan(lin, lcfg)
+_k = [s_.kind + (":" + s_.args.get("key") if s_.args.get("key") else "") for s_ in _us]
+C.true("linux uninstall removes the egress guard last: after linger ends, timer then unit, then its table (D1 amendment)",
+       _k.index("disable_linger") < _k.index("unload_service:egress_guard_timer") < _k.index("unload_service:egress_guard_unit")
+       < _k.index("remove_egress_guard") and _k.index("unload_service:node_unit") < _k.index("disable_linger"))
+_rg = [s_ for s_ in _us if s_.kind == "remove_egress_guard"]
+C.check("remove_egress_guard: one step, for the service identity's uid (QE re-review S-4)",
+        [s_.args.get("uid") for s_ in _rg], [lcfg["service"]["uid"]])
+_rroot = T.make_tmp()
+_rx = I.StagingExecutor(_rroot)
+_di = _rroot + "/etc/systemd/resolved.conf.d/90-wellforge-egress-guard.conf"
+os.makedirs(os.path.dirname(_di), exist_ok=True)
+with open(_di, "w") as _f:
+    _f.write("[Resolve]\nLLMNR=no\n")
+_rx._do_remove_egress_guard(uid=401)
+_cm = [c[0] for c in _rx.commands]
+C.true("remove_egress_guard: stops the user manager once more, THEN deletes the table (a lingering session, review I2)",
+       _cm.index([I.SYSTEMCTL, "stop", "user@401.service"]) < _cm.index(["/usr/sbin/nft", "delete", "table", "inet",
+                                                                          "wellforge_egress_guard"]))
+C.true("remove_egress_guard: removes the guard's resolved drop-in and restarts systemd-resolved (inside the root only)",
+       not os.path.exists(_di) and [I.SYSTEMCTL, "restart", "systemd-resolved.service"] in _cm)
+_rx = I.StagingExecutor(_rroot)
+_rx._do_remove_egress_guard(uid=401)
+T.cleanup(_rroot)
+C.true("remove_egress_guard: no drop-in -> resolved is not restarted",
+       [I.SYSTEMCTL, "restart", "systemd-resolved.service"] not in [c[0] for c in _rx.commands])
+
+
+
+class _NoNft(I.StagingExecutor):
+    def _nft_present(self):
+        return False
+
+
+_nroot = T.make_tmp()
+_nx = _NoNft(_nroot)
+_nres = _nx._do_remove_egress_guard(uid=401)
+T.cleanup(_nroot)
+_bx = I.StagingExecutor(T.make_tmp())
+_broot, _bx.root = _bx.root, ""
+_real_exists = os.path.exists
+try:
+    os.path.exists = lambda p_: False if p_ == "/usr/sbin/nft" else _real_exists(p_)
+    _absent = _bx._nft_present()
+    os.path.exists = lambda p_: True if p_ == "/usr/sbin/nft" else _real_exists(p_)
+    _present = _bx._nft_present()
+finally:
+    os.path.exists = _real_exists
+    T.cleanup(_broot)
+C.check("nft presence on a real host follows the binary (absent -> False, present -> True)", (_absent, _present),
+        (False, True))
+C.check("remove_egress_guard: nft absent -> no delete is run, the user manager is still stopped, result absent "
+        "(QE re-check 2)", ([c[0] for c in _nx.commands if c[0][0] == "/usr/sbin/nft"],
+                            [I.SYSTEMCTL, "stop", "user@401.service"] in [c[0] for c in _nx.commands], _nres),
+        ([], True, "absent"))
 C.true("linux uninstall removes the tmpfiles-created IPC dir (it is not in any installed tree)",
        any(x.kind == "remove_path" and x.args["path"] == lin.ipc_dir for x in _us))
 C.true("linux uninstall ends the user manager before removing the account (disable_linger precedes remove_user)",
@@ -481,6 +682,10 @@ I.apply(ups, uex)
 C.check("uninstall keeps state and deployment.json, removes releases and definitions",
         (os.path.isdir(lay.state_dir), os.path.isfile(lay.node_config), os.path.exists(lay.releases_dir),
          any(os.path.exists(p) for p in lay.service_definitions.values())), (True, True, False, False))
+C.check("WF-008C A1: uninstall removes every attempt authorization (a reinstall never inherits one); I1: the catalogue, "
+        "configuration like deployment.json, is not in the plan", (os.path.exists(lay.authorizations_dir),
+        [s.args.get("path") for s in ups if s.kind == "remove_path" and s.args.get("path") == lay.egress_catalogue]),
+        (False, []))
 C.true("uninstall records the identity removal", ["/usr/bin/dscl", ".", "-delete", "/Users/_wellforge"] in [c for c, _u, _e in uex.commands])
 pups = I.uninstall_plan(lay, cfg, purge_state=True)
 C.check("purge starts with the quiescence check", pups[0].kind, "require_quiescent")
@@ -765,6 +970,201 @@ C.check("A16 precondition: the installer parent has not loaded ctypes (forgework
 C.check("A16: the complete step-25 child (drop, verification, provision_or_match) succeeds with imports blocked "
         "after the drop", res.get("result"), "provisioned")
 C.true("... and node.json is written", res.get("node_json") is True)
+
+# ── WF-008C amendment: the runtime's image store (Linux; forgenode/imagestore.py) ──────────────────────────────────
+# Negative control: at 926cf07 none of this exists (no daemon configuration in the layout, no --config-file in the unit, no
+# preflight or effective-store step), so every check below fails there.
+from forgenode import imagestore as IS  # noqa: E402
+from forgenode import services as SVC  # noqa: E402
+
+CLASSIC = {"reachable": True, "Driver": "overlay2", "ServerVersion": "29.10.2",
+           "DriverStatus": [["Backing Filesystem", "extfs"], ["Supports d_type", "true"], ["Using metacopy", "false"],
+                            ["Native Overlay Diff", "true"], ["userxattr", "true"]]}
+CONTAINERD = {"reachable": True, "Driver": "overlayfs", "ServerVersion": "29.10.2",
+              "DriverStatus": [["driver-type", "io.containerd.snapshotter.v1"]]}
+EMPTY = {"images": 0, "containers": 0, "volumes": 0, "networks": []}
+
+
+def daemon(obs, extra=None):
+    calls = []
+
+    def fake(resources):
+        calls.append(resources)
+        return dict(obs, **(dict(EMPTY, **(extra or {})) if resources else {}))
+    fake.calls = calls
+    return fake
+
+
+C.check("image store: the Linux plan writes the root-owned daemon configuration (root 0644) before the definitions",
+        [(s_.args["mode"], s_.args["owner"], s_.args["content"]) for s_ in lsteps
+         if s_.kind == "write_file" and s_.args["path"] == lin.docker_daemon_config], [(0o644, "root", IS.daemon_config_bytes())])
+C.check("image store: the preflight is the very first Linux step (nothing changes before an existing runtime is judged)",
+        (lsteps[0].kind, lsteps[0].args["data_root"], lsteps[0].args["config_path"]),
+        ("image_store_preflight", lin.runtime_data_root, lin.docker_daemon_config))
+C.check("image store: the effective check runs right after the runtime is started",
+        [s_.kind for s_ in lsteps][-2:], ["load_service", "require_image_store"])
+C.true("image store: the macOS plan has no image-store step and writes no daemon configuration",
+       not [s_ for s_ in steps if s_.kind in ("image_store_preflight", "require_image_store")]
+       and not [s_ for s_ in steps if s_.kind == "write_file" and "docker-daemon" in s_.args["path"]])
+
+
+def linux_install(name, runtime=None, prepare=None, canary=None):
+    glay, gbdir, gdigest, gcfg = staged(name, "linux")
+    if prepare:
+        prepare(glay)
+    ex_ = I.StagingExecutor(glay.root, layers=FakeLayers(), runtime=runtime)
+    with T.autonomous_platforms("linux", "darwin"):
+        out_ = I.install(glay, gbdir, gcfg, ex_, operator=OPERATOR, ids=IDS, expect_digest=gdigest, canary_image=canary)
+    return glay, gcfg, ex_, dict(out_)
+
+
+# a fresh node with a classic daemon: installs, the effective store is checked through the daemon
+glay, gcfg, gex, gout = linux_install("is-fresh", runtime=daemon(CLASSIC), canary="sha256:" + "c" * 64)
+C.check("image store: a fresh node is `fresh` at the preflight and `classic` after the start",
+        (gout["image_store_preflight"], gout["require_image_store"]), ("fresh", "classic"))
+C.check("image store: the installed daemon configuration is exactly the release's", open(glay.docker_daemon_config, "rb").read(),
+        IS.daemon_config_bytes())
+C.check("image store: the installed configuration is 0644 (root-owned on a host: the layout entry)",
+        T.mode(glay.docker_daemon_config), 0o644)
+C.true("image store: the user manager re-reads the unit before the start (a reinstall rewrote it)",
+       [c for c, _u, _e in gex.commands if c[-1:] == ["daemon-reload"] and "--user" in c]
+       and [i for i, (c, _u, _e) in enumerate(gex.commands) if c[-1:] == ["daemon-reload"] and "--user" in c][0]
+       < [i for i, (c, _u, _e) in enumerate(gex.commands) if c[-2:] == ["start", "wellforge-docker.service"]][0])
+GACC = accounts_for(glay, gcfg)
+
+
+def gv(**kw):
+    return I.verify(glay, gcfg, ids=IDS, closure_policy=policy(glay), accounts=GACC, **kw)
+
+
+C.check("image store: verify (real unit rendering) is clean on the installed Linux node", gv(), [])
+# negative regressions: the old behaviour (no configuration file, no --config-file) is refused by verify
+unit = glay.service_definitions["docker_user_unit"]
+good_unit = open(unit, "rb").read()
+old_unit = good_unit.replace(b" --config-file=/etc/wellforge/docker-daemon.json", b"")
+C.true("(the old unit text differs only by the argument)", old_unit != good_unit and b"--config-file" not in old_unit)
+for desc, act, undo, want in [
+        ("the pre-amendment unit (no --config-file)", lambda: write(unit, old_unit), lambda: write(unit, good_unit),
+         {("image_store", "config_flag_missing"), ("definition", "mismatch")}),
+        ("no daemon configuration file", lambda: os.rename(glay.docker_daemon_config, ROOT + "/is.bak"),
+         lambda: os.rename(ROOT + "/is.bak", glay.docker_daemon_config),
+         {("image_store", "config_missing"), ("layout", "missing")}),
+        ("a configuration that re-enables the containerd snapshotter",
+         lambda: write(glay.docker_daemon_config, b'{"features": {"containerd-snapshotter": true}}\n'),
+         lambda: write(glay.docker_daemon_config, IS.daemon_config_bytes()), {("image_store", "config_mismatch")}),
+        ("a configuration without the pinned storage driver",
+         lambda: write(glay.docker_daemon_config, b'{\n  "features": {\n    "containerd-snapshotter": false\n  }\n}\n'),
+         lambda: write(glay.docker_daemon_config, IS.daemon_config_bytes()), {("image_store", "config_mismatch")}),
+        ("a group-writable configuration", lambda: os.chmod(glay.docker_daemon_config, 0o664),
+         lambda: os.chmod(glay.docker_daemon_config, 0o644), {("layout", "mode")})]:
+    act()
+    got = {(f["check"], f["reason"]) for f in gv()}
+    C.true("image store: verify refuses %s (want %s, got %s)" % (desc, sorted(want), sorted(got)), want <= got)
+    undo()
+    C.check("image store: verify clean again after undoing %s" % desc, gv(), [])
+write(glay.docker_daemon_config, b"{}\n")
+_f = [f for f in gv() if f["check"] == "image_store"]
+C.check("image store: the mismatch finding names both digests",
+        [(f.get("want_sha256"), f.get("sha256")) for f in _f], [(IS.daemon_config_sha256(), hashlib.sha256(b"{}\n").hexdigest())])
+write(glay.docker_daemon_config, IS.daemon_config_bytes())
+
+# the effective store after the start: anything but classic fails the install (and nothing after it runs)
+for n_, (desc, obs) in enumerate([("the containerd image store (Driver overlayfs, snapshotter driver-type)", CONTAINERD),
+                  ("an unreachable daemon", {"reachable": False, "error": "connect_failed"}),
+                  ("overlay2 whose DriverStatus names the containerd snapshotter",
+                   dict(CLASSIC, DriverStatus=[["driver-type", "io.containerd.snapshotter.v1"]])),
+                  ("a malformed /info (no DriverStatus)", {"reachable": True, "Driver": "overlay2"})]):
+    e = C.raises("image store: install fails on %s after the start" % desc, "image_store_unsupported",
+                 lambda: linux_install("is-bad-%d" % n_, runtime=daemon(obs), canary="sha256:" + "c" * 64))
+    C.true("... with the action (%s)" % desc, bool(e) and "classic image store" in e.action)
+
+# an EXISTING runtime data root (an upgrade or reinstall)
+def populated(glay_):
+    os.makedirs(os.path.join(glay_.runtime_data_root, "containerd"), 0o700)
+
+
+for n_, (desc, obs, extra, reason) in enumerate([
+        ("holds images under the containerd store", CONTAINERD, {"images": 3}, "runtime_not_empty"),
+        ("holds a container", CONTAINERD, {"containers": 1}, "runtime_not_empty"),
+        ("holds a volume", CONTAINERD, {"volumes": 2}, "runtime_not_empty"),
+        ("holds a user network", CONTAINERD, {"networks": ["wf-egress"]}, "runtime_not_empty")]):
+    rt_ = daemon(obs, extra)
+    e = C.raises("image store: an existing runtime that %s is refused" % desc, "image_store_migration_required",
+                 lambda: linux_install("is-pop-%d" % n_, runtime=rt_, prepare=populated))
+    C.check("... reason %s, the procedure attached, the action names it (%s)" % (reason, desc),
+            (e.detail.get("reason"), e.detail.get("procedure") == list(IS.MIGRATION_PROCEDURE),
+             "Migrating an existing node" in e.action) if e else None, (reason, True, True))
+e = C.raises("image store: an existing runtime whose daemon does not answer (resources may be hidden) is refused",
+             "image_store_migration_required", lambda: linux_install("is-pop-down", runtime=None, prepare=populated))
+C.check("... reason runtime_not_inspectable", e and e.detail.get("reason"), "runtime_not_inspectable")
+_box = {}
+
+
+def _keep(glay_):
+    _box["lay"] = glay_
+
+
+try:
+    linux_install("is-pop-nothing-changed", runtime=daemon(CONTAINERD, {"images": 1}), prepare=lambda g: (populated(g), _keep(g)))
+except Exception:  # noqa: BLE001 - the refusal itself is checked above
+    pass
+C.check("image store: a refused preflight changed nothing (no etc, no release, no definition written)",
+        sorted(os.listdir(_box["lay"].root)), ["var"])
+state = {"switched": False}
+
+
+def switching(resources):
+    # the empty containerd-store runtime, until the install stopped it and started the new unit: then the classic store
+    if state["switched"]:
+        return dict(CLASSIC, **(EMPTY if resources else {}))
+    return dict(CONTAINERD, **(EMPTY if resources else {}))
+
+
+class SwitchExecutor(I.StagingExecutor):
+    def _cmd(self, argv, uid=None, env=None, ok=(0,)):
+        if argv[-2:] == ["stop", "wellforge-docker.service"]:
+            state["switched"] = True
+        return super()._cmd(argv, uid=uid, env=env, ok=ok)
+
+
+elay, ebdir, edigest, ecfg = staged("is-pop-empty", "linux")
+populated(elay)
+eex = SwitchExecutor(elay.root, layers=FakeLayers(), runtime=switching)
+with T.autonomous_platforms("linux", "darwin"):
+    eout = dict(I.install(elay, ebdir, ecfg, eex, operator=OPERATOR, ids=IDS, expect_digest=edigest))
+C.check("image store: an EMPTY existing runtime under another store is switched, then verified classic",
+        (eout["image_store_preflight"], eout["require_image_store"]), ("switch_empty", "classic"))
+ecmds = [c for c, _u, _e in eex.commands]
+C.true("... the empty runtime was stopped before the new unit and configuration started it",
+       ecmds.index(["/usr/bin/systemctl", "--user", "--machine=wellforge@.host", "stop", "wellforge-docker.service"])
+       < ecmds.index(["/usr/bin/systemctl", "--user", "--machine=wellforge@.host", "start", "wellforge-docker.service"]))
+C.true("... and nothing was deleted from the runtime data root",
+       os.path.isdir(os.path.join(elay.runtime_data_root, "containerd")))
+# a reinstall of a node already switched: the configuration is the marker, the daemon is not asked at the preflight
+rt2 = daemon(CLASSIC)
+r2 = I.StagingExecutor(elay.root, layers=FakeLayers(), runtime=rt2)
+with T.autonomous_platforms("linux", "darwin"):
+    rout = dict(I.install(elay, ebdir, ecfg, r2, operator=OPERATOR, ids=IDS, expect_digest=edigest))
+C.check("image store: reinstalling a switched node: `classic_configured`, then the effective check",
+        (rout["image_store_preflight"], rout["require_image_store"], rt2.calls), ("classic_configured", "classic", [False]))
+# an existing runtime that already runs the classic store (e.g. an administrator's own daemon.json) is not switched
+cl = daemon(CLASSIC, {"images": 5, "containers": 2})
+clay, cbdir, cdigest, ccfg = staged("is-pop-classic", "linux")
+populated(clay)
+cex = I.StagingExecutor(clay.root, layers=FakeLayers(), runtime=cl)
+with T.autonomous_platforms("linux", "darwin"):
+    cout = dict(I.install(clay, cbdir, ccfg, cex, operator=OPERATOR, ids=IDS, expect_digest=cdigest))
+C.check("image store: an existing runtime already on the classic store keeps its resources (no stop)",
+        (cout["image_store_preflight"], [c for c, _u, _e in cex.commands if c[-2:] == ["stop", "wellforge-docker.service"]]),
+        ("classic_running", []))
+# staging without a daemon: the effective check is recorded, never claimed
+_n = linux_install("is-nodaemon")[3]
+C.check("image store: staging without a daemon records the effective check as not checked (never 'classic')",
+        _n["require_image_store"], "not_checked")
+C.true("image store: uninstall keeps the daemon configuration (like deployment.json), --purge-state removes etc",
+       not [s_ for s_ in I.uninstall_plan(lin, lcfg) if s_.kind == "remove_path" and s_.args["path"] == lin.docker_daemon_config]
+       and [s_ for s_ in I.uninstall_plan(lin, lcfg, purge_state=True)
+            if s_.kind == "remove_path" and s_.args["path"] == lin.etc_dir])
 
 T.cleanup(ROOT)
 C.done()

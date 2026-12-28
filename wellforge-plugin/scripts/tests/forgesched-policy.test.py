@@ -56,7 +56,7 @@ for cls in sorted(P.RETRYABLE_CLASSES):
 C.check("exactly three retryable classes", sorted(P.RETRYABLE_CLASSES),
         ["harness_transient", "timeout_verified", "worker_failed_verified"])
 NEVER = ["authorization_refused", "credential_unavailable", "harness_unavailable", "policy_violation",
-         "plan_not_executable", "resume_failed"]
+         "plan_not_executable", "resume_failed", "egress_enforcement_lost"]   # WF-008C I11
 C.check("the never-retried classes", sorted(P.NEVER_RETRY_CLASSES), sorted(NEVER))
 for cls in NEVER:
     # whatever else holds - even every other condition met and budget plenty - a never-retry class is refused
@@ -495,8 +495,16 @@ for backend in ("container", "host"):
         req, a = request_for(rep, ref, envelope_policy="controlled-egress", envelope_backend=nb)
         C.check("%s: a controlled-egress envelope leaves %s on `none`" % (backend, ref), (req.network_policy, a.network["wanted"]),
                 ("none", "none"))
-    req, a = request_for(rep, "execute", envelope_policy="controlled-egress", envelope_backend=nb)
-    C.check("%s: ... while the workload keeps the envelope's value" % backend, req.network_policy, "controlled-egress")
+    # WF-008C T9: a workload under controlled-egress carries its profile and enforcement image only when the node's capability
+    # and the container config provide them; a request that bypassed submit (no profile, nothing configured) is refused -
+    # by the scheduler on the container backend, by WF-008A's strict parse on the host - never a run without its snapshot inputs.
+    try:
+        request_for(rep, "execute", envelope_policy="controlled-egress", envelope_backend=nb)
+        refused = None
+    except (ValueError, SchedError) as e:
+        refused = str(e)
+    C.check("%s: ... and a workload under it without the egress profile and enforcement image is refused" % backend,
+            refused is not None and ("controlled-egress" in refused or "controlled egress" in refused), True)
 
 # ══ 6. D-RETRY-1: a pre-launch failure is a refusal, never retried (AC-6.3; plan §11, §17 R3/R4a) ═════════════════════
 print("# 6. pre-launch refusals are never retried")
@@ -698,7 +706,39 @@ for prof in (TD,):
     spy = SpyStub()
     rep = submit_env("native", "host", "unrestricted", prof, spy)
     C.check("D-NATCONT-1 is container-only: native on host + unrestricted is still accepted", rep.get("ok"), True)
-C.check("D-NATCONT-1: the supported backends are named in one place", R.NATIVE_HISTORY_BACKENDS, ("host",))
+C.check("D-NATCONT-1/I13: the supported backends are named in one place; container only behind the trusted verifier",
+        (R.NATIVE_HISTORY_BACKENDS, R.VERIFIED_HISTORY_BACKENDS), (("host", "container"), ("container",)))
+# I13: native on container is accepted exactly where the trusted history verifier is usable (published pin, configured image)
+import dataclasses  # noqa: E402
+from forgesched import historyverify as HVM  # noqa: E402
+_PIN = HVM.HISTORY_VERIFIER_IMAGE
+_UNPUB = dict(_PIN, repository=None, manifest_digest=None, image_id=None, gate_runtime_sha256=None)   # the shipped pin is published
+_PUB = dict(_PIN, repository="ghcr.io/example/wellforge-history-verifier", manifest_digest="sha256:" + "c3" * 32,
+            image_id="sha256:" + "b2" * 32, gate_runtime_sha256="d4" * 32)
+_HVC = {"runtime_id": "rt-1", "image": {"image_id": "sha256:" + "a1" * 32},
+        "history_verifier_image": {"image_id": "sha256:" + "b2" * 32}}
+for label, pin, container, want in (
+        ("the pin unpublished, the verifier configured", _UNPUB, _HVC, "history_verifier_unpublished"),
+        ("the pin published, no verifier configured", _PUB, dict(_HVC, history_verifier_image=None), "history_verifier_not_configured"),
+        ("the pin published, another verifier image configured", _PUB,
+         dict(_HVC, history_verifier_image={"image_id": "sha256:" + "e5" * 32}), "history_verifier_not_configured"),
+        ("the pin published and the pinned verifier configured", _PUB, _HVC, None)):
+    HVM.HISTORY_VERIFIER_IMAGE = pin
+    try:
+        cfg = dataclasses.replace(CFG2, container={k: v for k, v in container.items() if v is not None})
+        C.check("I13: %s -> %s" % (label, want or "usable"), R.native_history_verifier(cfg), want)
+        rq = {"profile": "native", "envelope": {"backend": "container"}}
+        try:
+            R.check_native_history(rq, cfg)
+            got = None
+        except Exception as e:  # noqa: BLE001
+            got = (e.code, e.detail.get("reason"), e.detail.get("verifier"))
+        C.check("I13: %s: submit's check %s" % (label, "refuses, naming why" if want else "accepts"), got,
+                ("verification_unavailable", "native_history_unavailable", want) if want else None)
+    finally:
+        HVM.HISTORY_VERIFIER_IMAGE = _PIN
+C.check("I13: the full profile on container never needs the verifier", R.check_native_history(
+    {"profile": "full", "envelope": {"backend": "container"}}, CFG2), None)
 
 # with no injected profile, submit reads the node record; this state has none, so it refuses rather than assume a profile
 spy, before = SpyStub(), run_rows()

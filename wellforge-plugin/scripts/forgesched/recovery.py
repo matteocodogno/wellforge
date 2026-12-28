@@ -71,14 +71,18 @@ def summary(report):
             "error": report.get("error")}
 
 
-def cli_verifier(*, python, node_state, runs_root, repo, authorized_by, timeout_s=VERIFIER_TIMEOUT_S, script=FORGE_WORKER):
+def cli_verifier(*, python, node_state, runs_root, repo, authorized_by, timeout_s=VERIFIER_TIMEOUT_S, script=FORGE_WORKER,
+                 data_root=None):
     """`verifier(run_id, attempt_id) -> report`: `forge-worker.py reconcile ... --take-over-active-lease` in its own
     process (the protected interpreter, `-I -S`, an environment of PATH only, stdin closed). A process that fails,
-    times out or prints no report raises: the probe turns that into `unknown`."""
+    times out or prints no report raises: the probe turns that into `unknown`. `data_root` (the node's runtime data-root path)
+    crosses as `--data-root`, so the verifier can prove daemon continuity instead of leaving every obligation `unknown`."""
     def verify(run_id, attempt_id):
         argv = [python, "-I", "-S", script, "reconcile", "--state-dir", node_state, "--runs-root", runs_root,
                 "--repo", repo, "--run", run_id, "--attempt", attempt_id, "--authorized-by", authorized_by,
                 "--request-id", "reconcile:%s:%s" % (attempt_id, uuid.uuid4().hex[:12]), "--take-over-active-lease"]
+        if data_root:
+            argv += ["--data-root", data_root]
         r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout_s,
                            env={"PATH": "/usr/bin:/bin"}, close_fds=True)
         try:

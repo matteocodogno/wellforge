@@ -416,6 +416,24 @@ def _():
     C.check("same run and attempt but another nonce: not ours", (finding(s), deletes(w.fake)), (("inconclusive", "ownership_mismatch"), []))
 
 
+@case("A15c I12b legacy shared nonce: a create whose answer was lost, and a SECOND container of the same run and attempt on the same nonce (a pre-fix pod) -> ownership_mismatch, blocks; nothing adopted or removed")
+def _():
+    for other_role in ("sandbox", "worker"):
+        w = QW()
+        w.fake.script("POST", r"/containers/create", FD.withhold("close"))
+        r = w.row(name="a15c-%s" % other_role, nonce="n-shared-%s" % other_role)
+        try:
+            w.ctl_create("container", "a15c-%s" % other_role, "n-shared-%s" % other_role)
+        except WorkerError:
+            pass
+        twin = w.foreign("a15c-%s-twin" % other_role, w.labels("n-shared-%s" % other_role, role=other_role))   # same run, attempt, nonce
+        s_ = w.settle()[r["obligation_id"]]
+        C.check("legacy pod (twin role %s): ownership_mismatch, inconclusive - the obligation blocks" % other_role,
+                (finding(s_), s_.code), (("inconclusive", "ownership_mismatch"), "ownership_mismatch"))
+        C.check("legacy pod (twin role %s): nothing adopted, nothing removed, the twin untouched" % other_role,
+                (deletes(w.fake), w.get("container", twin) is not None), ([], True))
+
+
 @case("A12b an unknown obligation with a recorded id whose create the journal never saw (made behind the controller's back) is removed, never never_sent")
 def _():
     w = QW()

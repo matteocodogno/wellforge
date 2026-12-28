@@ -229,10 +229,13 @@ envelope_unsupported` and the worker layer's code in `refusal_code`, before any 
 any credential is checked. On a trusted-development node the host backend accepts only
 `"network_policy": "unrestricted"` (the default `none` is refused, since a host worker cannot be
 isolated); the container backend accepts `none`, `run-local` and `unrestricted`. Dispatch still
-re-checks every attempt. A **native** request is accepted on the host backend only: on the
-container backend it is refused first, with `verification_unavailable` and `reason:
-native_history_unavailable` (a container worker receives a depth-1 history, and the native gate
-judges the base's whole history), before the base is fetched or anything is created.
+re-checks every attempt. A **native** request is accepted on the host backend, and on the
+container backend only where the node runs the trusted history verifier (WF-008C: the published
+verifier image, named in the node's `container.history_verifier_image`); the gates then delegate every
+history-dependent check to it. Anywhere else on the container backend it is refused first, with
+`verification_unavailable` and `reason: native_history_unavailable` (a container worker receives a
+depth-1 history, and the native gate judges the base's whole history; `verifier` names why), before
+the base is fetched or anything is created.
 
 **Your umask does not matter; unsafe state is refused.** Everything the runner creates under `$S`
 (its `repo.git`, the run store, its tmp) is owner-only whatever your umask (Ubuntu's default 0002

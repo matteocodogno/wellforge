@@ -24,6 +24,7 @@ import tarfile
 import unicodedata
 import urllib.parse
 import urllib.request
+import zipfile
 import zlib
 from dataclasses import dataclass
 
@@ -33,6 +34,10 @@ from .layout import PLATFORMS
 SCHEMA = "wellforge-node-artifacts/1"
 # github.com serves the release URL; the download redirects to one of the other two.
 ALLOWED_HOSTS = frozenset({"github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"})
+# WF-008C G-C: the one PyPI file host, for the PyYAML wheel config/gate-runtime.json pins (no redirect is expected)
+WHEEL_HOSTS = frozenset({"files.pythonhosted.org"})
+MAX_WHEEL = 16 * 1024 * 1024              # the pinned wheel is ~0.8 MB; the pin carries no size, so this bounds the download
+MAX_WHEEL_EXTRACT = 4 * 1024 * 1024       # the pure-Python package's uncompressed bytes
 ARCHES = ("arm64", "x86_64")
 EXTRACT_TO = {"python": ("darwin", "linux"), "lima": ("darwin",)}
 MAX_MANIFEST = 64 * 1024
@@ -73,14 +78,14 @@ def _unverified(message, **detail):
                      "re-run `forge-node stage`; if it persists, the upstream artifact no longer matches its pin", detail)
 
 
-def check_url(url):
+def check_url(url, hosts=ALLOWED_HOSTS):
     """https on an allowlisted host, no credentials, no explicit port. Used for the pin and for every redirect."""
     try:
         u = urllib.parse.urlsplit(url)
         port = u.port
     except ValueError:
         return False
-    return (u.scheme == "https" and (u.hostname or "") in ALLOWED_HOSTS and port is None
+    return (u.scheme == "https" and (u.hostname or "") in hosts and port is None
             and u.username is None and u.password is None and "\\" not in url)
 
 
@@ -192,53 +197,82 @@ def verify_file(path, artifact):
 class _AllowlistRedirect(urllib.request.HTTPRedirectHandler):
     max_redirections = 5
 
+    def __init__(self, hosts=ALLOWED_HOSTS):
+        super().__init__()
+        self.hosts = hosts
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not check_url(newurl):
+        if not check_url(newurl, self.hosts):
             raise _unverified("redirect to a host outside the allowlist", host=urllib.parse.urlsplit(newurl).hostname)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _default_urlopen(url, timeout):
-    opener = urllib.request.build_opener(_AllowlistRedirect())
+def _default_urlopen(url, timeout, hosts=ALLOWED_HOSTS):
+    opener = urllib.request.build_opener(_AllowlistRedirect(hosts))
     return opener.open(urllib.request.Request(url, headers={"User-Agent": "wellforge-forgenode"}), timeout=timeout)
 
 
 def fetch(artifact, cache_dir, *, urlopen=None):
     """The verified archive path in `cache_dir` (downloaded unless a verified copy is cached). A download larger than
     the pin, or one whose sha256 differs, is deleted and refused. `urlopen(url, timeout)` is the test seam."""
+    return _download(artifact.name, artifact.url, artifact.sha256, cache_dir, size=artifact.size, limit=artifact.size,
+                     hosts=ALLOWED_HOSTS, urlopen=urlopen)
+
+
+def fetch_pinned(name, url, sha256, cache_dir, *, limit=MAX_WHEEL, hosts=WHEEL_HOSTS, urlopen=None):
+    """WF-008C G-C: `fetch` for a file pinned by sha256 only (the PyYAML wheel of config/gate-runtime.json, whose pin
+    carries no size): the same cache, allowlist, deadline and refusals, the download bounded by `limit`."""
+    if not isinstance(sha256, str) or not _SHA.match(sha256) or not isinstance(name, str) or not _NAME.match(name):
+        raise _unverified("the pin is malformed", artifact=name)
+    if not isinstance(url, str) or not check_url(url, hosts) \
+            or urllib.parse.unquote(urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1]) != name:
+        raise _unverified("the pinned url is not https on %s naming %s" % (sorted(hosts), name), artifact=name)
+    return _download(name, url, sha256, cache_dir, size=None, limit=limit, hosts=hosts, urlopen=urlopen)
+
+
+def verify_pinned(path, name, sha256, limit=MAX_WHEEL):
+    """Refuse (`artifact_unverified`) unless `path` is a regular file of at most `limit` bytes with the pinned sha256."""
+    got = file_digest(path, limit)
+    if got is None or got[0] > limit or got[1] != sha256:
+        raise _unverified("%s does not match its pinned sha256" % name, artifact=name,
+                          size=None if got is None else got[0], sha256=None if got is None else got[1])
+
+
+def _download(name, url, sha256, cache_dir, *, size, limit, hosts, urlopen):
     os.makedirs(cache_dir, mode=0o700, exist_ok=True)
-    final = os.path.join(cache_dir, artifact.sha256 + "-" + artifact.name)
+    final = os.path.join(cache_dir, sha256 + "-" + name)
+
+    def ok(got):
+        return got is not None and got[1] == sha256 and (got[0] == size if size is not None else got[0] <= limit)
     if os.path.lexists(final):
-        if file_digest(final, artifact.size) == (artifact.size, artifact.sha256):
+        if ok(file_digest(final, limit)):
             return final
         os.unlink(final)                                    # a corrupt cache entry is replaced, never trusted
     part = final + ".part"
     if os.path.lexists(part):
         os.unlink(part)
-    opener = urlopen or _default_urlopen
     h, n = hashlib.sha256(), 0
     fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         with os.fdopen(fd, "wb") as out:
-            resp = opener(artifact.url, TIMEOUT_S)
+            resp = urlopen(url, TIMEOUT_S) if urlopen else _default_urlopen(url, TIMEOUT_S, hosts)
             try:
-                final_url = resp.geturl() if hasattr(resp, "geturl") else artifact.url
-                if not check_url(final_url):
-                    raise _unverified("download ended outside the allowlist", artifact=artifact.name)
+                final_url = resp.geturl() if hasattr(resp, "geturl") else url
+                if not check_url(final_url, hosts):
+                    raise _unverified("download ended outside the allowlist", artifact=name)
                 while True:
                     b = resp.read(CHUNK)
                     if not b:
                         break
                     n += len(b)
-                    if n > artifact.size:
-                        raise _unverified("%s is larger than its pinned size" % artifact.name, artifact=artifact.name,
-                                          size=artifact.size)
+                    if n > limit:
+                        raise _unverified("%s is larger than its pinned size" % name, artifact=name, size=limit)
                     h.update(b)
                     out.write(b)
             finally:
                 resp.close()
-        if (n, h.hexdigest()) != (artifact.size, artifact.sha256):
-            raise _unverified("%s does not match its pinned size and sha256" % artifact.name, artifact=artifact.name,
+        if not ok((n, h.hexdigest())):
+            raise _unverified("%s does not match its pinned size and sha256" % name, artifact=name,
                               size=n, sha256=h.hexdigest())
         os.rename(part, final)
     except NodeError:
@@ -246,11 +280,52 @@ def fetch(artifact, cache_dir, *, urlopen=None):
         raise
     except (OSError, ValueError, http.client.HTTPException) as e:   # urllib.error.URLError is an OSError
         _unlink_quiet(part)
-        raise _unverified("download of %s failed: %s" % (artifact.name, e), artifact=artifact.name)
+        raise _unverified("download of %s failed: %s" % (name, e), artifact=name)
     except BaseException:
         _unlink_quiet(part)
         raise
     return final
+
+
+_WHEEL_MEMBER = re.compile(r"\A([A-Za-z_][A-Za-z0-9_]*)/([A-Za-z_][A-Za-z0-9_]*\.py)\Z")
+
+
+def extract_wheel_package(path, dest, package, *, limit=MAX_WHEEL_EXTRACT):
+    """WF-008C G-C: the pure-Python modules of one top-level package of a verified wheel (`<package>/*.py`, nothing
+    else: no extension module, no data, no subpackage, no other package) written to `dest/` with O_EXCL|O_NOFOLLOW.
+    Refuses (`artifact_unverified`) a symlink or duplicate member, an over-large package, or one without __init__.py.
+    -> the sorted module file names."""
+    try:
+        zf = zipfile.ZipFile(path)
+    except (OSError, zipfile.BadZipFile) as e:
+        raise _unverified("the wheel is not a zip archive: %s" % e)
+    with zf:
+        picked, total = {}, 0
+        for info in zf.infolist():
+            m = _WHEEL_MEMBER.match(info.filename)
+            if not m or m.group(1) != package:
+                continue
+            if stat.S_ISLNK(info.external_attr >> 16) or info.is_dir():
+                raise _unverified("the wheel's %s is not a regular file" % info.filename)
+            if m.group(2) in picked:
+                raise _unverified("the wheel names %s twice" % info.filename)
+            total += info.file_size
+            if total > limit:
+                raise _unverified("the wheel's %s package is larger than %d bytes" % (package, limit))
+            picked[m.group(2)] = info
+        if "__init__.py" not in picked:
+            raise _unverified("the wheel has no %s/__init__.py" % package)
+        os.makedirs(dest, mode=0o700, exist_ok=False)
+        for fn in sorted(picked):
+            info = picked[fn]
+            with zf.open(info) as src:
+                data = src.read(info.file_size + 1)
+            if len(data) != info.file_size:
+                raise _unverified("the wheel's %s/%s does not have its stated size" % (package, fn))
+            fd = os.open(os.path.join(dest, fn), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "wb") as out:
+                out.write(data)
+    return sorted(picked)
 
 
 def _unlink_quiet(path):

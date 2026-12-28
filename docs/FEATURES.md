@@ -86,7 +86,7 @@ Key properties:
   `profile: full | native` (spec frontmatter > `.forge/manifest.json` > `full`). Native runs
   PREPARE → EXECUTE → VERIFY → DELIVER with the main loop as the only builder and
   `scripts/native-gate.py` as the judge: `prepare` (refuses a critical or unknown footprint,
-  records `base:`, outputs the goal and the effective (policy-derived) risk, readiness of every mandatory check — reported once, never auto-installed),
+  records `base:`, outputs the goal and the effective (policy-derived) risk, readiness of every mandatory check — reported once, never auto-installed; a footprint directory such as `docs/**` is the documentation tree, so a documentation-only feature has no stack check to run, while code that no stack owns still blocks them all),
   `record-review` (one `reviewer` pass in a separate context: AC → proof, blocking findings,
   OWASP coverage for HTTP surfaces) and `verify` (risk from the diff's paths and changed lines,
   scope, authorization, mandatory checks run or reused by revision/environment/policy/toolchain;
@@ -584,8 +584,10 @@ and, in a trusted workspace, give the reviewer Bash, and the new source letting 
 CLAUDE.md are read as instructions. Readiness refuses a CLI missing a required control, accepts only the
 subscription login (`authMethod: claude.ai`), and refuses the login mode on macOS (the login sits in the Keychain;
 deferred, Linux is the supported live platform). A `native` request on the container backend is refused at submit
-(`verification_unavailable`, `native_history_unavailable`) before the base is fetched; on that backend the scenario
-suite reports native scenarios as not applicable, never as passed. Decisions:
+(`verification_unavailable`, `native_history_unavailable`) before the base is fetched, unless the node runs WF-008C's
+trusted history verifier (the published verifier image, configured on the node), which then decides every
+history-dependent check; without it the scenario suite reports native scenarios on that backend as not applicable,
+never as passed. Decisions:
 `docs/adr/20261211-trusted-runner-session.md`, `docs/adr/20261211-runner-delivery-snapshot.md`; phase
 record: `docs/plans/PLAN.md` Phase 58.
 **Node deployment (WF-008B).** WF-008 checks a node; this is the code that builds one, on
@@ -627,15 +629,60 @@ and any dispatch). The A20 kernel-credential check runs again before every dispa
 more and ends in `phase: refused`. The gateway is `/run/wellforge/sched.sock` (service-owned, group
 `wellforge-ops`, 0660, owner/group/mode/inode checked at bind and before every connection); the ops group grants the
 connection only, and the kernel peer uid must be listed in the root-owned `/etc/wellforge/operators.json` (`uid` +
-`roles`). Operators use `forge-sched.py ... --socket`. No execution adapter runs on a node yet (credentials reach a
-harness only from the vault; delivering a value into a granted worker and checking it there, and model execution, are
-WF-008C), so a node dispatches nothing; restart-when-idle and upgrade
-draining stay manual. There is no
+`roles`). Operators use `forge-sched.py ... --socket`. What a node can dispatch is its production wiring (WF-008C,
+below); restart-when-idle and upgrade draining stay manual. There is no
 published worker image to pull by digest yet. The runtime shares the service identity (D1): a VM or
 rootlesskit escape is a control-plane compromise, a residual stated in the ADR and by `doctor`. FileVault
 is never changed. **Nothing existing changes:** it is opt-in and run by an administrator. Decision:
 `docs/adr/20261211-node-deployment-and-credential-bootstrap.md`; spec
 `specs/20261211-autonomous-deployment/`.
+
+**Controlled egress (WF-008C, in progress: not done).** A new network policy, `controlled-egress`, for a
+cloud-connected harness that needs its model API. The worker stays in the WF-008A pod (loopback only, no
+interface); a trusted forwarder in the pod hands bytes over a private Unix socket to a per-run CONNECT relay,
+the only component with an external interface, on its own run bridge. The relay allows exactly the hosts of a
+named profile from the node's protected catalogue (`/etc/wellforge/egress.json`, root-owned 0644, read and never written by the service): exact FQDNs,
+port 443, the TLS ClientHello SNI equal to the CONNECT host (missing SNI and ECH refused), one resolution, and
+a connection only to global addresses. It runs on a separate verified enforcement image, whose identity the library pins, with a hard lifetime.
+The policy is authorized by a trusted component: on an autonomous node, an attempt that uses controlled egress or receives a credential needs its own root-owned authorization record (`forge-node authorize-attempt`). The record binds the exact request, procedure and attempt number, the profile's policy digest, the worker and enforcement image Ids, and the grants. It expires within 24 hours and is consumed once, in the same store transaction that binds it to the attempt. A replay, another attempt (execute and review never share one), a mismatch or an expired record is refused before any credential is read and verified from inside the run's own pod before any service, worker
+or credential exists; losing the relay cancels the run, it never falls back: the attempt ends `cancelled`, never
+`ok`, with error `egress_enforcement_lost` (also when the loss happens in the slice in which the worker exits),
+the reason in the durable cancel ledger, and no retry of its own; an operator cancel keeps its own outcome. `allowlist` stays refused and
+is never reinterpreted. **Limits:** only the connection target is authorized: data sent to an allowed host,
+misuse of a granted credential and domain fronting through the HTTP `Host` header are not prevented, and
+there is no TLS interception or DLP. **Also integrated on the WF-008C branch:**
+- **Credential delivery.** An authorized grant reaches only the granted worker, over the bootstrap's stdin. A fixed probe checks its digest in the worker and prints only `match`, `mismatch` or `absent`.
+- **API-key mode.** Claude Code has a distinct `api-key-container` mode: container backend, controlled egress, the pinned model only, no fallback. Its limits are required and measured on the pinned CLI: `--max-turns` per procedure (it bounds tool rounds; one response with parallel tool calls counts several, so model responses stay at or under the limit plus one) and a per-request output cap. It keeps the `--setting-sources user` / strict-MCP / no-hooks boundary.
+- **Trusted history verifier** for isolated native runs. It is a pinned container with network `none` and no grants. It receives a data-only bundle and decides every history-dependent check. A repository's own scanner exclusions are reported as findings, never honoured. Workers stay at depth 1, with two exceptions, both grafted at their input with no walkable history: the container `verify` gate gets depth 2 (its review-evidence commit plus the reviewed head) so the recorded review can be matched to the revision it names, and a container review gets the run's base through the reviewed head (at most 32 commits; otherwise depth 1) so it can diff the delivered revision against the base it is asked about.
+- **Runner preparation provenance for reviews.** The native review's objective names the runner's own preparation commit, taken from the run's accepted `prepare` delivery record and checked in the run repository: its input is the request's base, it is the only commit after the base, and it adds exactly the spec line `base: "<base>"` and nothing else. The review checks that commit and judges the implementation from it to the reviewed revision. A missing or invalid record exempts nothing (every change from the base is the implementation's), any implementation change to the spec stays the implementation's, and the gate and the trusted verifier decide independently of the review. Known limit: the deterministic gate guards the spec's authorization fields, not its prose, so an acceptance-criterion rewrite is caught by the review alone.
+- **Native gate.** It runs from a pinned runtime inside the worker image, in a fresh gate container. The runtime's digest must match the build provenance and the control plane's own copy. Its delegated `prepare` treats the history checks (secret scan, linear history, commit lint) as the verifier's: their tools live in the verifier image, not the worker's, so their absence in the worker never makes prepare not-ready. On the host, prepare still requires them.
+- **Images.** Built and published to private GHCR for linux/arm64 by a dedicated workflow, and pulled by platform-manifest digest (`forge-node image pull --kind`).
+- **Harness image, derived on the node.** No image carrying Claude Code is ever published. `forge-node image derive-harness --harness claude-code` (root) downloads the official release's `manifest.json`, its signature and the linux-arm64 binary outside any container, verifies the signing key's fingerprint, the signature (gpg), the manifest and the binary against a pinned lock, then builds the image as the service identity `FROM` the exact published worker: the binary unmodified at `/usr/local/bin/claude`, `DISABLE_AUTOUPDATER` and `DISABLE_UPDATES` set, and a protected provenance record with the harness version and digests. It never pushes, saves, exports or tags the image, and the `api-key-container` mode runs only this image.
+- **Node hardening.** The node unit is sandboxed.
+- **Production wiring of the node's scheduler.** The node service builds every capability the scheduler needs from
+  root-owned deployment state and its own protected records, and injects it: the registered runtime, the release's
+  published worker and history-verifier images (checked against their protected records), the derived harness image,
+  the controlled-egress probe, the credential vault, the attempt-authorization reader and the execution adapters
+  (`/etc/wellforge/adapters.json`, `forge-node adapters set`). A missing or invalid piece refuses only its own
+  capability, never falls back, and is reported with its fix in the service log, the status file and `forge-node doctor`
+  (`capability:<name>` checks). Production adapter: Claude Code in its `api-key-container` mode on the derived image.
+- **Synthetic acceptance adapter.** Shipped in the release, offered only on a node installed with
+  `--acceptance-profile synthetic` (doctor then reports the profile first). It replaces only the model: it writes a
+  configured deliverable, answers the review, runs the in-worker credential digest probe and optionally an egress probe;
+  submit, A1 authorization, grants, container, egress, gates and state are the production ones, and it never reaches a
+  provider. A production node refuses it at start and at every submit; the in-process test double stays refused.
+- **Credential removal keeps the node up.** On Linux the unit loads the credentials directory as a whole, so
+  `credential remove` and a restart leave the service `ready`: the slot is named missing (status, log, doctor) and only
+  the attempts that need it are refused `credential_unavailable`.
+
+**Pending:**
+- the integration CI;
+- the credential-free run on a protected Linux guest;
+- the mandatory real-harness run.
+
+Native runs on the container backend stay refused until the history scenarios pass end to end. The statement above
+stands: a cloud-connected harness is unavailable until WF-008C is done. Decision:
+`docs/adr/20261211-controlled-egress-relay.md`; spec `specs/20261211-controlled-egress/`.
 
 ## 6. Project lifecycle
 

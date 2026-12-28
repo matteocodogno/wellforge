@@ -1,0 +1,20 @@
+{
+  "base_image": "python:3.12-slim",
+  "base_image_digest": "sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
+  "bootstrap_path": "/opt/wellforge/bootstrap.py",
+  "dockerfile_sha256": "abdc34e6197da74df1a76600479c6c0e7e033c08a6170f61ac4e79c52e5e9367",
+  "gate_runtime": true,
+  "packages": [
+    "ca-certificates",
+    "git"
+  ],
+  "published": {
+    "gate_runtime_sha256": "6333a51b496e0ac5cea0ef093857708277445e4c8ea01378209488be6dcf888a",
+    "image_id": "sha256:4ace8acf672d896368c6f9678e7af4e945d27206b144c9dc5687f9e152f28bb5",
+    "manifest_digest": "sha256:2b67cd10e9f25e7e37748119189094a39b6f23252413aebd2589a70a9a51164b",
+    "platform": "linux/arm64",
+    "repository": "ghcr.io/matteocodogno/wellforge-wf008c-worker"
+  },
+  "schema": 1,
+  "user": "10001:10001"
+}

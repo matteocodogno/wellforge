@@ -298,6 +298,17 @@ def group_commands(platform, name, gid, role):
     return [[GROUPADD, "--system", "--gid", str(gid), name]]
 
 
+def subid_range(uid):
+    """(first, last) of the subordinate uid and gid range the installer gives the service account `uid` (Linux)."""
+    if not isinstance(uid, int) or isinstance(uid, bool) or uid < ID_RANGE[0]:
+        raise NodeError("config_invalid", "the service uid %r is below %d" % (uid, ID_RANGE[0]), "fix the deployment configuration")
+    lo = SUBID_BASE + (uid - ID_RANGE[0]) * SUBID_COUNT
+    if lo + SUBID_COUNT - 1 >= 2 ** 32 - 1:
+        raise NodeError("config_invalid", "the service uid %r has no valid subordinate range" % (uid,),
+                        "fix the deployment configuration")
+    return lo, lo + SUBID_COUNT - 1
+
+
 def user_commands(platform, name, uid, gid, home):
     if platform == "darwin":
         rec = "/Users/" + name
@@ -308,8 +319,8 @@ def user_commands(platform, name, uid, gid, home):
                 [DSCL, ".", "-create", rec, "RealName", REAL_NAME["service"]],
                 [DSCL, ".", "-create", rec, "Password", "*"],
                 [DSCL, ".", "-create", rec, "IsHidden", "1"]]
-    lo = SUBID_BASE + (uid - ID_RANGE[0]) * SUBID_COUNT
-    sub = "%d-%d" % (lo, lo + SUBID_COUNT - 1)
+    lo, hi = subid_range(uid)
+    sub = "%d-%d" % (lo, hi)
     return [[USERADD, "--system", "--uid", str(uid), "--gid", str(gid), "--home-dir", home, "--no-create-home",
              "--shell", SHELL["linux"], name],
             [USERMOD, "--add-subuids", sub, "--add-subgids", sub, name]]

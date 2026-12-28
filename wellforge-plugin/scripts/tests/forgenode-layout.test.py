@@ -45,7 +45,10 @@ C.check("identities", (mac.service_user, mac.ops_group, lin.service_user, lin.op
 C.check("mac definitions", sorted(mac.service_definitions.values()),
         ["/Library/LaunchDaemons/dev.wellforge.lima.plist", "/Library/LaunchDaemons/dev.wellforge.node.plist"])
 C.check("linux definitions", sorted(lin.service_definitions.values()),
-        ["/etc/systemd/system/wellforge-node.service", "/etc/systemd/user/wellforge-docker.service", "/etc/tmpfiles.d/wellforge.conf"])
+        # WF-008C D1 amendment (2026-12-22): + the guest-local egress guard's unit, check unit and timer
+        ["/etc/systemd/system/wellforge-egress-guard-check.service", "/etc/systemd/system/wellforge-egress-guard-check.timer",
+         "/etc/systemd/system/wellforge-egress-guard.service", "/etc/systemd/system/wellforge-node.service",
+         "/etc/systemd/user/wellforge-docker.service", "/etc/tmpfiles.d/wellforge.conf"])
 
 # modes and owners (plan §2 column 4)
 want = {"state": ("service", "service", 0o700), "ipc": ("service", "ops", 0o750), "incoming": ("root", "root", 0o700),

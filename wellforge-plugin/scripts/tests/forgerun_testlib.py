@@ -574,9 +574,12 @@ V3_TABLES = ("run_requests", "task_specs", "task_edges", "approvals", "budgets",
              "usage_snapshots", "deliveries", "run_heads", "node_journal")
 
 
+V4_TABLES = ("attempt_authorizations",)
+
+
 def v3_snapshot(conn):
-    """Every v1, v2 and v3 table, whole (meta included): what a refused write must leave unchanged."""
+    """Every v1, v2, v3 and v4 table, whole (meta included): what a refused write must leave unchanged."""
     out = v2_snapshot(conn)
-    for t in V3_TABLES:
+    for t in V3_TABLES + V4_TABLES:
         out[t] = [tuple(r) for r in conn.execute("SELECT * FROM %s ORDER BY rowid" % t)]
     return out

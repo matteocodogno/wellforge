@@ -49,7 +49,7 @@ def plan_codes():
 
 
 want = plan_codes()
-C.check("plan §5.4 yields a list of the expected size (parser sanity)", len(want), 43)
+C.check("plan §5.4 yields a list of the expected size (parser sanity)", len(want), 45)
 C.check("plan §5.4 has no duplicate codes", len(set(want)), len(want))
 C.check("CODES equals the plan §5.4 WF-008 set exactly", sorted(errors.CODES), sorted(want))
 C.check("CODES is immutable", type(errors.CODES), frozenset)

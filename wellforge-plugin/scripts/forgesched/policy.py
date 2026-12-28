@@ -194,7 +194,8 @@ def ready_set(views, live, bounds, *, now=None, budget_ok=None, inflight=()):
 RETRYABLE_CLASSES = frozenset({"harness_transient", "worker_failed_verified", "timeout_verified"})
 # never retried, whatever else holds (AC-6.3, plan §11): listed so a reason names them explicitly
 NEVER_RETRY_CLASSES = frozenset({"authorization_refused", "credential_unavailable", "harness_unavailable",
-                                 "policy_violation", "plan_not_executable", "resume_failed"})
+                                 "policy_violation", "plan_not_executable", "resume_failed",
+                                 "egress_enforcement_lost"})       # WF-008C I11: a lost enforcement plane is never retried
 TERMINAL_ATTEMPTS = frozenset({"succeeded", "failed", "cancelled", "abandoned", "lost"})
 LOST_ATTEMPTS = frozenset({"lost", "abandoned"})
 UNSETTLED_EFFECTS = frozenset({"intended", "unknown"})

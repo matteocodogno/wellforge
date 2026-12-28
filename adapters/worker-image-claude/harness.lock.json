@@ -1,0 +1,36 @@
+{
+  "schema": 2,
+  "harness": "claude-code",
+  "distribution": "official",
+  "version": "2.1.334",
+  "platform": "linux-arm64",
+  "signing": {
+    "fingerprint": "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE",
+    "key_url": "https://downloads.claude.ai/keys/claude-code.asc",
+    "fingerprint_source": "https://code.claude.com/docs/en/setup (Verify the manifest signature; apt key fingerprint), retrieved 2026-12-13",
+    "signature": "detached OpenPGP v4 signature over manifest.json, RSA-4096 key, SHA-512"
+  },
+  "manifest": {
+    "url": "https://downloads.claude.ai/claude-code-releases/2.1.334/manifest.json",
+    "signature_url": "https://downloads.claude.ai/claude-code-releases/2.1.334/manifest.json.sig",
+    "sha256": "e0e8e25329cdaa069a9cc0663cc7e7d25ba4ff0c817f000b3afd862f9fd0a722"
+  },
+  "binary": {
+    "url": "https://downloads.claude.ai/claude-code-releases/2.1.334/linux-arm64/claude",
+    "sha256": "a15c00ae43f61525d9820ba3b7c723093228dcb5ed26c1285ca9760f7c95adf9",
+    "size": 400025168
+  },
+  "install": {"path": "/usr/local/bin/claude", "owner": "0:0", "mode": "0755", "modified": false},
+  "updates": {"DISABLE_AUTOUPDATER": "1", "DISABLE_UPDATES": "1"},
+  "cross_reference": {
+    "npm": {
+      "package": "@anthropic-ai/claude-code-linux-arm64",
+      "version": "2.1.334",
+      "integrity": "sha512-usyLSi9ubwuQgJJTG6yJ0jJZ4V6eGT/13gBTf+eSch45BN6FuF/WbFxr4ZKlT6YWFOctwAm7YApglGWXHuIheQ==",
+      "binary_sha256": "a15c00ae43f61525d9820ba3b7c723093228dcb5ed26c1285ca9760f7c95adf9",
+      "used": false,
+      "note": "the npm package's package/claude is byte-identical to the signed manifest's binary; recorded as a cross-reference only, the signed manifest is authoritative"
+    }
+  },
+  "validated_against": "Claude Code 2.1.334, the CLI pinned by the WF-009 adapter (D-SETTINGS-1)"
+}

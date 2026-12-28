@@ -318,6 +318,144 @@ def _():
     C.check("packages label is the sorted comma-joined list", L["org.wellforge.provenance.packages"], ",".join(sorted(PROV["packages"])))
 
 
+
+# ═══ G. WF-008C amendment I13-P1: the gate runtime digest (required exactly for a gate-runtime definition) ══════════
+GATE = "c" * 64
+GPROV = dict(PROV, gate_runtime_sha256=GATE)
+GDEFN = IM.Definition(dockerfile_sha256=PROV["dockerfile_sha256"], base_image="python:3.12-slim",
+                      base_image_digest=PROV["base_image_digest"], packages=("ca-certificates", "git"), gate_runtime=True)
+
+
+@case("G1 a gate-runtime image verifies only when record, label and the control plane's own digest agree")
+def _():
+    w = World(prov=GPROV)
+    v = w.verify(definition=GDEFN, gate_runtime_sha256=GATE)
+    C.check("verified, the digest carried in the provenance", v.provenance["gate_runtime_sha256"], GATE)
+    C.check("the label set is FIELDS + gate-runtime-sha256", sorted(IM.labels_for(GPROV)),
+            sorted(list(IM.labels_for(PROV)) + ["org.wellforge.provenance.gate-runtime-sha256"]))
+    C.check("the control plane's digest differs (another plugin revision): refused",
+            refused(w, True, definition=GDEFN, gate_runtime_sha256="d" * 64), ("image_unverified", "gate_runtime_mismatch"))
+    C.check("no control-plane digest for a gate-runtime definition: a ValueError, never a pass",
+            type(err_of(lambda: w.verify(definition=GDEFN))).__name__, "ValueError")
+    C.check("a control-plane digest for a definition without the gate runtime: a ValueError",
+            type(err_of(lambda: World().verify(gate_runtime_sha256=GATE))).__name__, "ValueError")
+    C.check("a malformed control-plane digest: a ValueError",
+            type(err_of(lambda: w.verify(definition=GDEFN, gate_runtime_sha256="sha256:" + GATE))).__name__, "ValueError")
+
+
+@case("G2 the record and the label must both carry the same gate runtime digest")
+def _():
+    w = World(prov=GPROV)
+    w.rewrite(gate_runtime_sha256="d" * 64)
+    C.check("record differs from the label (the label is the image's own claim; the record is the node's)",
+            refused(w, True, definition=GDEFN, gate_runtime_sha256="d" * 64), ("image_unverified", "label_mismatch"))
+    w = World(prov=GPROV, labels=IM.labels_for(PROV))
+    C.check("the image carries no gate-runtime label", refused(w, True, definition=GDEFN, gate_runtime_sha256=GATE),
+            ("image_unverified", "label_mismatch"))
+    w = World(prov=PROV, labels=IM.labels_for(GPROV))
+    C.check("a record without the field (a pre-I13 record) for a gate-runtime definition",
+            refused(w, True, definition=GDEFN, gate_runtime_sha256=GATE), ("image_unverified", "provenance_invalid"))
+    w = World(prov=GPROV)
+    C.check("a record WITH the field for a definition without the gate runtime (the field is never optional-extra)",
+            refused(w, True), ("image_unverified", "provenance_invalid"))
+    w = World(prov=dict(GPROV, gate_runtime_sha256="not-a-sha"))
+    C.check("a malformed recorded digest", refused(w, True, definition=GDEFN, gate_runtime_sha256=GATE),
+            ("image_unverified", "provenance_invalid"))
+
+
+@case("G3 load_definition: gate_runtime is an exact boolean, absent = False")
+def _():
+    d = os.path.join(ROOT, uniq("defn"))
+    os.makedirs(d)
+    base = {"schema": 1, "dockerfile_sha256": "a" * 64, "base_image": "python:3.12-slim",
+            "base_image_digest": "sha256:" + "b" * 64, "packages": ["git"]}
+    for extra, want in (({}, False), ({"gate_runtime": True}, True), ({"gate_runtime": False}, False),
+                        ({"gate_runtime": "yes"}, "ValueError"), ({"gate_runtime": 1}, "ValueError")):
+        p = os.path.join(d, uniq("d") + ".json")
+        with open(p, "w") as f:
+            json.dump(dict(base, **extra), f)
+        e = err_of(lambda p=p: IM.load_definition(p))
+        C.check("gate_runtime %r" % extra, type(e).__name__ if e else IM.load_definition(p).gate_runtime, want)
+    C.check("the gate-runtime images declare it (the published worker, worker-claude, the history verifier); WF-008B's worker and the enforcement image do not",
+            [IM.load_definition(os.path.join(T.repo_root(), "adapters", n, "definition.json")).gate_runtime
+             for n in ("worker-image-gate", "worker-image-claude", "history-verifier-image", "worker-image", "egress-image")],
+            [True, True, True, False, False])
+
+@case("H1 a harness image (WF-008C §7.7, node-derived): record, labels and the definition's harness pin must all agree")
+def _():
+    hpin = {"name": "claude-code", "version": "2.1.334", "platform": "linux-arm64", "binary_sha256": "1" * 64, "binary_size": 4096,
+            "manifest_sha256": "2" * 64, "signing_fingerprint": "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE"}
+    hdefn = IM.Definition(dockerfile_sha256=GDEFN.dockerfile_sha256, base_image="ghcr.io/o/wellforge-wf008c-worker",
+                          base_image_digest=GDEFN.base_image_digest, packages=GDEFN.packages, gate_runtime=True,
+                          harness=tuple(sorted(hpin.items())))
+    hprov = dict(GPROV, **IM.harness_provenance(hpin))
+    w = World(prov=hprov)
+    v = w.verify(definition=hdefn, gate_runtime_sha256=GATE)
+    C.check("verified; the harness fields are in the provenance", {k: v.provenance[k] for k in IM.HARNESS_FIELDS},
+            IM.harness_provenance(hpin))
+    C.check("the label set is FIELDS + gate runtime + the five harness fields", sorted(IM.labels_for(hprov)),
+            sorted(list(IM.labels_for(GPROV)) + ["org.wellforge.provenance.harness-%s" % k for k in
+                                                ("name", "version", "binary-sha256", "manifest-sha256", "signing-fingerprint")]))
+    for field, bad in (("harness_version", "2.1.333"), ("harness_binary_sha256", "3" * 64), ("harness_manifest_sha256", "4" * 64),
+                       ("harness_signing_fingerprint", "A" * 40)):
+        w = World(prov=dict(hprov, **{field: bad}))
+        C.check("a record and labels of another %s than the pin: harness_mismatch" % field,
+                refused(w, True, definition=hdefn, gate_runtime_sha256=GATE), ("image_unverified", "harness_mismatch"))
+    w = World(prov=hprov, labels=IM.labels_for(dict(hprov, harness_version="9.9.9")))
+    C.check("labels that differ from the record: label_mismatch", refused(w, True, definition=hdefn, gate_runtime_sha256=GATE),
+            ("image_unverified", "label_mismatch"))
+    w = World(prov=GPROV)
+    C.check("a record without the harness fields (the published worker's) for a harness definition: provenance_invalid",
+            refused(w, True, definition=hdefn, gate_runtime_sha256=GATE), ("image_unverified", "provenance_invalid"))
+    w = World(prov=hprov)
+    C.check("a record WITH harness fields for a definition without a harness (never optional-extra): provenance_invalid",
+            refused(w, True, definition=GDEFN, gate_runtime_sha256=GATE), ("image_unverified", "provenance_invalid"))
+    w = World(prov=dict(hprov, harness_binary_sha256="not-a-sha"))
+    C.check("a malformed harness field: provenance_invalid", refused(w, True, definition=hdefn, gate_runtime_sha256=GATE),
+            ("image_unverified", "provenance_invalid"))
+    w = World(prov=hprov)
+    rec = IM.recorded_provenance(w.state, w.image_id, gate_runtime=True, harness=True, allow_sticky=True)
+    C.check("recorded_provenance reads a harness record when asked for one",
+            {k: rec[k] for k in IM.HARNESS_FIELDS}, IM.harness_provenance(hpin))
+    e = err_of(lambda: IM.recorded_provenance(w.state, w.image_id, gate_runtime=True, allow_sticky=True))
+    C.check("... and refuses it as a plain gate-runtime record (the field set is exact)",
+            (getattr(e, "code", None), getattr(e, "detail", {}).get("reason")), ("image_unverified", "provenance_invalid"))
+
+
+@case("H2 load_definition: a harness pin is exact (claude-code, version, linux-arm64, digests, size, fingerprint) and needs the gate runtime")
+def _():
+    d = os.path.join(ROOT, uniq("hdefn"))
+    os.makedirs(d)
+    hpin = {"name": "claude-code", "version": "2.1.334", "platform": "linux-arm64", "binary_sha256": "1" * 64, "binary_size": 4096,
+            "manifest_sha256": "2" * 64, "signing_fingerprint": "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE"}
+    base = {"schema": 1, "dockerfile_sha256": "a" * 64, "base_image": None, "base_image_digest": None, "packages": ["git"],
+            "gate_runtime": True}
+    for label, extra, want in (("a valid pin", {"harness": hpin}, "ok"),
+                               ("no pin", {}, "none"),
+                               ("a pin without the gate runtime", {"harness": hpin, "gate_runtime": False}, "ValueError"),
+                               ("another harness name", {"harness": dict(hpin, name="codex")}, "ValueError"),
+                               ("a version range", {"harness": dict(hpin, version="^2.1")}, "ValueError"),
+                               ("another platform", {"harness": dict(hpin, platform="linux-x64")}, "ValueError"),
+                               ("an uppercase digest", {"harness": dict(hpin, binary_sha256="A" * 64)}, "ValueError"),
+                               ("a lowercase fingerprint", {"harness": dict(hpin, signing_fingerprint="31ddde24ddfab679f42d7bd2baa929ff1a7ecace")}, "ValueError"),
+                               ("a zero size", {"harness": dict(hpin, binary_size=0)}, "ValueError"),
+                               ("a boolean size", {"harness": dict(hpin, binary_size=True)}, "ValueError"),
+                               ("an extra key", {"harness": dict(hpin, url="https://example.invalid")}, "ValueError"),
+                               ("a missing key", {"harness": {k: v for k, v in hpin.items() if k != "manifest_sha256"}}, "ValueError")):
+        p = os.path.join(d, uniq("d") + ".json")
+        with open(p, "w") as f:
+            json.dump(dict(base, **extra), f)
+        e = err_of(lambda p=p: IM.load_definition(p))
+        got = type(e).__name__ if e else ("ok" if IM.harness_pin(IM.load_definition(p)) == hpin else
+                                          "none" if IM.harness_pin(IM.load_definition(p)) is None else "other")
+        C.check("harness pin, %s: %s" % (label, want), got, want)
+    C.check("an unpinned harness definition (base null) never verifies an image: a ValueError, never a pass",
+            type(err_of(lambda: IM.verify(None, "sha256:" + "a" * 64, definition=IM.Definition(
+                dockerfile_sha256="a" * 64, base_image=None, base_image_digest=None, packages=("git",), gate_runtime=True,
+                harness=tuple(sorted(hpin.items()))), state_dir=ROOT, platform=PLATFORM, gate_runtime_sha256="b" * 64))).__name__,
+            "ValueError")
+
+
 _wd.cancel()
 for f in FAKES:
     f.stop()

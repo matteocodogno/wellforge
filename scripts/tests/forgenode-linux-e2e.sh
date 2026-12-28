@@ -251,6 +251,21 @@ wait_for 180 "the node's own daemon answers" wfdocker version || fail "the node'
 sudo stat -c 'socket %n mode=%a owner=%U:%G' "$SOCK" || true
 wfdocker info --format 'security={{.SecurityOptions}} driver={{.Driver}} cgroup={{.CgroupDriver}}/{{.CgroupVersion}} root={{.DockerRootDir}}' || fail "node daemon info"
 if wfdocker info --format '{{.SecurityOptions}}' | grep -q rootless; then ev AC-4 "dockerd of the service identity is rootless" "$(wfdocker info --format 'security={{.SecurityOptions}}')"; else fail "dockerd is not rootless"; fi
+# WF-008C amendment (image store): the EFFECTIVE store, from the daemon's own /info (not the file): Driver overlay2 and no
+# containerd snapshotter; the root-owned configuration and the --config-file argument on the running dockerd as evidence
+# store_of: one line `CLASSIC|NOT-CLASSIC Driver=<d> DriverStatus=<json>` from `docker info` JSON on stdin; exit 0 = classic
+store_of() { python3 -I -S -c 'import json, sys
+i = json.load(sys.stdin); d = i.get("Driver"); s = i.get("DriverStatus")
+rows = s if isinstance(s, list) and all(isinstance(r, list) and len(r) == 2 and all(isinstance(x, str) for x in r) for r in s) else None
+snap = [r for r in (rows or []) if r[0].strip().lower() == "driver-type" or "io.containerd.snapshotter" in r[0] + r[1]]
+ok = d == "overlay2" and rows is not None and not snap
+print("%s Driver=%s DriverStatus=%s" % ("CLASSIC" if ok else "NOT-CLASSIC", d, json.dumps(s)))
+sys.exit(0 if ok else 1)'; }
+STORE5="$(wfdocker info --format '{{json .}}' | store_of)"; STORE5RC=$?; say "image store: $STORE5"
+assert "the node's dockerd runs the classic image store (Driver overlay2, no containerd snapshotter): $STORE5" test "$STORE5RC" = 0
+ev AC-4 "node daemon image store (effective, /info)" "$STORE5"
+ev AC-4 "node daemon configuration" "$(sudo stat -c '%n %a %U:%G' /etc/wellforge/docker-daemon.json 2>&1) sha256 $(sudo sha256sum /etc/wellforge/docker-daemon.json 2>&1 | cut -c1-64); dockerd argv: $(pgrep -u "$WF_UID" -a -x dockerd 2>&1 | cut -d' ' -f2- | head -1)"
+assert "the running dockerd reads the root-owned configuration (--config-file)" bash -c "pgrep -u '$WF_UID' -a -x dockerd | grep -q -- '--config-file=/etc/wellforge/docker-daemon.json'"
 SCK5="$(sockcheck 2>&1)"; SCK5RC=$?; say "$SCK5"
 assert "the runtime socket conforms (numeric owner = service uid, 0600 set by the unit's ExecStartPost, no ACL, trusted chain, group = service gid or a mapped subordinate gid)" test "$SCK5RC" = 0
 ev AC-4 "runtime socket after install" "$SCK5"
@@ -285,7 +300,7 @@ fn credential status "$SLOT_PROOF" || true
 sudo ls -l /etc/wellforge/credentials/
 sudo stat -c '%a %U:%G %n' /etc/wellforge/credentials /etc/wellforge/credentials/*.cred
 # decrypt and compare by hash only: the value never reaches output
-RT_SHA="$(sudo systemd-creds decrypt --name="$SLOT_PROOF" "/etc/wellforge/credentials/$SLOT_PROOF.cred" - 2>/dev/null | sha256sum | cut -c1-64)"
+RT_SHA="$(sudo systemd-creds decrypt --name="wellforge_$SLOT_PROOF.cred" "/etc/wellforge/credentials/$SLOT_PROOF.cred" - 2>/dev/null | sha256sum | cut -c1-64)"
 assert "systemd-creds round trip: decrypt(encrypt(value)) has the value's sha256" test "$RT_SHA" = "$PROOF_SHA"
 CIPHER_HITS="$(printf '%s\n%s\n' "$PROOF_VALUE" "$(printf '%s' "$PROOF_VALUE" | base64 -w0)" | sudo grep -a -c -F -f - "/etc/wellforge/credentials/$SLOT_PROOF.cred" || true)"
 assert "the .cred file holds neither the value nor its base64" test "${CIPHER_HITS:-0}" = 0
@@ -314,7 +329,28 @@ ev AC-7.1 "LoadCredentialEncrypted delivers the decrypted value to the service" 
 ev AC-2 "real check_invocation against the created identity" "service reached phase ready as $(sudo ps -o user= -p "$(sudo systemctl show -p MainPID --value wellforge-node.service)") (node.load + check_invocation(scheduler, unattended))"
 say "--- doctor (root)"; fn doctor; DR=$?; ev AC-1 "doctor as root" "exit $DR"
 say "--- doctor --json (root), summary"; fn doctor --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print("ok=%s" % d["ok"]); [print("  %-28s %-12s %s" % (c["name"], c["outcome"], c["detail"][:110])) for c in d["checks"]]'
-assert "doctor (root) is ok" test "$DR" = 0
+# This job installs a node with no WF-008C execution pieces (the private linux/arm64 images cannot run on this x86 runner, and
+# it sets no adapters): since the installed-node wiring (WF-008C G-A) doctor rightly reports those capability rows as FAIL,
+# each with its fix, so the overall exit is non-zero BY DESIGN here. Asserted exactly: every row that is not a capability is
+# ok, and every capability row is ok or a FAIL that names its closed reason word (the detail's first word; a reason outside
+# doctor's code registry is not repeated as `code`, CI run 49272372774) and an action. A capability that is wired and ok, and the
+# whole doctor ok, are asserted by the forgenode-installed-acceptance job (linux/arm64, images pulled, adapters set).
+# Two independent checks (CI run 49280151093: under pipefail a doctor | judge pipeline took doctor's own exit, which is
+# rightly non-zero here). (1) doctor's exit status is exactly its contract for these findings: 1 (not ok), never 0 and
+# never a crash (2+), and its JSON says ok=false. (2) the structured findings, judged from the saved JSON.
+fn doctor --json > "$WORK/doctor.json"; DJX=$?
+DOCROWS="$(python3 -c 'import json,sys
+d = json.load(open(sys.argv[1]))
+bad = [c["name"] for c in d["checks"] if not c["name"].startswith("capability:") and c["outcome"] != "ok"]
+cap = [c for c in d["checks"] if c["name"].startswith("capability:")]
+badcap = [c["name"] for c in cap if c["outcome"] != "ok" and not (c["outcome"] == "fail" and c.get("action") and c.get("detail", "").split(" ")[0].replace("_", "").isalpha())]
+failing = [c["name"] for c in cap if c["outcome"] != "ok"]
+print("ok=%s non-capability-not-ok=%s capability-without-action=%s capabilities=%s" % (d.get("ok"), bad, badcap, [(c["name"], c["outcome"], c.get("code")) for c in cap]))
+sys.exit(0 if cap and failing and d.get("ok") is False and not bad and not badcap else 1)' "$WORK/doctor.json")"; DRC=$?
+say "doctor exit $DJX; rows: $DOCROWS"
+assert "doctor (root) exits 1 (not ok: the WF-008C capability rows fail on this node), never 0 and never a crash" test "$DJX" = 1
+assert "doctor (root): ok=false, every non-capability row ok, every capability row ok or a FAIL with its reason and action" test "$DRC" = 0
+ev AC-1 "doctor as root, by row (no WF-008C execution pieces on this node)" "exit $DJX; $DOCROWS"
 say "--- doctor as the operator (not root): unreadable items must be 'unverifiable', never ok"
 cleanenv "$PY" -I -S -B "$FNS" doctor | head -30 || true
 say "--- verify (root)"; fn verify > "$WORK/verify.out"; VR=$?; head -c 3000 "$WORK/verify.out"
@@ -656,19 +692,35 @@ printf '%s' "$B2" | grep -q 'NRestarts=0 ' || fail "a refusal was restarted"
 ev AC-4 "refusal exits 0 and is not restarted" "$B1 -> 40 s later: $B2"
 sudo systemctl stop wellforge-node.service; restore_cfg
 
-say "--- (c) systemd cannot load a credential: exit 243, NOT restarted (B5), doctor maps it to credential_unavailable"
+say "--- (c1) a removed credential (WF-008C): the service stays up, phase ready, the slot is named missing; doctor reports credential_unavailable"
 sudo mv "/etc/wellforge/credentials/$SLOT_API.cred" "$WORK/api.cred.away"
+sudo systemctl reset-failed wellforge-node.service 2>/dev/null; sudo systemctl restart wellforge-node.service 2>&1 | tail -3
+wait_for 120 "status phase ready without the credential" phase_is ready || { show; fail "a removed credential stopped the service"; }
+sleep 40; C1="$(show)"; say "after 40 s:       $C1"
+printf '%s' "$C1" | grep -q 'ActiveState=active ' || fail "a removed credential terminated the unit ($C1)"
+MISSING="$(status_json | python3 -c 'import json,sys; print(json.load(sys.stdin).get("credentials_missing"))')"
+printf '%s' "$MISSING" | grep -q "$SLOT_API" || fail "status does not name the missing slot ($MISSING)"
+DOCMISS="$(fn doctor --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print([(c["name"], c["outcome"], c.get("code")) for c in d["checks"] if c["name"] == "credentials"])')"
+say "doctor: $DOCMISS"
+printf '%s' "$DOCMISS" | grep -q credential_unavailable || fail "doctor did not report the missing slot as credential_unavailable"
+ev AC-4 "a removed credential leaves the service running (phase ready), attempts needing it are refused credential_unavailable" "$C1; credentials_missing: $MISSING; doctor: $DOCMISS"
+sudo mv "$WORK/api.cred.away" "/etc/wellforge/credentials/$SLOT_API.cred"
+
+say "--- (c2) systemd cannot decrypt a credential: exit 243, NOT restarted (B5), doctor maps it to credential_unavailable"
+sudo systemctl stop wellforge-node.service
+sudo cp -p "/etc/wellforge/credentials/$SLOT_API.cred" "$WORK/api.cred.keep"
+printf 'not-a-credential' | sudo tee "/etc/wellforge/credentials/$SLOT_API.cred" >/dev/null
 sudo systemctl reset-failed wellforge-node.service 2>/dev/null; sudo systemctl start wellforge-node.service 2>&1 | tail -3
 sleep 3; C1="$(show)"; say "after start:      $C1"
 sleep 40; C2="$(show)"; say "after 40 s:       $C2"
-printf '%s' "$C2" | grep -q 'ExecMainStatus=243 ' || fail "missing credential did not end in exit status 243 ($C2)"
+printf '%s' "$C2" | grep -q 'ExecMainStatus=243 ' || fail "an undecryptable credential did not end in exit status 243 ($C2)"
 printf '%s' "$C2" | grep -q 'NRestarts=0 ' || fail "exit 243 was restarted"
-ev AC-4 "exit status 243 (credential not loadable) is not restarted" "$C1 -> 40 s later: $C2"
+ev AC-4 "exit status 243 (credential not decryptable) is not restarted" "$C1 -> 40 s later: $C2"
 DOC243="$(fn doctor --json | python3 -c 'import json,sys; d=json.load(sys.stdin); print([ (c["name"], c["outcome"], c.get("code")) for c in d["checks"] if c["name"].startswith("service:wellforge-node")])')"
 say "doctor: $DOC243"
 printf '%s' "$DOC243" | grep -q credential_unavailable || fail "doctor did not map unit exit 243 to credential_unavailable"
 ev AC-6 "doctor maps unit exit 243 to credential_unavailable" "$DOC243"
-sudo mv "$WORK/api.cred.away" "/etc/wellforge/credentials/$SLOT_API.cred"
+sudo cp -p "$WORK/api.cred.keep" "/etc/wellforge/credentials/$SLOT_API.cred"
 sudo systemctl reset-failed wellforge-node.service; sudo systemctl start wellforge-node.service
 wait_for 120 "status phase ready again" phase_is ready || { show; fail "service did not come back to ready"; }
 ev AC-4 "service back to ready after the restores" "$(show)"
@@ -824,6 +876,11 @@ getent passwd wellforge >/dev/null && RES="$RES user:wellforge"
 for g in wellforge wellforge-ops; do getent group "$g" >/dev/null && RES="$RES group:$g"; done
 for p in /opt/wellforge /etc/wellforge /var/lib/wellforge /etc/systemd/system/wellforge-node.service /etc/systemd/user/wellforge-docker.service /etc/tmpfiles.d/wellforge.conf /run/wellforge; do sudo test -e "$p" && RES="$RES path:$p"; done
 systemctl list-unit-files 'wellforge*' --no-legend | grep -q . && RES="$RES unit-files"
+# the egress guard (WF-008C D1 amendment): its units, runtime directory, nft table and resolved drop-in go with the node
+for p in /etc/systemd/system/wellforge-egress-guard.service /etc/systemd/system/wellforge-egress-guard-check.service \
+         /etc/systemd/system/wellforge-egress-guard-check.timer /run/wellforge-egress-guard \
+         /etc/systemd/resolved.conf.d/90-wellforge-egress-guard.conf; do sudo test -e "$p" && RES="$RES path:$p"; done
+sudo nft list table inet wellforge_egress_guard >/dev/null 2>&1 && RES="$RES nft-table:wellforge_egress_guard"
 sudo systemctl is-active --quiet "user@$WF_UID.service" && RES="$RES user-manager-active"
 pgrep -u "$WF_UID" >/dev/null 2>&1 && RES="$RES processes-of-uid-$WF_UID"
 say "leftovers: ${RES:-none}"

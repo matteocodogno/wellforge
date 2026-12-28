@@ -4,8 +4,10 @@ mapping in every definition: B4, B5), N5 (setgid IPC dir), AC-10 (no network, eg
 production bytes, refusal of values that could inject a directive, `parse` round trips; `plutil -lint` on darwin and
 `systemd-analyze verify` where present (otherwise reported SKIPPED, never a pass)."""
 import hashlib
+import json
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -82,8 +84,10 @@ HDR = "# Managed by forge-node (WF-008B). Do not edit: `forge-node verify` byte-
 NODE_UNIT = HDR + """
 [Unit]
 Description=WellForge node service (WF-008B)
-Wants=user@401.service
+Requires=user@401.service
 After=user@401.service
+Requires=wellforge-egress-guard.service
+After=wellforge-egress-guard.service
 
 [Service]
 Type=simple
@@ -92,7 +96,7 @@ Group=wellforge
 SupplementaryGroups=
 UMask=0077
 ExecStart=/opt/wellforge/python/%s/bin/python3.13 -I -S -B /opt/wellforge/releases/%s/wellforge/forge-node.py service --config /etc/wellforge/deployment.json
-LoadCredentialEncrypted=ANTHROPIC_API_KEY:/etc/wellforge/credentials/ANTHROPIC_API_KEY.cred
+LoadCredentialEncrypted=wellforge:/etc/wellforge/credentials
 Restart=on-failure
 RestartSec=30
 RestartPreventExitStatus=3 243
@@ -104,6 +108,20 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 ProtectKernelTunables=yes
 ProtectControlGroups=yes
+ProtectHome=read-only
+PrivateDevices=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
 
 [Install]
 WantedBy=multi-user.target
@@ -123,7 +141,7 @@ Environment=HOME=%h
 Environment=XDG_RUNTIME_DIR=%t
 Environment=XDG_CONFIG_HOME=%h/.config
 Environment=XDG_DATA_HOME=%h/.local/share
-ExecStart=/usr/bin/dockerd-rootless.sh
+ExecStart=/usr/bin/dockerd-rootless.sh --config-file=/etc/wellforge/docker-daemon.json
 ExecStartPost=/usr/bin/chmod 0600 %t/docker.sock
 Restart=on-failure
 RestartSec=30
@@ -136,22 +154,78 @@ U_NODE, U_DOCKER, U_TMP = (lin.service_definitions[k] for k in ("node_unit", "do
 C.check("node unit golden", dl[U_NODE].decode(), NODE_UNIT)
 C.check("docker user unit golden", dl[U_DOCKER].decode(), DOCKER_UNIT)
 C.check("tmpfiles golden (setgid 2750 svc:ops, N5)", dl[U_TMP].decode(), TMPFILES)
+# WF-008C amendment (image store): dockerd reads ONLY the root-owned classic-store configuration. Negative control: at
+# 926cf07 the unit's ExecStart is the bare dockerd-rootless.sh (the service identity's own daemon.json, or none, decides the
+# image store) and these checks fail.
+from forgenode import imagestore as IS  # noqa: E402
+_dx = S.parse(U_DOCKER, dl[U_DOCKER])["Service"]["ExecStart"]
+C.check("image store: the rootless unit passes exactly the root-owned config file to dockerd",
+        _dx, ["/usr/bin/dockerd-rootless.sh --config-file=" + lin.docker_daemon_config])
+C.check("image store: the config file lives in the protected etc directory", lin.docker_daemon_config,
+        "/etc/wellforge/docker-daemon.json")
+C.check("image store: a staging render names the PRODUCTION config path (content is root-independent)",
+        S.parse(U_DOCKER, render("linux", root=ROOT + "/stg-is")[L.Layout("linux", root=ROOT + "/stg-is").service_definitions[
+            "docker_user_unit"]])["Service"]["ExecStart"], _dx)
+C.check("image store: the daemon configuration is the documented key plus an explicit classic driver",
+        json.loads(IS.daemon_config_bytes()), {"features": {"containerd-snapshotter": False}, "storage-driver": "overlay2"})
+C.check("image store: the configuration bytes are canonical (sorted, indented, one trailing newline)",
+        IS.daemon_config_bytes(), b'{\n  "features": {\n    "containerd-snapshotter": false\n  },\n  "storage-driver": "overlay2"\n}\n')
+C.check("image store: macOS has no node dockerd configuration (the Lima guest's daemon is untouched)",
+        L.Layout("darwin").docker_daemon_config, None)
+C.true("image store: no macOS definition names the config file or --config-file",
+       not any(b"docker-daemon.json" in v or b"--config-file" in v for v in render("darwin").values()))
 C.check("unit paths", (U_NODE, U_DOCKER, U_TMP), ("/etc/systemd/system/wellforge-node.service",
                                                  "/etc/systemd/user/wellforge-docker.service", "/etc/tmpfiles.d/wellforge.conf"))
 
-# Linux: no bootstrap and no --credentials-fd; one LoadCredentialEncrypted per declared slot, in declaration order.
+# Linux: no bootstrap and no --credentials-fd. WF-008C: ONE LoadCredentialEncrypted for the whole credentials directory,
+# whatever the number of slots, never one per slot: a per-slot line makes systemd fail the unit (exit 243) as soon as one
+# slot is not stored, so `credential remove` + restart took the whole node down (negative control: at dda62c7 this renders
+# one `NAME:<dir>/NAME.cred` line per slot and both checks below fail).
 two = T.sample_config("linux", credentials=[{"name": "ANTHROPIC_API_KEY", "purpose": "harness:claude-code"},
                                             {"name": "OPENAI_API_KEY", "purpose": "harness:codex"}])
 u2 = S.parse(U_NODE, render("linux", cfg=two)[U_NODE])
-C.check("one LoadCredentialEncrypted per slot", u2["Service"]["LoadCredentialEncrypted"],
-        ["ANTHROPIC_API_KEY:" + lin.credential_file("ANTHROPIC_API_KEY"), "OPENAI_API_KEY:" + lin.credential_file("OPENAI_API_KEY")])
+C.check("one directory LoadCredentialEncrypted for every slot", u2["Service"]["LoadCredentialEncrypted"],
+        ["wellforge:" + lin.credentials_dir])
+C.true("no per-slot credential file is named in the unit (a missing slot never fails the unit)",
+       not any(lin.credential_file(n).encode() in render("linux", cfg=two)[U_NODE] for n in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY")))
 u0 = S.parse(U_NODE, render("linux", cfg=T.sample_config("linux", credentials=[]))[U_NODE])
 C.true("no slot, no LoadCredentialEncrypted", "LoadCredentialEncrypted" not in u0["Service"])
 C.true("linux ExecStart is service mode, never bootstrap/--credentials-fd",
        " service --config " in NODE_UNIT and "bootstrap" not in NODE_UNIT and "credentials-fd" not in NODE_UNIT)
-C.check("After/Wants name the service uid's user manager",
+C.check("Requires/After name the service uid's user manager (§7.64: Requires, not Wants) and the egress guard "
+        "(WF-008C D1 amendment)",
         S.parse(U_NODE, dl[U_NODE])["Unit"], {"Description": ["WellForge node service (WF-008B)"],
-                                             "Wants": ["user@401.service"], "After": ["user@401.service"]})
+                                             "After": ["user@401.service", "wellforge-egress-guard.service"],
+                                             "Requires": ["user@401.service", "wellforge-egress-guard.service"]})
+C.true("§7.64: the node unit no longer only Wants the user manager", b"Wants=" not in dl[U_NODE])
+
+# ── WF-008C D1 amendment (2026-12-22): the guest-local egress guard's three units ────────────────────────────────────
+U_GUARD = lin.service_definitions["egress_guard_unit"]
+U_GCHECK = lin.service_definitions["egress_guard_check_unit"]
+U_GTIMER = lin.service_definitions["egress_guard_timer"]
+GEXEC = S.parse(U_NODE, dl[U_NODE])["Service"]["ExecStart"][0].replace(" service --config /etc/wellforge/deployment.json",
+                                                                 " egress-guard %s")
+g = S.parse(U_GUARD, dl[U_GUARD])
+C.check("guard unit: root oneshot, kept active, ordered before the user manager and the node, required by the user manager",
+        (g["Unit"], g["Service"], g["Install"]),
+        ({"Description": ["WellForge egress guard (WF-008C)"], "After": ["systemd-resolved.service"],
+          "Before": ["user@401.service wellforge-node.service"]},
+         {"Type": ["oneshot"], "RemainAfterExit": ["yes"], "UMask": ["0022"],
+          "RuntimeDirectory": ["wellforge-egress-guard"], "RuntimeDirectoryMode": ["0755"],
+          "ExecStart": [GEXEC % "apply"], "NoNewPrivileges": ["yes"]},
+         {"WantedBy": ["multi-user.target"], "RequiredBy": ["user@401.service"]}))
+C.true("guard unit: no User= (root), no ExecStop (stopping never unloads the table)",
+       "User" not in g["Service"] and "ExecStop" not in g["Service"])
+gc = S.parse(U_GCHECK, dl[U_GCHECK])
+C.check("guard check unit: root oneshot, runs `egress-guard check` only while the guard is active (Requisite: a tick never "
+        "stops a guard restart, QE B2), no install section (the timer starts it)",
+        gc, {"Unit": {"Description": ["WellForge egress guard check (WF-008C)"], "Requisite": ["wellforge-egress-guard.service"],
+                      "After": ["wellforge-egress-guard.service"]},
+             "Service": {"Type": ["oneshot"], "UMask": ["0022"], "ExecStart": [GEXEC % "check"], "NoNewPrivileges": ["yes"]}})
+gt = S.parse(U_GTIMER, dl[U_GTIMER])
+C.check("guard timer: every 5 s from activation, 1 s accuracy, starts the check unit",
+        gt["Timer"], {"OnActiveSec": ["5s"], "OnUnitActiveSec": ["5s"], "AccuracySec": ["1s"],
+                      "Unit": ["wellforge-egress-guard-check.service"]})
 
 # ── §6 exit-code mapping in every definition ────────────────────────────────────────────────────────────
 for path in (NODE_PLIST, LIMA_PLIST):
@@ -169,10 +243,50 @@ C.check("node unit: 3 and 243 are not restarted (B4/B5)",
 FORBIDDEN = ("Sockets", "MachServices", "inetdCompatibility", "AmbientCapabilities", "CapabilityBoundingSet",
              "IPAddress", "PrivateNetwork", "RestrictAddressFamilies", "SocketBind", "ListenStream", "network",
              "egress", "Network", "Privileged", "LimitLoadToSessionType", "SessionCreate", "DYLD_", "LD_", "PYTHON")
+# WF-008C S-3, a deliberate and exact amendment: three of these keys may appear ONLY as the restriction itself, whole
+# line equal: an empty capability bounding set, an empty ambient set, and the address-family allowlist of the node unit.
+# Any other value (a capability, the `~` deny-list form, another family) is still a forbidden key.
+RESTRICTING_LINES = {"CapabilityBoundingSet=", "AmbientCapabilities=", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6"}
+# WF-008C D1 amendment (2026-12-22), equally exact: the node unit may name the guest-local egress guard ONLY as these two
+# dependency lines, and the guard's own three units may carry ONLY these lines that name it (whole line equal). Every other
+# line of every definition is still scanned, so a network key, or `egress` anywhere else, is still refused.
+GUARD_LINES = {"Requires=wellforge-egress-guard.service", "After=wellforge-egress-guard.service",
+               "Requisite=wellforge-egress-guard.service",
+               "Description=WellForge egress guard (WF-008C)", "Description=WellForge egress guard check (WF-008C)",
+               "Description=WellForge egress guard check timer (WF-008C)", "RuntimeDirectory=wellforge-egress-guard",
+               "Unit=wellforge-egress-guard-check.service"}
+GUARD_EXEC = re.compile(r"ExecStart=/opt/wellforge/python/[^ /]+/bin/python3\.13 -I -S -B "
+                        r"/opt/wellforge/releases/[^ /]+/wellforge/forge-node\.py egress-guard (apply|check)\Z")
+
+
+def forbidden_in(text):
+    rest = "\n".join(line for line in text.splitlines()
+                     if line not in RESTRICTING_LINES and line not in GUARD_LINES and not GUARD_EXEC.match(line))
+    return [f for f in FORBIDDEN if f in rest]
+
+
+for desc, line in (("an egress-named network key", "IPAddressDeny=any"),
+                   ("egress in another directive", "Environment=WF_egress=1"),
+                   ("the guard name in a Wants (not an admitted line)", "Wants=wellforge-egress-guard.service"),
+                   ("another egress unit required", "Requires=wellforge-egress-guard2.service"),
+                   ("the guard command with an extra argument", "ExecStart=/opt/wellforge/python/v/bin/python3.13 -I -S "
+                    "-B /opt/wellforge/releases/r/wellforge/forge-node.py egress-guard apply --network"),
+                   ("a network key beside the guard lines", "PrivateNetwork=yes")):
+    C.true("D1 amendment still refuses %s" % desc, forbidden_in("[Unit]\nRequires=wellforge-egress-guard.service\n%s\n" % line) != [])
+C.check("D1 amendment admits exactly the guard lines", forbidden_in("[Unit]\n" + "\n".join(sorted(GUARD_LINES)) + "\n"), [])
+
+
+for desc, line in (("a bounding set with a capability", "CapabilityBoundingSet=CAP_NET_ADMIN"),
+                   ("an ambient capability", "AmbientCapabilities=CAP_NET_BIND_SERVICE"),
+                   ("the deny-list form of address families", "RestrictAddressFamilies=~AF_UNIX"),
+                   ("an extra address family", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_PACKET"),
+                   ("the allowlist with trailing text", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 "),
+                   ("a private network switch", "PrivateNetwork=no"), ("an IP allow", "IPAddressAllow=any")):
+    C.true("S-3 amendment still refuses %s" % desc, forbidden_in("[Service]\n%s\n" % line) != [])
+C.check("S-3 amendment admits exactly the restriction lines", forbidden_in("[Service]\n" + "\n".join(sorted(RESTRICTING_LINES)) + "\n"), [])
 for path, data in list(dm.items()) + list(dl.items()):
     text = data.decode()
-    C.check("%s: no network/egress/capability/loader key" % os.path.basename(path),
-            [f for f in FORBIDDEN if f in text], [])
+    C.check("%s: no network/egress/capability/loader key" % os.path.basename(path), forbidden_in(text), [])
     C.true("%s: no credential value or keychain read in a definition" % os.path.basename(path),
            "security" not in text and "find-generic-password" not in text)
 
@@ -234,7 +348,30 @@ C.check("parse(node unit) sections", sorted(pu), ["Install", "Service", "Unit"])
 C.check("parse(node unit) service keys in order", list(pu["Service"]), [
     "Type", "User", "Group", "SupplementaryGroups", "UMask", "ExecStart", "LoadCredentialEncrypted", "Restart", "RestartSec",
     "RestartPreventExitStatus", "NoNewPrivileges", "ProtectSystem", "ReadWritePaths", "PrivateTmp", "RestrictSUIDSGID",
-    "LockPersonality", "ProtectKernelTunables", "ProtectControlGroups"])
+    "LockPersonality", "ProtectKernelTunables", "ProtectControlGroups", "ProtectHome", "PrivateDevices",
+    "CapabilityBoundingSet", "AmbientCapabilities", "RestrictNamespaces", "RestrictAddressFamilies", "SystemCallArchitectures",
+    "SystemCallFilter", "SystemCallErrorNumber", "ProtectKernelModules", "ProtectKernelLogs", "ProtectClock", "ProtectHostname",
+    "RestrictRealtime"])
+# WF-008C S-3: every recorded directive is present with its exact value (a dropped or weakened one fails here and in verify)
+S3_WANT = {"ProtectHome": ["read-only"], "PrivateDevices": ["yes"], "CapabilityBoundingSet": [""], "AmbientCapabilities": [""],
+           "RestrictNamespaces": ["yes"], "RestrictAddressFamilies": ["AF_UNIX AF_INET AF_INET6"],
+           "SystemCallArchitectures": ["native"], "SystemCallFilter": ["@system-service"], "SystemCallErrorNumber": ["EPERM"],
+           "ProtectKernelModules": ["yes"], "ProtectKernelLogs": ["yes"], "ProtectClock": ["yes"], "ProtectHostname": ["yes"],
+           "RestrictRealtime": ["yes"]}
+for k, want in S3_WANT.items():
+    C.check("S-3: node unit %s=%s" % (k, want[0]), pu["Service"].get(k), want)
+C.check("S-3: the eight directives the security review named are all set",
+        sorted(k for k in ("ProtectHome", "PrivateDevices", "CapabilityBoundingSet", "RestrictNamespaces", "RestrictAddressFamilies",
+                           "SystemCallFilter", "ProtectKernelModules", "ProtectKernelLogs") if k in pu["Service"]),
+        sorted(["ProtectHome", "PrivateDevices", "CapabilityBoundingSet", "RestrictNamespaces", "RestrictAddressFamilies",
+                "SystemCallFilter", "ProtectKernelModules", "ProtectKernelLogs"]))
+C.check("S-3: ProtectHome keeps /run/user/<uid> reachable (read-only, never yes or tmpfs: the runtime socket is there)",
+        pu["Service"]["ProtectHome"], ["read-only"])
+C.check("S-3: no directive that breaks A20 or the same-uid runtime is set",
+        [k for k in ("ProtectProc", "PrivateUsers", "PrivateNetwork", "IPAddressDeny", "RemoveIPC", "MemoryDenyWriteExecute")
+         if k in pu["Service"]], [])
+C.check("S-3: no capability can be granted (empty bounding and ambient sets)",
+        (pu["Service"]["CapabilityBoundingSet"], pu["Service"]["AmbientCapabilities"]), ([""], [""]))
 C.check("parse: empty SupplementaryGroups kept", pu["Service"]["SupplementaryGroups"], [""])
 C.check("parse: ExecStart", pu["Service"]["ExecStart"][0].split(),
         [lin.python(PYV), "-I", "-S", "-B", lin.entry_script(REL), "service", "--config", lin.node_config])
@@ -242,7 +379,8 @@ C.check("parse(docker unit)", S.parse(U_DOCKER, dl[U_DOCKER]), {
     "Unit": {"Description": ["WellForge rootless Docker daemon (WF-008B)"], "ConditionUser": ["wellforge"]},
     "Service": {"Type": ["notify"], "NotifyAccess": ["all"], "Delegate": ["yes"], "KillMode": ["mixed"],
                 "Environment": ["PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME=%h", "XDG_RUNTIME_DIR=%t", "XDG_CONFIG_HOME=%h/.config",
-                                "XDG_DATA_HOME=%h/.local/share"], "ExecStart": ["/usr/bin/dockerd-rootless.sh"],
+                                "XDG_DATA_HOME=%h/.local/share"],
+                "ExecStart": ["/usr/bin/dockerd-rootless.sh --config-file=/etc/wellforge/docker-daemon.json"],
                 "ExecStartPost": ["/usr/bin/chmod 0600 %t/docker.sock"], "Restart": ["on-failure"], "RestartSec": ["30"]},
     "Install": {"WantedBy": ["default.target"]}})
 C.check("parse(tmpfiles)", S.parse(U_TMP, dl[U_TMP]),
@@ -256,7 +394,8 @@ C.raises("parse: key outside a section", "service_definition_mismatch", lambda: 
 C.raises("parse: line without =", "service_definition_mismatch", lambda: S.parse(U_NODE, b"[Service]\nUser root\n"))
 C.raises("parse: oversized", "service_definition_mismatch", lambda: S.parse(U_NODE, b"#" * (S.MAX_DEFINITION + 1)))
 C.raises("parse: not UTF-8", "service_definition_mismatch", lambda: S.parse(U_NODE, b"[Service]\nUser=\xff\n"))
-C.raises("parse: unknown kind", "service_definition_mismatch", lambda: S.parse("/etc/x.timer", b"[Timer]\n"))
+C.raises("parse: unknown kind", "service_definition_mismatch", lambda: S.parse("/etc/x.socket", b"[Socket]\n"))
+C.check("parse: a .timer is a unit (the egress guard check timer, WF-008C D1 amendment)", S.parse("/etc/x.timer", b"[Timer]\nOnActiveSec=5s\n"), {"Timer": {"OnActiveSec": ["5s"]}})
 
 # ── labels ──────────────────────────────────────────────────────────────────────────────────────────────
 C.check("darwin labels", S.labels(mac), {"node_plist": "dev.wellforge.node", "lima_plist": "dev.wellforge.lima"})
@@ -291,6 +430,10 @@ if sa:
                 [ln for ln in out.splitlines() if any(s in ln for s in SYNTAX)], [])
 else:
     print("  systemd-analyze verify: SKIPPED: not a verification (systemd-analyze not present)")
+
+# WF-008C amendment: forgenode.imagestore (the effective classic-store check, its configuration, the preflight)
+import forgenode_imagestore_cases  # noqa: E402
+forgenode_imagestore_cases.run(C)
 
 T.cleanup(ROOT)
 print("forgenode-services: %d passed, %d failed" % (C.passed, C.failed))

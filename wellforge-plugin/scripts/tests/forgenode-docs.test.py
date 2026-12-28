@@ -86,6 +86,16 @@ if os.path.exists(DEPLOY):
                  "deferred", "autonomous_deferred", "forgeworker/support.py", "kernel credentials",
                  "SupplementaryGroups=", "failed"):
         C.true("NODE-DEPLOYMENT.md states: %s" % stmt, stmt in dep)
+    # WF-008C amendment (2026-12-14): the classic image store, its enforcement, the migration and the future requirement
+    from forgenode import imagestore as IS
+    for stmt in ("## Image store (WF-008C amendment of 2026-12-14)", "--config-file=/etc/wellforge/docker-daemon.json",
+                 '"containerd-snapshotter": false', '"storage-driver": "overlay2"', "image_store_unsupported",
+                 "image_store_migration_required", "runtime_image_store", "Docker Desktop", "containerd-aware image identity",
+                 "not a portability assumption", "### Migrating an existing node", "into the classic store"):
+        C.true("NODE-DEPLOYMENT.md states: %s" % stmt, stmt in dep)
+    for i, step in enumerate(IS.MIGRATION_PROCEDURE):
+        C.true("NODE-DEPLOYMENT.md carries migration step %d exactly as the refusal does" % (i + 1),
+               "%d. %s" % (i + 1, step) in dep)
 else:
     C.true("docs/NODE-DEPLOYMENT.md exists", False)
 

@@ -50,6 +50,18 @@ Homebrew binary can be part of the trusted closure.
   this milestone's pass criteria. Follow-ups (QEMU/HVF feasibility, a Linux guest on a Mac as an externally managed node)
   are recorded in decisions.md and are not in scope.
 
+## Runtime amendment (operator, 2026-12-14; recorded by WF-008C)
+
+The Linux worker runtime's deployment contract is amended: the node's dedicated rootless dockerd runs the **classic
+image store** (containerd snapshotter disabled, `overlay2`), from a root-owned daemon configuration passed with
+`--config-file`, so no user configuration can override it. Install, verify, doctor and service readiness enforce the
+store the daemon actually reports; an existing node holding resources under another store is never switched
+automatically and needs the explicit migration. The image-identity model (config-digest Ids), provenance, pinning and
+the A1 checks are unchanged; Docker Desktop and the Mac host are untouched. It is a bounded compatibility decision:
+containerd-aware image identity is a future requirement. Decision and context:
+`specs/20261211-controlled-egress/decisions.md` ("Docker image-store compatibility") and its integration.md §7.16;
+operations: `docs/NODE-DEPLOYMENT.md` ("Image store").
+
 ## Definitions
 
 - **Node.** One host, one node: exactly one control-plane service and one worker runtime (D5).
