@@ -6,8 +6,8 @@
     "ca-certificates"
   ],
   "published": {
-    "image_id": "sha256:d94095e2cea298fde10c5ee46ade469ec2d73af9a156ff43c9b5d5b7de6bb2a5",
-    "manifest_digest": "sha256:0f09f96b15ea55e1680bee30f4462a08034e1e15b6413c26f1623cde43c35a1d",
+    "image_id": "sha256:9118c8392f9ee6302f6f1f6c1905afb0ea045e1f554e382aec81bcbd8b603c95",
+    "manifest_digest": "sha256:51081d897bdbd85e89070252130903e03f17304083d7bca8ad6a2f2b7a88b313",
     "platform": "linux/arm64",
     "repository": "ghcr.io/matteocodogno/wellforge-wf008c-egress"
   },

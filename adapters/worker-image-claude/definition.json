@@ -1,6 +1,6 @@
 {
   "base_image": "ghcr.io/matteocodogno/wellforge-wf008c-worker",
-  "base_image_digest": "sha256:2b67cd10e9f25e7e37748119189094a39b6f23252413aebd2589a70a9a51164b",
+  "base_image_digest": "sha256:ab719080d7be598f565db6cf12559b3d77b3f1424c0c6e2c9bfc46b6dda800c5",
   "bootstrap_path": "/opt/wellforge/bootstrap.py",
   "derived_from": "worker",
   "dockerfile_sha256": "4336c62354b8bf6bdde6e06cf506a4c309b5456caddaa907f34c866971617428",
