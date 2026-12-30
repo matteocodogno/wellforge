@@ -81,6 +81,17 @@ only. Where they do not run (`/hooks` does not list them), `$wf-setup --hooks` i
 same hooks into the project (`.codex/hooks.json` + `.codex/wellforge/hooks/`); the project's
 copy is then refreshed on every `$wf-setup`.
 
+**Supported unattended launch (2.84.1).** The preflight's ALLOW is a statement about the
+configuration it asked Codex about, and nothing more. It is valid for a session that
+  * starts in the directory the preflight ran from (or the one a hook passed it): a
+    `.codex/config.toml` in a subdirectory of a trusted project can disable the plugin there,
+    and the preflight refuses for that directory (verified against Codex 0.180);
+  * is launched with no flag that changes hooks or plugins: `--disable hooks`,
+    `--disable plugins`, `--ignore-user-config`, or a `-c` override of a hook, plugin or
+    feature key. A separate process cannot see another one's flags, and a session started
+    without hooks runs none that could notice. Handing the launch flags to the preflight is
+    the WF-010 follow-up; until then, launchers must not pass them.
+
 **When both are present (2.84.1).** The plugin's runner **never steps aside**. Up to 2.84.0
 it did whenever the project's `.codex/hooks.json` *mentioned* the project runner — but Codex
 does not load an untrusted project's hooks at all, so in exactly that case no guard ran.
