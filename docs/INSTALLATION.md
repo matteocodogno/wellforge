@@ -123,6 +123,9 @@ generated from it — never edited by hand:
   every guard runs in both copies (it may run twice, never not at all); only the
   informational hooks (session start, lint, subagent trace) step aside in the
   project's copy, after the Codex runtime confirms the plugin's are enabled and trusted.
+  Unattended, an ALLOW from the preflight holds only for a session started in the same
+  directory and without hook- or plugin-changing flags (`--disable hooks|plugins`,
+  `--ignore-user-config`, `-c` overrides): see `adapters/codex/README.md`.
   After a plugin update Codex shows the plugin's hooks as
   changed: trust them again in `/hooks`. Re-run `$wf-setup`
   after every plugin update (the session start says when a project is behind). Commands

@@ -123,8 +123,11 @@ and with no parser at all they **ask** you per call (interactive) or **deny** (u
 `wellforge-plugin/scripts/guard-preflight.sh --unattended` first; `/wellforge:doctor` prints
 the verdict; the fix is to install `jq` and restart. On Codex the preflight checks the guards
 the Codex runtime reports enabled and trusted, and with plugin and project hooks both
-installed every guard runs in both copies (it never hands off to the other).
-See [SECURITY.md](SECURITY.md).
+installed every guard runs in both copies (it never hands off to the other). A Codex
+ALLOW holds only for the launch it checked: run the preflight from the session's working
+directory, and start Codex without flags that change hooks or plugins (`--disable hooks`,
+`--disable plugins`, `--ignore-user-config`, hook or plugin `-c` overrides), which the
+preflight cannot see (WF-010). See [SECURITY.md](SECURITY.md).
 
 `/wellforge:grill-me` saves its decisions to a ledger file; pass it on with
 `/wellforge:spec --ledger <path>` or `/wellforge:orchestrate --ledger <path>`.
