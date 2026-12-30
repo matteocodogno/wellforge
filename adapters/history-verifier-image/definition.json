@@ -8,9 +8,9 @@
     "git"
   ],
   "published": {
-    "gate_runtime_sha256": "400f2f72728ab024d2ade53f6c7c1e16dbbc4ab34e369e83f84ba7c1e4c529bf",
-    "image_id": "sha256:1b45ea264f0d34390b49b3f641f9c467b51505803bb47960e49c85515c0cc5ae",
-    "manifest_digest": "sha256:a7173894a51a119fc7d77e706386bb904809acbfc8f1b6ca134ac820984a9383",
+    "gate_runtime_sha256": "d2e072df36fe7565828a8c48aadcc45fe6173d8c1b74cbbc3e1f46cce94d87b3",
+    "image_id": "sha256:b2ecc17675e0389c6d4ae5761a0e198e34ba671223d1d3a783b17736bdf8eca3",
+    "manifest_digest": "sha256:14ed242399bfd943e5e956e170bebbce7141ce81906587e321746fd41d27a6a6",
     "platform": "linux/arm64",
     "repository": "ghcr.io/matteocodogno/wellforge-wf008c-history-verifier"
   },
