@@ -277,3 +277,85 @@ wf_degraded() {
     "$(wf_json_escape "$reason")"
   exit 0
 }
+
+# ── wf_state_script <hooks-scripts-dir> — the done gate's forge-state.py, resolved ──────────
+# post-spec-guard used to take `<hooks-scripts>/../../scripts/forge-state.py` on faith. That
+# is right for the Claude plugin (and the Codex PROJECT copy, .codex/wellforge/), whose
+# scripts sit beside the hooks — and wrong for the Codex NATIVE package, whose hooks are at
+# <pkg>/hooks/scripts while the deterministic layer ships inside $wf-setup's payload,
+# <pkg>/skills/wf-setup/project/.codex/wellforge/. There the guard found nothing and the done
+# gate degraded on every transition.
+#
+# Resolution, first match wins:
+#   1. <hooks-scripts>/../../scripts/forge-state.py — the Claude plugin / project copy,
+#      exactly as before (behaviour unchanged).
+#   2. the native package's payload, ONLY when it verifies against the manifest the generator
+#      wrote beside this library (lib/forge-state.sha256: "<sha256>  <path under the runtime
+#      root>"). Every listed file must be a regular file (not a symlink), physically inside
+#      the runtime root, with the recorded digest; the manifest must list
+#      scripts/forge-state.py. This catches a partial, mixed-version or swapped install.
+#      It is an integrity check within one installed package, not a signature: whoever can
+#      rewrite the plugin cache can rewrite the manifest too.
+# Sets WF_STATE_PATH and returns 0; returns 1 when nothing is there (WF_STATE_REASON says
+# what was looked for); returns 2 when a candidate exists but does not verify
+# (WF_STATE_REASON names the first failure). Call it directly, NOT in $(...): a command
+# substitution is a subshell and the two variables would never reach the caller.
+WF_STATE_PATH=""
+WF_STATE_REASON=""
+wf_sha256() { # <file> -> hex digest on stdout
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" 2>/dev/null | awk '{print $1}'
+  else
+    return 1
+  fi
+}
+wf_state_script() {
+  local d top cand root rroot man line want rel f fdir got listed=0
+  WF_STATE_PATH=""
+  WF_STATE_REASON=""
+  d=$(cd "${1:-.}" 2>/dev/null && pwd -P) || { WF_STATE_REASON="hooks directory ${1:-.} not found"; return 1; }
+  top=$(cd "$d/../.." 2>/dev/null && pwd -P) || { WF_STATE_REASON="no runtime root above $d"; return 1; }
+  cand="$top/scripts/forge-state.py"
+  if [ -f "$cand" ]; then
+    WF_STATE_PATH=$cand
+    return 0
+  fi
+  root="$top/skills/wf-setup/project/.codex/wellforge"
+  man="$d/lib/forge-state.sha256"
+  if [ ! -d "$root" ] && [ ! -f "$man" ]; then
+    WF_STATE_REASON="forge-state.py is missing from $cand"
+    return 1
+  fi
+  [ -f "$man" ] || { WF_STATE_REASON="the native runtime has no digest manifest ($man)"; return 2; }
+  rroot=$(cd "$root" 2>/dev/null && pwd -P) || { WF_STATE_REASON="the manifest names a runtime root that is missing ($root)"; return 2; }
+  command -v shasum >/dev/null 2>&1 || command -v sha256sum >/dev/null 2>&1 \
+    || { WF_STATE_REASON="no sha256 tool (shasum or sha256sum) to verify the runtime"; return 2; }
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -z "$line" ] && continue
+    want=${line%%  *}
+    rel=${line#*  }
+    case "$want" in
+      *[!0-9a-f]*|"") WF_STATE_REASON="malformed manifest line: $line"; return 2 ;;
+    esac
+    [ "${#want}" -eq 64 ] || { WF_STATE_REASON="malformed manifest digest: $line"; return 2; }
+    case "/$rel/" in
+      */../*|*/./*|//*) WF_STATE_REASON="manifest path escapes the runtime root: $rel"; return 2 ;;
+    esac
+    f="$rroot/$rel"
+    if [ -L "$f" ] || [ ! -f "$f" ]; then
+      WF_STATE_REASON="runtime file missing or not a regular file: $rel"; return 2
+    fi
+    fdir=$(cd "${f%/*}" 2>/dev/null && pwd -P) || { WF_STATE_REASON="cannot resolve $rel"; return 2; }
+    case "$fdir/" in
+      "$rroot"/*) ;;
+      *) WF_STATE_REASON="runtime file resolves outside the runtime root: $rel"; return 2 ;;
+    esac
+    got=$(wf_sha256 "$f") || { WF_STATE_REASON="cannot hash $rel"; return 2; }
+    [ "$got" = "$want" ] || { WF_STATE_REASON="digest mismatch: $rel"; return 2; }
+    [ "$rel" = scripts/forge-state.py ] && listed=1
+  done < "$man"
+  [ "$listed" = 1 ] || { WF_STATE_REASON="the manifest does not cover scripts/forge-state.py"; return 2; }
+  WF_STATE_PATH="$rroot/scripts/forge-state.py"
+}

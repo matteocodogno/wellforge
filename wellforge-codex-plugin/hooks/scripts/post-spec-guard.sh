@@ -404,10 +404,17 @@ if [ "$NEW_STATUS" = "done" ] && [ -z "$BEFORE" ]; then
   exit 0
 fi
 if [ "$NEW_STATUS" = "done" ] && [ "$OLD_STATUS" != "done" ]; then
-  STATE_SCRIPT="$(cd "$D/../.." && pwd)/scripts/forge-state.py"
-  if [ ! -f "$STATE_SCRIPT" ]; then
+  # Resolved and, for the Codex native package, verified: lib/guard-input.sh wf_state_script.
+  # Missing is an environment fact (degraded: advisory interactive, refused unattended);
+  # present but failing verification is not — a done gate run from a runtime that does not
+  # match its manifest is no gate, so that is refused in every mode.
+  wf_state_script "$D"; STATE_RC=$?; STATE_SCRIPT=$WF_STATE_PATH
+  if [ "$STATE_RC" -eq 2 ]; then
+    refuse "the done gate's runtime did not verify: $WF_STATE_REASON" \
+      "reinstall the WellForge plugin; the done gate was NOT evaluated"
+  elif [ "$STATE_RC" -ne 0 ] || [ ! -f "$STATE_SCRIPT" ]; then
     degraded "forge-state.py not found, so the done gate cannot run" \
-      "reinstall the WellForge plugin (forge-state.py is missing from $STATE_SCRIPT)" \
+      "reinstall the WellForge plugin (${WF_STATE_REASON:-forge-state.py is missing})" \
       "forge-state.py not found — done gate not verified (advisory)"
   fi
   # forge-state needs pyyaml to read frontmatter. The system python3 usually lacks it, and

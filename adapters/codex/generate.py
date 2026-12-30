@@ -37,6 +37,7 @@ Run via: uv run --with pyyaml python adapters/codex/generate.py --out <dir>
 """
 import argparse
 import glob
+import hashlib
 import json
 import os
 import re
@@ -407,6 +408,34 @@ def ship_hook_scripts(plugin, hd):
     os.chmod(runner, 0o755)
 
 
+STATE_MANIFEST = os.path.join("scripts", "lib", "forge-state.sha256")
+
+
+def write_state_manifest(hd, runtime):
+    """The digests post-spec-guard checks before running the NATIVE package's done gate.
+
+    The native hooks live at <pkg>/hooks/scripts and the deterministic layer inside the
+    $wf-setup payload, so the guard cannot find forge-state.py beside itself (it could not,
+    up to 2.84.0, and degraded every done transition). lib/guard-input.sh wf_state_script
+    accepts that copy only when every file listed here is present, regular, inside the
+    runtime root and matches: forge-state.py, the scripts it loads and the config it reads.
+    Sorted, sha256sum's two-space format, paths relative to <payload>/.codex/wellforge.
+    """
+    rels = sorted(
+        [os.path.join("scripts", n) for n in os.listdir(os.path.join(runtime, "scripts"))
+         if n.endswith(".py") and os.path.isfile(os.path.join(runtime, "scripts", n))]
+        + [os.path.relpath(os.path.join(dp, n), runtime)
+           for dp, _, names in os.walk(os.path.join(runtime, "config")) for n in names])
+    if os.path.join("scripts", "forge-state.py") not in rels:
+        raise SystemExit("codex package: forge-state.py missing from the $wf-setup payload")
+    lines = []
+    for rel in rels:
+        with open(os.path.join(runtime, rel), "rb") as f:
+            lines.append(f"{hashlib.sha256(f.read()).hexdigest()}  {rel.replace(os.sep, '/')}\n")
+    with open(os.path.join(hd, STATE_MANIFEST), "w") as f:
+        f.writelines(lines)
+
+
 def dump_json(path, doc):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
@@ -624,6 +653,7 @@ def gen_package(plugin, pkg, models, effort, meta):
         f.write(guide_text(cmds, _AGENT_NAMES, "plugin"))
 
     ship_hook_scripts(plugin, os.path.join(pkg, "hooks"))
+    write_state_manifest(os.path.join(pkg, "hooks"), os.path.join(payload, ROOT_REL))
     dump_json(os.path.join(pkg, "hooks", "hooks.json"),
               {"description": HOOKS_DESC, "hooks": wf_hooks(plugin_cmd)})
     dump_json(os.path.join(pkg, "mcp.json"), portable_mcp(plugin))
