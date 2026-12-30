@@ -30,7 +30,22 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# >>> git-env-scrub (issue #11; scripts/tests/git-hook-isolation.test.py checks it)
+# In a LINKED WORKTREE git runs hooks (and so this script, from pre-push) with an absolute GIT_DIR (and possibly GIT_INDEX_FILE,
+# GIT_WORK_TREE, GIT_CONFIG_PARAMETERS...) exported. Everything below inherits it, and the
+# self-tests build scratch repositories with git init/config/commit: with GIT_DIR set, those
+# land in THIS repository's config, index and branch. Drop every repo-local variable git
+# knows about (plus a fixed list, in case this git cannot answer) and let discovery work from
+# the top of the work tree, which is how a normal clone already runs.
+_wf_git_local=$(git rev-parse --local-env-vars 2>/dev/null) || _wf_git_local=""
+# shellcheck disable=SC2086  # word splitting is the point: one name per word
+unset $_wf_git_local GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT \
+  GIT_PREFIX GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE GIT_NO_REPLACE_OBJECTS \
+  GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE GIT_NAMESPACE GIT_QUARANTINE_PATH
+unset _wf_git_local
 cd "$ROOT" || exit 1
+# <<< git-env-scrub
 
 PRESET=""
 REPO_PATH="."
