@@ -42,7 +42,7 @@ between "nothing to do" and "nobody wrote it down".
   consistent: an older project copy never steps aside, so plugin and project guards both run.
 - **Codex — trust the plugin's hooks again in `/hooks`.** Its hook files changed, so Codex lists them as modified
   and does not run them until they are reviewed. The preflight says so (`hook delivery` FAIL; refused unattended),
-  and it now requires all five guards delivered, `post-test-silencer-guard` and `subagent-decisions-guard` included.
+  and it now requires every blocking hook delivered: the five guards and the Stop check (`stop-verify`).
 - **Codex — behaviour change.** The plugin's hooks no longer step aside because `.codex/hooks.json` mentions the
   project runner. With plugin and project hooks both installed, every guard now runs in both copies (a refusal can
   be reported twice); only the informational hooks (session start, lint, subagent trace) step aside in

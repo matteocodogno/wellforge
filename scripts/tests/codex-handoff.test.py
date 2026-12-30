@@ -403,10 +403,12 @@ def main():
         for label, only in (("post-test-silencer-guard untrusted", [n for _, _, _, n in codex_fake.TABLE
                                                                     if n != "post-test-silencer-guard"]),
                             ("subagent-decisions-guard untrusted", [n for _, _, _, n in codex_fake.TABLE
-                                                                    if n != "subagent-decisions-guard"])):
+                                                                    if n != "subagent-decisions-guard"]),
+                            ("stop-verify untrusted", [n for _, _, _, n in codex_fake.TABLE
+                                                       if n != "stop-verify"])):
             w.runtime(codex_fake.plugin_hooks(w.native, only=only))
             r = w.preflight(nat, "--unattended")
-            case(f"{label}: REFUSE unattended (all five guards must be delivered)",
+            case(f"{label}: REFUSE unattended (every blocking hook must be delivered)",
                  r.returncode == 1 and "hook delivery" in r.stdout and label.split()[0] in r.stdout, r.stdout)
         w.runtime(codex_fake.plugin_hooks(w.native))
         runner = os.path.join(w.native, "hooks", "run-hook.sh")
