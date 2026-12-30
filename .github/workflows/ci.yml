@@ -1820,6 +1820,7 @@ jobs:
       # fake `codex app-server` (no Codex on the runner): the plugin's guards never step aside
       # on a file's say-so, and a native install passes preflight without project hooks.
       - run: python3 scripts/tests/codex-handoff.test.py
+      - run: uv run --with pyyaml python scripts/tests/codex-duplicate-guards.test.py
       # 2.84.1: the native package's post-spec-guard runs a done gate verified against the
       # generator's digest manifest (tampered, symlinked or manifest-less runtimes refused).
       - run: uv run --with pyyaml python scripts/tests/codex-native-done-gate.test.py

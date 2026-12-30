@@ -199,10 +199,10 @@ if [ "$CODEX" = 1 ]; then
     fi
     FAILS=$((FAILS + 1))
   else
-    # Every mandatory guard must be delivered: Codex trusts hooks one by one, so the two
-    # advisory guards can be untrusted while the three main ones run.
+    # Every blocking hook must be delivered: Codex trusts hooks one by one, so the two advisory
+    # guards or the Stop check can be untrusted while the three main guards run.
     UNDELIVERED=""; FROM=""
-    for g in pre-bash-guard pre-file-guard post-spec-guard post-test-silencer-guard subagent-decisions-guard; do
+    for g in pre-bash-guard pre-file-guard post-spec-guard post-test-silencer-guard subagent-decisions-guard stop-verify; do
       e=$(effective_of "$g")
       case "$e" in
         none\ *) UNDELIVERED="$UNDELIVERED $g" ;;
