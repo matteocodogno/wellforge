@@ -14,8 +14,10 @@
 # --hooks also installs the hooks into the project (.codex/hooks.json + .codex/wellforge/
 # hooks/), for a Codex that does not run plugin hooks — they are documented for manually
 # installed desktop plugins only. A project that already has them is kept current without
-# the flag. When both are present, the plugin's hooks defer to the project's (run-hook.sh),
-# so nothing runs twice.
+# the flag. When both are present, the plugin's hooks NEVER step aside, and the guards run in
+# both copies, always. Only the informational hooks step aside in the project's copy, once
+# the Codex runtime confirms the plugin's copy is enabled and trusted (the handoff record
+# codex-hooks.py writes below, refreshed at each session start). Until then both run.
 #
 # Idempotent: re-run after every plugin update. Commit what it writes.
 set -euo pipefail
@@ -60,7 +62,7 @@ cp -R "$PAYLOAD/.codex/wellforge/." .codex/wellforge/
 if [ "$HOOKS" -eq 1 ]; then
   rm -rf .codex/wellforge/hooks
   mkdir -p .codex/wellforge/hooks
-  cp "$PKG/hooks/run-hook.sh" .codex/wellforge/hooks/
+  cp "$PKG/hooks/run-hook.sh" "$PKG/hooks/codex-hooks.py" .codex/wellforge/hooks/
   cp -R "$PKG/hooks/scripts" .codex/wellforge/hooks/
   chmod +x .codex/wellforge/hooks/run-hook.sh .codex/wellforge/hooks/scripts/*.sh
 fi
@@ -110,6 +112,15 @@ echo "✓ WellForge $VERSION set up in $ROOT"
 echo "  $AGENTS agents in .codex/agents · scripts + rubric in .codex/wellforge · AGENTS.md block"
 if [ "$HOOKS" -eq 1 ]; then
   echo "  project hooks in .codex/hooks.json — review and trust them with /hooks"
+  set +e
+  HANDOFF=$(python3 -I .codex/wellforge/hooks/codex-hooks.py record --root "$ROOT" 2>&1)
+  HRC=$?
+  set -e
+  case "$HRC" in
+    0|1) echo "  $HANDOFF" ;;
+    *)   echo "  handoff: not recorded — the Codex runtime could not be asked (${HANDOFF##*codex-hooks: }), so"
+         echo "  the plugin's and the project's hooks both run until it can be" ;;
+  esac
 else
   echo "  hooks: the plugin's own — check /hooks lists them as trusted; if it does not list"
   echo "  them at all, re-run with --hooks"

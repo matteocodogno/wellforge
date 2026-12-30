@@ -67,7 +67,7 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "95",
+          "lines": "125",
           "quote": "## Support tier (honest)"
         }
       ]
@@ -82,7 +82,7 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "95",
+          "lines": "125",
           "quote": "## Support tier (honest)"
         }
       ]
@@ -97,7 +97,7 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "95",
+          "lines": "125",
           "quote": "## Support tier (honest)"
         }
       ]
@@ -112,7 +112,7 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "95",
+          "lines": "125",
           "quote": "## Support tier (honest)"
         }
       ]
@@ -127,7 +127,7 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "95",
+          "lines": "125",
           "quote": "## Support tier (honest)"
         }
       ]
@@ -142,7 +142,7 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "95",
+          "lines": "125",
           "quote": "## Support tier (honest)"
         }
       ]
@@ -161,13 +161,13 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "162",
+          "lines": "192",
           "quote": "does not have is per-agent worktree isolation"
         },
         {
           "kind": "file",
           "path": "adapters/codex/generate.py",
-          "lines": "141",
+          "lines": "142",
           "quote": "the worktree-isolation **Fallback** applies to every batch"
         }
       ],
@@ -198,13 +198,13 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "167",
+          "lines": "197",
           "quote": "**Tool allowlists** are not representable"
         },
         {
           "kind": "file",
           "path": "adapters/codex/generate.py",
-          "lines": "290",
+          "lines": "291",
           "quote": "not representable"
         }
       ],
@@ -231,13 +231,13 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "138",
+          "lines": "168",
           "quote": "the runner extracts every path a patch adds, updates, moves or deletes"
         },
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "137",
+          "lines": "167",
           "quote": "| pre-bash-guard | `PreToolUse` `Bash`"
         }
       ]
@@ -256,7 +256,7 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "154",
+          "lines": "184",
           "quote": "Codex has no verified \"ask\" contract"
         }
       ]
@@ -272,7 +272,7 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "167-168",
+          "lines": "197-198",
           "quote": "inherits the session's sandbox and approval policy"
         }
       ]
@@ -287,7 +287,7 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "95",
+          "lines": "125",
           "quote": "## Support tier (honest)"
         }
       ]
@@ -302,7 +302,7 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "145",
+          "lines": "175",
           "quote": "expect empty token fields until that is verified"
         }
       ]
@@ -317,7 +317,7 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "95",
+          "lines": "125",
           "quote": "## Support tier (honest)"
         }
       ]
@@ -337,7 +337,7 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "143",
+          "lines": "173",
           "quote": "plain stdout becomes developer context, as on Claude Code"
         }
       ]
@@ -379,7 +379,7 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "161",
+          "lines": "191",
           "quote": "Codex spawns custom agents in parallel and waits for all of them"
         }
       ]
@@ -394,7 +394,7 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "95",
+          "lines": "125",
           "quote": "## Support tier (honest)"
         }
       ]
@@ -409,7 +409,7 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "95",
+          "lines": "125",
           "quote": "## Support tier (honest)"
         }
       ]
@@ -428,7 +428,7 @@
         {
           "kind": "file",
           "path": "adapters/codex/README.md",
-          "lines": "145",
+          "lines": "175",
           "quote": "the event, agent type and id are recorded"
         }
       ]

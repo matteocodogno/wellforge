@@ -311,6 +311,7 @@ wf_sha256() { # <file> -> hex digest on stdout
     return 1
   fi
 }
+# shellcheck disable=SC2034  # WF_STATE_PATH / WF_STATE_REASON are this function's outputs
 wf_state_script() {
   local d top cand root rroot man line want rel f fdir got listed=0
   WF_STATE_PATH=""
@@ -324,7 +325,9 @@ wf_state_script() {
   fi
   root="$top/skills/wf-setup/project/.codex/wellforge"
   man="$d/lib/forge-state.sha256"
-  if [ ! -d "$root" ] && [ ! -f "$man" ]; then
+  # No native runtime root: not the Codex native package (a project copy, whose $wf-setup
+  # copied the manifest too, or a broken install) -> missing, as before 2.84.1.
+  if [ ! -d "$root" ]; then
     WF_STATE_REASON="forge-state.py is missing from $cand"
     return 1
   fi

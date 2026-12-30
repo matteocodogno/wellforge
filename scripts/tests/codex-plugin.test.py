@@ -15,7 +15,11 @@ users get the previous release under the new version number. So:
   4. hooks      the PLUGIN's hooks.json commands, run with PLUGIN_ROOT set as Codex does,
                 refuse what the plugin's matrices say they refuse; SessionStart says when a
                 project needs `$wf-setup`; and with project hooks installed (`--hooks`) the
-                plugin's copy steps aside, so nothing runs twice.
+                plugin's copy still refuses (a project hooks.json is not proof that anything
+                else guards; the verified handoff is scripts/tests/codex-handoff.test.py).
+
+The Codex runtime is codex_fake.py: preflight and the handoff ask `codex app-server`, and a
+test must not depend on (or read) the machine's own Codex.
 
 Regenerate after a plugin change:
   uv run --with pyyaml python adapters/codex/generate.py \\
@@ -30,6 +34,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import codex_fake  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -142,6 +149,13 @@ def snapshot(repo):
 
 def main():
     tmp = tempfile.mkdtemp(prefix="wf-codex-plugin-")
+    fake_hooks = os.path.join(tmp, "fake-codex-hooks.json")
+    # A session the plugin's hooks run in: the runtime lists them enabled and trusted.
+    codex_fake.set_hooks(fake_hooks, codex_fake.plugin_hooks(PKG))
+    os.makedirs(os.path.join(tmp, "codex-home"))
+    ENV.update(WELLFORGE_CODEX_BIN=codex_fake.write(os.path.join(tmp, "fake-codex")),
+               FAKE_CODEX_HOOKS=fake_hooks, CODEX_HOME=os.path.join(tmp, "codex-home"),
+               XDG_STATE_HOME=os.path.join(tmp, "state"), PYTHONDONTWRITEBYTECODE="1")
     try:
         # ── 1. drift ────────────────────────────────────────────────────────────────
         fresh = os.path.join(tmp, "pkg")
@@ -233,7 +247,7 @@ def main():
         case("plugin SessionStart: stale project → told to refresh",
              f"from 0.0.1, the plugin is {want}" in r.stdout, r.stdout)
 
-        # ── --hooks: project hooks win, nothing runs twice ──────────────────────────
+        # ── --hooks: the plugin never steps aside on a file's say-so ─────────────────
         os.makedirs(os.path.join(repo, ".codex"), exist_ok=True)
         with open(os.path.join(repo, ".codex", "hooks.json"), "w") as f:
             json.dump({"hooks": {"Stop": [{"hooks": [{"type": "command",
@@ -244,12 +258,24 @@ def main():
              r.returncode == 0 and "mine" in jcmd and "pre-bash-guard" in jcmd
              and os.path.isfile(os.path.join(wf, "hooks", "scripts", "pre-bash-guard.sh")),
              r.stdout + r.stderr)
+        # The runtime reports the plugin's hooks trusted, so --hooks recorded the handoff. It
+        # covers the informational hooks only: a guard runs in both copies, record or not.
         r = fire(jcmd["pre-bash-guard"], bash("cat .env"), repo)
-        case("project hook refuses `cat .env`", r.returncode == 2, r.stderr)
+        case("verified handoff: the project's guard still refuses (guards never hand off)",
+             r.returncode == 2, r.stderr)
         r = fire(pcmd["pre-bash-guard"], bash("cat .env"), repo, plugin_root=PKG)
-        case("plugin hook steps aside when project hooks are wired",
-             r.returncode == 0 and not r.stderr.strip(), r.stderr)
-        # the doctor's preflight, from the installed layout: finds the project's Codex hooks
+        case("verified handoff: the plugin hook refuses `cat .env`", r.returncode == 2, r.stderr)
+        # No verified handoff (record gone, runtime lists no plugin hooks): both copies run.
+        shutil.rmtree(os.path.join(tmp, "state"), ignore_errors=True)
+        codex_fake.set_hooks(fake_hooks, [])
+        r = fire(jcmd["pre-bash-guard"], bash("cat .env"), repo)
+        case("no handoff: the project hook refuses `cat .env`", r.returncode == 2, r.stderr)
+        r = fire(pcmd["pre-bash-guard"], bash("cat .env"), repo, plugin_root=PKG)
+        case("no handoff: the plugin hook still refuses (a hooks.json is not proof)",
+             r.returncode == 2, r.stderr)
+        # the doctor's preflight, from the installed layout: the runtime reports the project's
+        # hooks trusted, so those are the guards it checks
+        codex_fake.set_hooks(fake_hooks, codex_fake.project_hooks(os.path.realpath(repo)))
         pf = os.path.join(wf, "scripts", "guard-preflight.sh")
         r = subprocess.run(["bash", pf], capture_output=True, text=True, cwd=repo, env=ENV)
         case("doctor preflight (report): finds the Codex hooks, prints the verdict",

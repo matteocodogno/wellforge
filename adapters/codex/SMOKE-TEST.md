@@ -89,6 +89,17 @@ In a **fresh** throwaway repo (no per-project adapter in it — the two modes ar
       `$wf-setup --hooks`, trust those, and repeat. Record which applied.
 - [ ] Set `.codex/wellforge/VERSION` by hand to `0.0.1`, start a session → the first
       context says the project is behind the plugin.
+- [ ] **Effective guards (2.84.1).** Without `--hooks`, `$wf-doctor`'s preflight prints
+      `hook delivery … from: native`, `4/4 security guards`, `OK    done gate`, and
+      `--unattended` exits 0. Distrust the plugin's hooks in `/hooks`: the preflight FAILs
+      `hook delivery` and `--unattended` exits 1.
+- [ ] **Handoff (2.84.1).** With plugin and project hooks both trusted, run `$wf-setup --hooks`:
+      it prints `handoff: recorded` and names only informational hooks; the secret-file patch
+      from §2 is refused by both copies (guards never hand off), while a `wf-` subagent leaves
+      one line in `.forge/runs/.events.jsonl`, not two. Distrust the plugin's hooks, start a
+      new session: the patch is still refused (by the project's copy). With the project
+      untrusted, the plugin alone refuses it. In a subdirectory whose `.codex/config.toml`
+      disables the plugin, the project's copy still refuses it.
 
 ## 7. Record the result
 Update the **Status** section of [`README.md`](README.md): the date, the Codex version, and

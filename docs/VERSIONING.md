@@ -30,7 +30,7 @@ first four are all bypassable by one flag:
 | Where | What it does | Bypass |
 |---|---|---|
 | `scripts/release-cli.sh` | runs it before writing anything | `--skip-checks`, which prints a banner and records the skip in the commit body AND the tag |
-| `gates/hooks/pre-push` | runs it when the push carries a `v*` / `plugin-v*` / `gates-v*` / `cli-v*` tag; branch pushes are untouched | `git push --no-verify` |
+| `gates/hooks/pre-push` | runs it when the push carries a `v*` / `plugin-v*` / `gates-v*` / `cli-v*` tag; branch pushes are untouched. It clears git's repo-local environment first (`git rev-parse --local-env-vars`): in a linked worktree git hands hooks an absolute `GIT_DIR`, and the self-tests' scratch repositories then wrote into the real one (issue #11) | `git push --no-verify` |
 | `scripts/release.sh` | refuses `--execute` unless the `ci` workflow is **green on HEAD** on GitHub (HEAD pushed, run completed, success) — its own `check-all.sh` is `--quick` and never runs a preset's gates | `--skip-ci` (or `--skip-checks`), recorded in the tag message |
 | `/wellforge:release` | the procedure's first step | it is a prompt |
 | **`release-guard` in ci.yml** | requires **every** other job green, on tag pushes only | **none** |

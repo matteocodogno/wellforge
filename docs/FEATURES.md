@@ -737,7 +737,11 @@ older release (v1.0.0 passes too).
   *declared*, with `/mcp` named as what actually proves them. It closes with the command
   index, so it doubles as `help`. It also prints the **unattended verdict** from
   `guard-preflight.sh --unattended`: "an unattended launch on this machine would be
-  allowed/refused, because …".
+  allowed/refused, because …". On Codex (2.84.1) the preflight checks the guards the Codex
+  runtime itself reports enabled and trusted for the project (`codex app-server` →
+  `hooks/list`), from the plugin or the project, and refuses unattended when a security
+  guard is not delivered, the runtime cannot be asked, or the done gate's `forge-state.py`
+  does not resolve and verify.
 - **Guards that degrade instead of failing open** (plugin 2.78.0) — the security guards
   (`pre-bash-guard`, `pre-file-guard`, and the done gate in `post-spec-guard`) used to let a
   call through when they could not read their input (no `jq`, a malformed payload, no

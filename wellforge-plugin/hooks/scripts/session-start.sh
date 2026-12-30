@@ -17,6 +17,11 @@ IN_PROJECT=0
 # a failure of it only means no notice.
 D=${0%/*}; [ "$D" = "$0" ] && D=.   # bare-name launch (`bash x.sh`): no slash to cut
 PREFLIGHT="$(cd "$D/../.." 2>/dev/null && pwd)/scripts/guard-preflight.sh"
+# The Codex NATIVE package keeps its hooks at <pkg>/hooks/scripts and the preflight in the
+# $wf-setup payload, so the line above finds nothing there (up to 2.84.0 the native session
+# start never warned). Claude Code and the Codex project copy match the first form.
+[ -f "$PREFLIGHT" ] ||
+  PREFLIGHT="$(cd "$D/../.." 2>/dev/null && pwd)/skills/wf-setup/project/.codex/wellforge/scripts/guard-preflight.sh"
 NOTICES=""
 INFO=""
 if [ -f "$PREFLIGHT" ]; then

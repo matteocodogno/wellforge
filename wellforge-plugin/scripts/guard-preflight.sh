@@ -10,7 +10,11 @@
 #   - pyyaml or uv, in a WellForge project only (specs/ or .forge/): the done gate needs one.
 #   - the base tools the guards decide with (grep, sed, awk, basename, dirname, cat, git): one
 #     missing => FAIL (the guards degrade instead of allowing everything).
-#   - the security guard scripts are present and executable.
+#   - the security guard scripts are present and executable. On Codex (codex-hooks.py beside
+#     this script) they are the ones the Codex runtime reports enabled and trusted for this
+#     project — the plugin's or the project's — and a runtime that cannot be asked is a FAIL.
+#   - the done gate's forge-state.py resolves and, for the Codex native package, verifies
+#     (WellForge projects only).
 # The two advisory guards (post-test-silencer-guard, subagent-decisions-guard) are listed and
 # never a FAIL.
 #
@@ -41,11 +45,65 @@ case "${CI:-}" in true | 1) UNATTENDED=1 ;; esac
 SELF_DIR="${0%/*}"; [ "$SELF_DIR" = "$0" ] && SELF_DIR=.
 PLUGIN_DIR="$(cd "$SELF_DIR/.." 2>/dev/null && pwd)"
 HOOKS="$PLUGIN_DIR/hooks/scripts"
-LIB="$HOOKS/lib/guard-input.sh"
 
 PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$(pwd)}"
 IN_PROJECT=0
 { [ -d "$PROJECT_DIR/specs" ] || [ -d "$PROJECT_DIR/.forge" ]; } && IN_PROJECT=1
+
+# ── Codex: the guards the RUNTIME runs, not the ones beside this script ──────────────────
+# Claude Code runs the hooks of the plugin this script belongs to, so $HOOKS above is the
+# truth there. Codex is different: this script is the copy `$wf-setup` put in the project
+# (.codex/wellforge/scripts/, or the plugin's payload copy), the guards normally come from the
+# Codex plugin's own install, and a project's .codex/hooks.json only counts once the project
+# and its hooks are trusted. Up to 2.84.0 the preflight looked only for project-local hooks
+# and FAILed a native install that was guarding fine. Now codex-hooks.py (shipped beside this
+# script for Codex only) asks the runtime (`codex app-server` hooks/list) which WellForge
+# hooks it would run here, from where, enabled and trusted — and the checks below read those.
+#
+# Codex mode is decided by WHERE this script is installed (every Codex copy lives in a
+# .codex/wellforge/scripts/ directory), never by the helper being present: a copy whose helper
+# was deleted must not fall back to the file-presence check, it must FAIL.
+CODEX_HELPER="$SELF_DIR/codex-hooks.py"
+CODEX=0
+case "$SELF_DIR" in */.codex/wellforge/scripts) CODEX=1 ;; esac
+[ -f "$CODEX_HELPER" ] && CODEX=1
+EFFECTIVE=""; EFFECTIVE_ERR=""; EFFECTIVE_RC=0
+if [ "$CODEX" = 1 ] && [ ! -f "$CODEX_HELPER" ]; then
+  EFFECTIVE_RC=66; EFFECTIVE_ERR="codex-hooks.py is missing beside this script ($SELF_DIR)"
+elif [ "$CODEX" = 1 ]; then
+  CODEX_ROOT=$(git -C "$PROJECT_DIR" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$PROJECT_DIR")
+  if command -v python3 >/dev/null 2>&1; then
+    # The session's directory when a hook started us (run-hook.sh exports it): a
+    # subdirectory's .codex/config.toml can change which hooks run there. One query, both
+    # streams kept (a second query could answer differently, and costs up to its timeout).
+    CODEX_CWD=${WELLFORGE_SESSION_CWD:-$(pwd -P)}
+    EFF_ERRF=$(mktemp "${TMPDIR:-/tmp}/wf-preflight.XXXXXX") || EFF_ERRF=/dev/null
+    EFFECTIVE=$(python3 -I "$CODEX_HELPER" effective --root "$CODEX_ROOT" --cwd "$CODEX_CWD" 2>"$EFF_ERRF"); EFFECTIVE_RC=$?
+    if [ "$EFFECTIVE_RC" -ne 0 ]; then
+      EFFECTIVE_ERR=$(tail -1 "$EFF_ERRF" 2>/dev/null)
+      EFFECTIVE=""
+    fi
+    [ "$EFF_ERRF" = /dev/null ] || rm -f "$EFF_ERRF"
+  else
+    EFFECTIVE_RC=127; EFFECTIVE_ERR="python3 not found"
+  fi
+  # The hooks directory a guard is delivered from: "<source> <dir>", or "none -".
+  effective_of() { # <hook>
+    local line
+    while IFS= read -r line; do
+      case "$line" in "hook $1 "*) printf '%s\n' "${line#hook "$1" }"; return 0 ;; esac
+    done <<EOF_EFFECTIVE
+$EFFECTIVE
+EOF_EFFECTIVE
+    printf 'none -\n'
+  }
+  # The parser check below sources the library from where pre-bash-guard is delivered.
+  case "$(effective_of pre-bash-guard)" in
+    native\ * | project\ *) HOOKS="$(effective_of pre-bash-guard)"; HOOKS="${HOOKS#* }/scripts" ;;
+    *) HOOKS="$PLUGIN_DIR/hooks/scripts" ;;
+  esac
+fi
+LIB="$HOOKS/lib/guard-input.sh"
 
 # The override is the operator's say-so (their own shell or user-level settings). When the
 # project's .claude settings mention it, a repository set it, and it does not count.
@@ -122,19 +180,92 @@ else
 fi
 
 # ── 3. hook scripts ───────────────────────────────────────────────────────────
+# Codex first: which source the runtime delivers each security guard from (3a), then the
+# same present-and-executable check against THAT directory. Claude: this plugin's hooks.
+GUARD_DIR() { # <guard> -> the scripts dir it runs from
+  if [ "$CODEX" = 1 ]; then
+    local e; e=$(effective_of "$1")
+    case "$e" in none\ *) printf '\n' ;; *) printf '%s/scripts\n' "${e#* }" ;; esac
+  else
+    printf '%s\n' "$HOOKS"
+  fi
+}
+if [ "$CODEX" = 1 ]; then
+  if [ "$EFFECTIVE_RC" -ne 0 ]; then
+    if [ "$EFFECTIVE_RC" = 66 ]; then
+      add "  FAIL  hook delivery  cannot ask the Codex runtime which hooks it runs here: $EFFECTIVE_ERR   fix: re-run \$wf-setup, then restart the session"
+    else
+      add "  FAIL  hook delivery  the Codex runtime could not be asked which hooks it runs here (${EFFECTIVE_ERR:-exit $EFFECTIVE_RC})   fix: make codex reachable (on PATH, the Codex app, or WELLFORGE_CODEX_BIN), then restart the session"
+    fi
+    FAILS=$((FAILS + 1))
+  else
+    # Every mandatory guard must be delivered: Codex trusts hooks one by one, so the two
+    # advisory guards can be untrusted while the three main ones run.
+    UNDELIVERED=""; FROM=""
+    for g in pre-bash-guard pre-file-guard post-spec-guard post-test-silencer-guard subagent-decisions-guard; do
+      e=$(effective_of "$g")
+      case "$e" in
+        none\ *) UNDELIVERED="$UNDELIVERED $g" ;;
+        *) case " $FROM " in *" ${e%% *} "*) ;; *) FROM="${FROM:+$FROM, }${e%% *}" ;; esac ;;
+      esac
+    done
+    if [ -n "$UNDELIVERED" ]; then
+      add "  FAIL  hook delivery  the Codex runtime runs no enabled, trusted WellForge${UNDELIVERED} here   fix: enable the WellForge plugin and trust its hooks in /hooks (or run \$wf-setup --hooks and trust those), then restart the session"
+      FAILS=$((FAILS + 1))
+    else
+      add "  OK    hook delivery  the Codex runtime runs the security guards, enabled and trusted, from: $FROM"
+    fi
+  fi
+fi
 BAD=""
 TOTAL=0
 for g in pre-bash-guard pre-file-guard post-spec-guard; do
+  GD=$(GUARD_DIR "$g")
+  # On Codex a guard the runtime does not deliver is already a FAIL above (hook delivery);
+  # calling its script "missing" too would send the reader to reinstall what is not broken.
+  [ "$CODEX" = 1 ] && [ -z "$GD" ] && continue
   TOTAL=$((TOTAL + 1))
-  [ -f "$HOOKS/$g.sh" ] && [ -x "$HOOKS/$g.sh" ] || BAD="$BAD $g"
+  [ -n "$GD" ] && [ -f "$GD/$g.sh" ] && [ -x "$GD/$g.sh" ] || BAD="$BAD $g"
 done
-TOTAL=$((TOTAL + 1))
-[ "$HAVE_LIB" = 1 ] || BAD="$BAD lib/guard-input.sh"
-if [ -z "$BAD" ]; then
-  add "  OK    hook scripts   $TOTAL/$TOTAL security guards present and executable"
-else
-  add "  FAIL  hook scripts   missing or not executable:$BAD   fix: reinstall the WellForge plugin, then restart the session"
-  FAILS=$((FAILS + 1))
+if [ "$TOTAL" -gt 0 ] || [ "$CODEX" = 0 ]; then
+  TOTAL=$((TOTAL + 1))
+  [ "$HAVE_LIB" = 1 ] || BAD="$BAD lib/guard-input.sh"
+  if [ -z "$BAD" ]; then
+    add "  OK    hook scripts   $TOTAL/$TOTAL security guards present and executable"
+  else
+    add "  FAIL  hook scripts   missing or not executable:$BAD   fix: reinstall the WellForge plugin, then restart the session"
+    FAILS=$((FAILS + 1))
+  fi
+fi
+
+# ── 3b. the done gate's runtime (WellForge projects only) ─────────────────────
+# post-spec-guard runs forge-state.py from where IT is delivered; lib/guard-input.sh
+# wf_state_script resolves it (and verifies the Codex native package's copy against its
+# manifest). Missing or unverified, the done gate cannot run: unattended, refuse to start.
+# Codex only: the Claude Code plugin always ships forge-state.py beside its guards, and its
+# preflight output stays as it was.
+if [ "$IN_PROJECT" = 1 ] && [ "$CODEX" = 1 ]; then
+  SD=$(GUARD_DIR post-spec-guard)
+  if [ -z "$SD" ]; then
+    add "  FAIL  done gate      post-spec-guard is not delivered here, so forge-state.py never runs   fix: see the hook delivery line above"
+    FAILS=$((FAILS + 1))
+  elif [ "$HAVE_LIB" = 1 ] && [ -f "$SD/lib/guard-input.sh" ] && (
+         # shellcheck source=/dev/null
+         . "$SD/lib/guard-input.sh" 2>/dev/null && type wf_state_script >/dev/null 2>&1
+       ); then
+    # shellcheck source=/dev/null
+    STATE_OUT=$( . "$SD/lib/guard-input.sh" 2>/dev/null; wf_state_script "$SD"; rc=$?; printf '%s\n%s\n' "$rc" "${WF_STATE_PATH:-$WF_STATE_REASON}")
+    STATE_RC=${STATE_OUT%%$'\n'*}; STATE_WHAT=${STATE_OUT#*$'\n'}
+    if [ "$STATE_RC" = 0 ]; then
+      add "  OK    done gate      forge-state.py $STATE_WHAT"
+    else
+      add "  FAIL  done gate      $STATE_WHAT   fix: reinstall the WellForge plugin, then restart the session"
+      FAILS=$((FAILS + 1))
+    fi
+  else
+    add "  FAIL  done gate      the delivered guards ($SD) cannot locate a verified forge-state.py (their library has no wf_state_script: a WellForge plugin before 2.84.1)   fix: update the WellForge plugin, then restart the session"
+    FAILS=$((FAILS + 1))
+  fi
 fi
 add "  advisory: post-test-silencer-guard, subagent-decisions-guard stay advisory without jq"
 

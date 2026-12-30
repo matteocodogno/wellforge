@@ -34,7 +34,7 @@ Writes into `<project-dir>`:
 | `.codex/config.toml` | `.mcp.json` | `[mcp_servers.*]` inside a `# >>> wellforge` block; your own servers win on a name clash |
 | `.codex/hooks.json` + `.codex/wellforge/hooks/` | `hooks/scripts/` | the plugin's scripts behind [`hooks/run-hook.sh`](hooks/run-hook.sh); only entries that run that runner are replaced, yours are kept |
 | `.codex/wellforge/{scripts,config}/`, `eval-rubric.yml` | `scripts/`, `config/` | the deterministic layer (`forge-state.py` & co., via [`deterministic.py`](../deterministic.py)) and the evaluator's rubric |
-| `.codex/wellforge/scripts/guard-preflight.sh` | `scripts/guard-preflight.sh` | byte copy, Codex only: from there `../hooks/scripts` is the Codex hook dir, so `$wf-doctor` runs it (report and `--unattended`) and prints the verdict. Reads the project's hooks (`$wf-setup --hooks`) |
+| `.codex/wellforge/scripts/guard-preflight.sh` + `codex-hooks.py` | `scripts/guard-preflight.sh`, [`hooks/codex-hooks.py`](hooks/codex-hooks.py) | byte copies, Codex only: `$wf-doctor` runs the preflight (report and `--unattended`) and prints the verdict. It asks the **Codex runtime** (`codex app-server` → `hooks/list`, through `codex-hooks.py`) which WellForge hooks it runs here, enabled and trusted — the plugin's or the project's — and checks those scripts, plus the done gate's `forge-state.py` |
 | `AGENTS.md` | (generated) | a short `<!-- wellforge-codex -->` block: workflow, how to invoke, the agents, what the hooks enforce. Appended; the rest of the file is yours |
 
 Refs are translated: `/wellforge:x` → `$wf-x`, `wellforge:<agent>` → `wf-<agent>`.
@@ -78,9 +78,39 @@ behind, or was never set up.
 
 **Hooks caveat.** Codex documents plugin hooks for *manually installed desktop plugins*
 only. Where they do not run (`/hooks` does not list them), `$wf-setup --hooks` installs the
-same hooks into the project (`.codex/hooks.json` + `.codex/wellforge/hooks/`). When both
-are present the plugin's runner **steps aside**, so no guard runs twice and no subagent is
-traced twice; the project's copy is then refreshed on every `$wf-setup`.
+same hooks into the project (`.codex/hooks.json` + `.codex/wellforge/hooks/`); the project's
+copy is then refreshed on every `$wf-setup`.
+
+**When both are present (2.84.1).** The plugin's runner **never steps aside**. Up to 2.84.0
+it did whenever the project's `.codex/hooks.json` *mentioned* the project runner — but Codex
+does not load an untrusted project's hooks at all, so in exactly that case no guard ran.
+
+Now the **guards** (`pre-bash-guard`, `pre-file-guard`, `post-spec-guard`,
+`post-test-silencer-guard`, `subagent-decisions-guard`, and `stop-verify`, which blocks a turn)
+run in **both** copies, always: which
+hooks a session really runs also depends on a subdirectory's `.codex/config.toml`, launch
+flags (`--disable plugins`) and managed configuration, which nothing outside the session can
+see, so a guard that stepped aside on a cached answer could run zero times. Run twice, a
+guard refuses twice.
+
+Only the **informational** hooks (session start, lint, the subagent trace),
+where a second run is noise rather than protection, may step aside in the project's copy, on
+a **handoff record** that [`codex-hooks.py`](hooks/codex-hooks.py) writes after the Codex
+runtime reported the plugin's copy enabled and trusted: `$wf-setup --hooks` writes it and the
+plugin's SessionStart refreshes it. It lives outside the repository
+(`${XDG_STATE_HOME:-~/.local/state}/wellforge/codex-handoff/`, `0600`), and a fingerprint of
+the Codex config, the project's `.codex/config.toml` and the plugin's hook files (taken
+before and after asking) makes it stop counting the moment any of them changes. It is written
+only for a plugin runner that declares this protocol, never for 2.84.0's, and the preflight
+does not count a 2.84.0 plugin runner's guards as delivered (it steps aside for a project's
+hooks.json even when Codex does not load it). No record, a stale
+one, no `python3`: both copies run. The record caches a runtime answer: it is not a
+credential (a process running as you can write it, as it can your Codex config).
+
+`codex-hooks.py` asks the `codex` binary pinned by `WELLFORGE_CODEX_BIN`, else the first one
+on an absolute `PATH` entry outside the project, else the Codex app's: a binary inside the
+repository never answers for the runtime. It changes no configuration, but `codex
+app-server` opens Codex's own state files in `CODEX_HOME` while it answers.
 
 Don't mix the two modes in one project: the per-project generator also writes
 `.agents/skills/`, and Codex would list every WellForge skill twice (`$wf-setup` warns).
