@@ -119,7 +119,12 @@ generated from it — never edited by hand:
   Install WellForge from that marketplace, then in each project run `$wf-setup` (the
   plugin's onboarding skill): it copies the agent team, the scripts the `$wf-*` commands
   run and an `AGENTS.md` block into the project — commit them. Trust the hooks via
-  `/hooks`; if `/hooks` does not list them, run `$wf-setup --hooks`. Re-run `$wf-setup`
+  `/hooks`; if `/hooks` does not list them, run `$wf-setup --hooks`. With both installed,
+  every guard runs in both copies (it may run twice, never not at all); only the
+  informational hooks (session start, lint, subagent trace) step aside in the
+  project's copy, after the Codex runtime confirms the plugin's are enabled and trusted.
+  After a plugin update Codex shows the plugin's hooks as
+  changed: trust them again in `/hooks`. Re-run `$wf-setup`
   after every plugin update (the session start says when a project is behind). Commands
   are `$wf-spec`, `$wf-status`, … — see [`adapters/codex/`](../adapters/codex/README.md).
 - **Codex without the plugin, OpenCode, GitHub Copilot (VS Code)** — generate the files

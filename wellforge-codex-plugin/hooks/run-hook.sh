@@ -105,15 +105,38 @@ cd "$ROOT" || exit 0
 
 # ── plugin install vs project install ───────────────────────────────────────────────────
 # The same runner ships in the Codex plugin (hooks/) and in a project (.codex/wellforge/
-# hooks/). A project with both would run every guard twice and record every subagent twice
-# in its traces, so the plugin's copy steps aside when the project wires its own: that one
-# is pinned to the project's release and is what `$wf-setup --hooks` installed on purpose.
+# hooks/, `$wf-setup --hooks`). Up to 2.84.0 the PLUGIN copy stepped aside whenever the
+# project's .codex/hooks.json mentioned the project runner — but Codex does not load an
+# untrusted project's hooks at all, so in exactly that case no guard ran. A file's presence is
+# not an active, trusted registration.
+#
+# Now the plugin's copy NEVER steps aside, and neither copy ever hands off a GUARD
+# (pre-bash-guard, pre-file-guard, post-spec-guard, post-test-silencer-guard,
+# subagent-decisions-guard, and stop-verify, which blocks a turn): which hooks a session really runs also depends on a subdirectory's
+# .codex/config.toml, launch flags and managed configuration, which no record can see, so a
+# guard that steps aside on a record could run zero times. Run twice, a guard refuses twice.
+#
+# Only the informational hooks (session-start, post-lint, trace-subagent), where a
+# second run is noise rather than protection, may step aside in the PROJECT copy, and only when
+# codex-hooks.py finds a handoff record (outside the repository, written after asking the Codex
+# runtime) saying the plugin's copy is enabled and trusted, with nothing it rested on changed
+# since. Anything else (no record, a stale one, no python3, no helper) and both copies run.
+#
+# codex-hooks.py writes a record only for a plugin runner carrying the protocol line below: a
+# 2.84.0 plugin runner steps aside on hooks.json alone, so a newer project copy stepping aside
+# for it would leave neither running.
+# wellforge-codex-handoff: plugin-never-steps-aside v1
+export WELLFORGE_SESSION_CWD="$CWD"
 PLUGIN_COPY=0
 [ "$(cd "$HERE" && pwd -P)" != "$ROOT/.codex/wellforge/hooks" ] && PLUGIN_COPY=1
-if [ "$PLUGIN_COPY" = 1 ] && [ -f "$ROOT/.codex/hooks.json" ] &&
-   grep -qF ".codex/wellforge/hooks/run-hook.sh" "$ROOT/.codex/hooks.json"; then
-  exit 0
-fi
+case "$HOOK" in
+  pre-bash-guard | pre-file-guard | post-spec-guard | post-test-silencer-guard | subagent-decisions-guard | stop-verify) ;;
+  *)
+    if [ "$PLUGIN_COPY" = 0 ] && [ -f "$HERE/codex-hooks.py" ] &&
+       python3 -I "$HERE/codex-hooks.py" check --root "$ROOT" --hook "$HOOK" >/dev/null 2>&1; then
+      exit 0
+    fi ;;
+esac
 
 # ── no parser at all (neither jq nor a working python3) ─────────────────────────────────
 # The runner cannot read the payload, so it cannot split an apply_patch into paths.
@@ -135,12 +158,14 @@ if [ "$WF_PARSER" = none ]; then
   esac
 fi
 
-# ── plugin install vs project install ───────────────────────────────────────────────────
-# The same runner ships in the Codex plugin (hooks/) and in a project (.codex/wellforge/
-# hooks/). A project with both would run every guard twice and record every subagent twice
-# in its traces, so the plugin's copy steps aside when the project wires its own (above):
-# that one is pinned to the project's release and is what `$wf-setup --hooks` installed.
+# ── the plugin's session start ──────────────────────────────────────────────────────────
+# Where the project ALSO wires its own hooks, refresh the handoff record from the runtime, so
+# that after a plugin update, a trust change or a config edit the project's copies step aside
+# again only once the plugin's are verified (until then both run). Never blocks the session.
 if [ "$PLUGIN_COPY" = 1 ] && [ "$HOOK" = "session-start" ]; then
+  if [ -f "$ROOT/.codex/wellforge/hooks/run-hook.sh" ] && [ -f "$HERE/codex-hooks.py" ]; then
+    python3 -I "$HERE/codex-hooks.py" record --root "$ROOT" --quiet >/dev/null 2>&1 || true
+  fi
   printf '%s' "$INPUT" | "${BASH:-/bin/bash}" "$SCRIPT"
   rc=$?
   # Plain stdout here becomes session context: the one place a project that the plugin

@@ -69,10 +69,14 @@ bash "$WF/scripts/guard-preflight.sh"
 bash "$WF/scripts/guard-preflight.sh" --unattended; echo "exit $?"
 ```
 
-It reads the hook scripts in `$WF/hooks/scripts`, which exist when the hooks are
-installed in this project (`$wf-setup --hooks`). If the `hook scripts` line FAILs only
-because that directory is absent and the hooks come from the plugin, say so; do not
-call it a broken guard.
+On Codex it asks the Codex runtime (`codex app-server`, through
+`$WF/scripts/codex-hooks.py`) which WellForge hooks it would run here, and checks those:
+the plugin's own when they are enabled and trusted, else the project's (`$wf-setup
+--hooks`) when the project and its hooks are trusted. The `hook delivery` line names
+the source. A FAIL there means no trusted, enabled copy of that guard runs in this
+project, or the runtime could not be asked: report it as a broken guard, with its fix.
+In a WellForge project the `done gate` line checks that the delivered post-spec-guard
+can run a verified `forge-state.py`.
 
 Then say the verdict in one sentence, in these words: **"an unattended launch on this
 machine would be allowed"** (exit 0, every security prerequisite met) or **"would be

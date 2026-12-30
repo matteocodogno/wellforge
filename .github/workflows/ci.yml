@@ -1377,6 +1377,9 @@ jobs:
       - run: python3 scripts/tests/pilot-evidence.test.py
       # WF-003: docs/RELEASING.md pinned against the repo (six mutated copies must fail).
       - run: python3 scripts/tests/releasing-doc.test.py
+      # Issue #11: a release-tag push from a linked worktree must not let check-all's scratch
+      # repositories write into the real repo (git hands hooks an absolute GIT_DIR there).
+      - run: python3 scripts/tests/git-hook-isolation.test.py
       # WF-005: the harness capability contract (adapters/contract/). The schema validator must
       # fail on a keyword it does not implement, all 23 capabilities must be stated, and a value
       # cannot be native/emulated/verified without its reference or evidence (stdlib only).
@@ -1813,6 +1816,13 @@ jobs:
       # Codex users would get the old release under the new version. Regenerates it and
       # diffs, then drives wf-setup's installer and the plugin's own hook wiring.
       - run: uv run --with pyyaml python scripts/tests/codex-plugin.test.py
+      # 2.84.1: the plugin/project hook handoff and the effective-guard preflight, against a
+      # fake `codex app-server` (no Codex on the runner): the plugin's guards never step aside
+      # on a file's say-so, and a native install passes preflight without project hooks.
+      - run: python3 scripts/tests/codex-handoff.test.py
+      # 2.84.1: the native package's post-spec-guard runs a done gate verified against the
+      # generator's digest manifest (tampered, symlinked or manifest-less runtimes refused).
+      - run: uv run --with pyyaml python scripts/tests/codex-native-done-gate.test.py
       # The placeholder-sha rule a CLI release depends on. It shipped in 61dcca6 with a
       # comment in the `formula` job saying this suite "pins both halves" — and no line
       # here running it, so only `check-all.sh` on a developer's machine ever did.

@@ -406,6 +406,19 @@ def ship_hook_scripts(plugin, hd):
     runner = os.path.join(hd, "run-hook.sh")
     shutil.copyfile(os.path.join(HERE, "hooks", "run-hook.sh"), runner)
     os.chmod(runner, 0o755)
+    # Asks the Codex runtime which WellForge hooks it really runs (the plugin/project handoff,
+    # and guard-preflight's effective guards). Run with python3, never executed directly.
+    shutil.copyfile(os.path.join(HERE, "hooks", HOOKS_HELPER), os.path.join(hd, HOOKS_HELPER))
+
+
+HOOKS_HELPER = "codex-hooks.py"
+
+
+def ship_hooks_helper(runtime):
+    """guard-preflight.sh (scripts/) finds the helper beside itself: a project without
+    `$wf-setup --hooks` has no .codex/wellforge/hooks/, and the preflight still has to ask."""
+    shutil.copyfile(os.path.join(HERE, "hooks", HOOKS_HELPER),
+                    os.path.join(runtime, "scripts", HOOKS_HELPER))
 
 
 STATE_MANIFEST = os.path.join("scripts", "lib", "forge-state.sha256")
@@ -643,6 +656,7 @@ def gen_package(plugin, pkg, models, effort, meta):
     payload = os.path.join(setup, "project")
     a = gen_agents(plugin, payload, models, effort)
     deterministic.ship(plugin, payload, ROOT_REL, (deterministic.PREFLIGHT,))
+    ship_hooks_helper(os.path.join(payload, ROOT_REL))
     gen_rubric(plugin, payload)
     write_version(payload, meta["version"])
     # `$wf-setup --hooks` only: the hooks.json entries for a project that cannot run the
@@ -760,6 +774,7 @@ def main():
 
     gen_rubric(args.plugin, args.out)
     deterministic.ship(args.plugin, args.out, ROOT_REL, (deterministic.PREFLIGHT,))
+    ship_hooks_helper(os.path.join(args.out, ROOT_REL))
     write_version(args.out, meta["version"])
     a = gen_agents(args.plugin, args.out, models, effort)
     skills_dir = os.path.join(args.out, SKILLS_REL)

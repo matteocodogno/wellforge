@@ -32,6 +32,27 @@ between "nothing to do" and "nobody wrote it down".
 
 ---
 
+## 2.84.1 — stabilization: hook isolation and the Codex guard handoff
+
+**Codex projects: re-run `$wf-setup`, and trust the plugin's hooks again. Claude Code projects: nothing.**
+- **Codex — re-run `$wf-setup`** (add `--hooks` where the project already has project hooks; they are refreshed
+  either way). It adds `.codex/wellforge/scripts/codex-hooks.py`, which `$wf-doctor`'s preflight now uses to ask the
+  Codex runtime which guards it runs, and, with project hooks, `.codex/wellforge/hooks/codex-hooks.py` plus the
+  handoff record (outside the repository). Commit what it writes. Until then the 2.84.0 project files stay
+  consistent: an older project copy never steps aside, so plugin and project guards both run.
+- **Codex — trust the plugin's hooks again in `/hooks`.** Its hook files changed, so Codex lists them as modified
+  and does not run them until they are reviewed. The preflight says so (`hook delivery` FAIL; refused unattended),
+  and it now requires all five guards delivered, `post-test-silencer-guard` and `subagent-decisions-guard` included.
+- **Codex — behaviour change.** The plugin's hooks no longer step aside because `.codex/hooks.json` mentions the
+  project runner. With plugin and project hooks both installed, every guard now runs in both copies (a refusal can
+  be reported twice); only the informational hooks (session start, lint, subagent trace) step aside in
+  the project's copy, on a verified handoff (`$wf-setup --hooks`, or the next session start).
+- **Codex native — the done gate runs.** The native package's post-spec-guard now finds a verified `forge-state.py`;
+  on 2.84.0 every `status: done` edit was reported "not verified" (advisory interactively). Nothing to do.
+- **Repository contributors:** `gates/hooks/pre-push` and `scripts/check-all.sh` clear git's repo-local environment,
+  so a release tag can be pushed from a linked worktree without the self-tests writing into the real repository
+  (issue #11). `scripts/setup-git-policy.sh` links the hooks; nothing to re-run.
+
 ## 2.84.0 — controlled egress (WF-008C)
 
 **Nothing to run in a project; one node-level change an administrator must absorb.** (specs/20261211-controlled-egress)
