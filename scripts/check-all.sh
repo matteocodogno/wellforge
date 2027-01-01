@@ -198,6 +198,7 @@ py_tests=(wellforge-plugin/scripts/tests/*.test.py gates/scripts/tests/*.test.py
 # adapters/contract/ mean something, so a deleted or renamed one must not shrink the sweep quietly.
 [ -f scripts/tests/harness-contract.test.py ] \
   || { skip "harness-contract.test.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
+[ -f scripts/tests/trust-contract.test.py ] || { skip "trust-contract.test.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
 [ -f scripts/harness-contract.py ] \
   || { skip "harness-contract.py" "missing — did the layout move?"; FAILED=$((FAILED + 1)); }
 [ -f scripts/tests/harness-runtime.test.py ] \
