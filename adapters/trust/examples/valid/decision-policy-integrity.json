@@ -1,0 +1,28 @@
+{
+  "schema": "decision.schema.json#/$defs/decision",
+  "description": "The policy digest does not match its manifest: the policy reference is unverified (no id, version or digest), one unclassified effect with the policy code, deny when unattended.",
+  "mode": {
+    "session_mode": "unattended",
+    "harness": "claude-code"
+  },
+  "instance": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "state": "unverified"
+    },
+    "decision": "deny",
+    "effects": [
+      {
+        "class": "unclassified",
+        "target": "policy",
+        "decision": "deny",
+        "reason_code": "TB-POLICY-INTEGRITY",
+        "authorization_source": "none"
+      }
+    ],
+    "reason_codes": [
+      "TB-POLICY-INTEGRITY"
+    ],
+    "trust_class": "claim"
+  }
+}

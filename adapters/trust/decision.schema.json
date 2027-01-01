@@ -29,6 +29,39 @@
         "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
       }
     },
+    "decision_policy_ref": {
+      "type": "object",
+      "description": "The policy a decision was made under. Verified (`state` absent or `verified`): id, version and digest, as in a request. Unverified (`state: unverified`): the policy could not be verified (TB-POLICY-*), so it names no id, version or digest; the decision then fails closed.",
+      "additionalProperties": false,
+      "properties": {
+        "state": {"enum": ["verified", "unverified"]},
+        "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{2,63}$"},
+        "version": {"$ref": "#/$defs/semver"},
+        "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["state"],
+            "properties": {"state": {"const": "unverified"}}
+          },
+          "then": {
+            "description": "policy-ref-state-shape: an unverified reference carries nothing but its state; a digest of an unverified policy would be a claim of a verification that did not happen.",
+            "additionalProperties": false,
+            "properties": {"state": {"const": "unverified"}}
+          }
+        },
+        {
+          "if": {
+            "properties": {"state": {"const": "verified"}}
+          },
+          "then": {
+            "description": "policy-ref-state-shape: a verified reference (state absent or verified) names id, version and digest. The condition is also true when state is absent.",
+            "required": ["id", "version", "digest"]
+          }
+        }
+      ]
+    },
     "agent": {
       "type": "object",
       "additionalProperties": false,
@@ -98,14 +131,28 @@
         "reason_code": {"$ref": "#/$defs/reason_code"},
         "authorization_source": {"enum": ["none", "operator-config", "resolver"]}
       },
-      "if": {
-        "required": ["decision"],
-        "properties": {"decision": {"enum": ["ask", "deny"]}}
-      },
-      "then": {
-        "description": "Every non-allow effect carries its reason code.",
-        "required": ["reason_code"]
-      }
+      "allOf": [
+        {
+          "if": {
+            "required": ["decision"],
+            "properties": {"decision": {"enum": ["ask", "deny"]}}
+          },
+          "then": {
+            "description": "non-allow-needs-reason-code: every non-allow effect carries its reason code.",
+            "required": ["reason_code"]
+          }
+        },
+        {
+          "if": {
+            "required": ["class"],
+            "properties": {"class": {"const": "unclassified"}}
+          },
+          "then": {
+            "description": "unclassified-never-allow: an effect that could not be classified fails closed (WF-002 degraded contract); it is never allowed. Its ask-or-deny outcome by mode is a semantic rule.",
+            "properties": {"decision": {"enum": ["ask", "deny"]}}
+          }
+        }
+      ]
     },
     "decision": {
       "type": "object",
@@ -113,11 +160,14 @@
       "required": ["contract_version", "policy_ref", "decision", "effects", "reason_codes", "trust_class"],
       "properties": {
         "contract_version": {"$ref": "#/$defs/semver"},
-        "policy_ref": {"$ref": "#/$defs/policy_ref"},
+        "policy_ref": {"$ref": "#/$defs/decision_policy_ref"},
         "decision": {"$ref": "#/$defs/decision_value"},
         "effects": {"type": "array", "items": {"$ref": "#/$defs/effect"}},
         "reason_codes": {"type": "array", "items": {"$ref": "#/$defs/reason_code"}},
-        "trust_class": {"enum": ["untrusted", "claim", "trusted"]}
+        "trust_class": {
+          "enum": ["untrusted", "claim"],
+          "description": "decision-not-trusted: a decision record is never `trusted`. It is a claim when it lives in a worker-writable place (every node WF-004 knows) and untrusted when it arrived from anywhere else; it is never evidence."
+        }
       }
     },
     "authorization_query": {

@@ -1,0 +1,18 @@
+{
+  "schema": "decision.schema.json#/$defs/decision",
+  "description": "An unverified policy with an allow decision: a policy that cannot be verified never allows.",
+  "breaks": {
+    "rule": "policy-failure-representation",
+    "enforced_by": "semantic"
+  },
+  "instance": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "state": "unverified"
+    },
+    "decision": "allow",
+    "effects": [],
+    "reason_codes": [],
+    "trust_class": "claim"
+  }
+}

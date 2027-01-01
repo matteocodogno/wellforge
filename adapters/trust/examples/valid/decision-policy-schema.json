@@ -1,0 +1,28 @@
+{
+  "schema": "decision.schema.json#/$defs/decision",
+  "description": "The policy fails its schema, interactive on Claude Code: ask (the WF-002 degraded outcome), never allow.",
+  "mode": {
+    "session_mode": "interactive",
+    "harness": "claude-code"
+  },
+  "instance": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "state": "unverified"
+    },
+    "decision": "ask",
+    "effects": [
+      {
+        "class": "unclassified",
+        "target": "policy",
+        "decision": "ask",
+        "reason_code": "TB-POLICY-SCHEMA",
+        "authorization_source": "none"
+      }
+    ],
+    "reason_codes": [
+      "TB-POLICY-SCHEMA"
+    ],
+    "trust_class": "claim"
+  }
+}

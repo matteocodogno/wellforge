@@ -1,0 +1,29 @@
+{
+  "schema": "decision.schema.json#/$defs/decision",
+  "description": "A verified policy reference (no state) with no digest.",
+  "breaks": {
+    "rule": "policy-ref-state-shape",
+    "enforced_by": "schema"
+  },
+  "instance": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0"
+    },
+    "decision": "deny",
+    "effects": [
+      {
+        "class": "remote-write",
+        "target": "origin:refs/heads/feat/x",
+        "decision": "deny",
+        "reason_code": "TB-AUTH-MISSING",
+        "authorization_source": "none"
+      }
+    ],
+    "reason_codes": [
+      "TB-AUTH-MISSING"
+    ],
+    "trust_class": "claim"
+  }
+}

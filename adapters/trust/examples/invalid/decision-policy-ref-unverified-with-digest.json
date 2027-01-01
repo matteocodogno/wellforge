@@ -1,0 +1,31 @@
+{
+  "schema": "decision.schema.json#/$defs/decision",
+  "description": "An unverified policy reference that still carries a digest: it would claim a verification that did not happen.",
+  "breaks": {
+    "rule": "policy-ref-state-shape",
+    "enforced_by": "schema"
+  },
+  "instance": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "state": "unverified"
+    },
+    "decision": "deny",
+    "effects": [
+      {
+        "class": "unclassified",
+        "target": "policy",
+        "decision": "deny",
+        "reason_code": "TB-POLICY-INTEGRITY",
+        "authorization_source": "none"
+      }
+    ],
+    "reason_codes": [
+      "TB-POLICY-INTEGRITY"
+    ],
+    "trust_class": "claim"
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "schema": "decision.schema.json#/$defs/decision",
+  "description": "A TB-POLICY-* code under a verified policy reference: a policy failure is recorded with an unverified reference.",
+  "breaks": {
+    "rule": "policy-failure-representation",
+    "enforced_by": "semantic"
+  },
+  "mode": {
+    "session_mode": "unattended",
+    "harness": "claude-code"
+  },
+  "instance": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "decision": "deny",
+    "effects": [
+      {
+        "class": "unclassified",
+        "target": "policy",
+        "decision": "deny",
+        "reason_code": "TB-POLICY-SCHEMA",
+        "authorization_source": "none"
+      }
+    ],
+    "reason_codes": [
+      "TB-POLICY-SCHEMA"
+    ],
+    "trust_class": "claim"
+  }
+}
