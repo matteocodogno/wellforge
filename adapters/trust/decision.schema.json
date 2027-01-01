@@ -129,7 +129,20 @@
         "target": {"$ref": "#/$defs/target"},
         "decision": {"$ref": "#/$defs/decision_value"},
         "reason_code": {"$ref": "#/$defs/reason_code"},
-        "authorization_source": {"enum": ["none", "operator-config", "resolver"]}
+        "authorization_source": {"enum": ["none", "operator-config", "resolver"]},
+        "requires_identity": {
+          "type": "boolean",
+          "description": "True exactly when the profile governing the call has requires_identity (a role-dependent privilege guarantee, AC-4.5): the authorization of this effect cannot be established without a verified agent identity. Absent means false."
+        },
+        "capability_state": {
+          "enum": ["enforced", "disabled_verified", "unsupported", "unknown", "degraded"],
+          "description": "The state, in the request's execution context, of the mandatory capability this effect depends on (vocabulary capability_states). Absent means not stated, which never satisfies an unattended allow."
+        },
+        "alternative_profile": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,63}$",
+          "description": "The explicitly approved alternative profile that provides the enforcement an identity-dependent effect needs when identity is not established (OD-1). Never a silent downgrade: it is named, and its capability is enforced."
+        }
       },
       "allOf": [
         {
@@ -150,6 +163,143 @@
           "then": {
             "description": "unclassified-never-allow: an effect that could not be classified fails closed (WF-002 degraded contract); it is never allowed. Its ask-or-deny outcome by mode is a semantic rule.",
             "properties": {"decision": {"enum": ["ask", "deny"]}}
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "reason_code"
+            ],
+            "properties": {
+              "reason_code": {
+                "enum": [
+                  "TB-IDENTITY-REQUIRED",
+                  "TB-IDENTITY-UNVERIFIED-VERSION"
+                ]
+              }
+            }
+          },
+          "then": {
+            "description": "identity-code-denies: an effect refused for a missing identity guarantee is denied in every mode; operator consent or an ask cannot establish the guarantee (OD-1).",
+            "properties": {
+              "decision": {
+                "const": "deny"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "capability_state"
+            ],
+            "properties": {
+              "capability_state": {
+                "const": "unsupported"
+              }
+            }
+          },
+          "then": {
+            "description": "capability-not-established-refuses: a mandatory capability that is unsupported is never allowed and carries TB-CAPABILITY-UNSUPPORTED (EC-1). An unattended ask is refused by no-ask-unattended, so unattended it is deny.",
+            "required": [
+              "reason_code"
+            ],
+            "properties": {
+              "decision": {
+                "enum": [
+                  "ask",
+                  "deny"
+                ]
+              },
+              "reason_code": {
+                "const": "TB-CAPABILITY-UNSUPPORTED"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "capability_state"
+            ],
+            "properties": {
+              "capability_state": {
+                "const": "unknown"
+              }
+            }
+          },
+          "then": {
+            "description": "capability-not-established-refuses: unknown is never allowed and carries TB-CAPABILITY-UNKNOWN.",
+            "required": [
+              "reason_code"
+            ],
+            "properties": {
+              "decision": {
+                "enum": [
+                  "ask",
+                  "deny"
+                ]
+              },
+              "reason_code": {
+                "const": "TB-CAPABILITY-UNKNOWN"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "capability_state"
+            ],
+            "properties": {
+              "capability_state": {
+                "const": "degraded"
+              }
+            }
+          },
+          "then": {
+            "description": "capability-not-established-refuses: degraded is never allowed and carries TB-CAPABILITY-DEGRADED.",
+            "required": [
+              "reason_code"
+            ],
+            "properties": {
+              "decision": {
+                "enum": [
+                  "ask",
+                  "deny"
+                ]
+              },
+              "reason_code": {
+                "const": "TB-CAPABILITY-DEGRADED"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "class",
+              "decision"
+            ],
+            "properties": {
+              "class": {
+                "const": "remote-write"
+              },
+              "decision": {
+                "const": "allow"
+              }
+            }
+          },
+          "then": {
+            "description": "remote-write-allow-needs-authorization: a remote write is allowed only by an explicit authorization (operator-config or a resolver) naming remote-write; never inferred from an allowlisted network destination (EC-1).",
+            "properties": {
+              "authorization_source": {
+                "enum": [
+                  "operator-config",
+                  "resolver"
+                ]
+              }
+            }
           }
         }
       ]

@@ -1,0 +1,53 @@
+{
+  "schema": "decision.schema.json#/$defs/decision",
+  "description": "OD-1 exception: an explicitly approved alternative profile provides the enforcement (capability enforced) in this context, so the effect is decided on its merits (ask, AC-2.3). The profile is named: no silent downgrade.",
+  "request": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "context": {
+      "harness": "claude-code",
+      "harness_version": "2.1.347",
+      "launch_config_class": "prompt-session-default",
+      "session_mode": "interactive",
+      "execution_profile": "prompt-session",
+      "agent": {
+        "identity_state": "not_established"
+      }
+    },
+    "call": {
+      "tool": "Bash",
+      "input": {
+        "command": "git push origin feat/x"
+      }
+    }
+  },
+  "instance": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "decision": "ask",
+    "effects": [
+      {
+        "class": "remote-write",
+        "target": "origin:refs/heads/feat/x",
+        "decision": "ask",
+        "reason_code": "TB-AUTH-MISSING",
+        "authorization_source": "none",
+        "requires_identity": true,
+        "capability_state": "enforced",
+        "alternative_profile": "container-sandbox"
+      }
+    ],
+    "reason_codes": [
+      "TB-AUTH-MISSING"
+    ],
+    "trust_class": "claim"
+  }
+}

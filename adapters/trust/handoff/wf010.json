@@ -46,7 +46,9 @@
   ],
   "unknown_capabilities": [
     {"capability": "mcp-call", "context": "codex/*", "settled_by": "S7 Codex smoke"},
-    {"capability": "agent_identity", "context": "codex/*", "settled_by": "S7 Codex smoke"}
+    {"capability": "agent_identity", "context": "codex/*", "settled_by": "S7 Codex smoke"},
+    {"capability": "delegation_inheritance", "context": "claude-code/*", "settled_by": "S7 Claude Code smoke"},
+    {"capability": "delegation_inheritance", "context": "codex/*", "settled_by": "S7 Codex smoke"}
   ],
   "non_goals": [
     "launcher flags incl. skipDangerousModePermissionPrompt (WF-010)",

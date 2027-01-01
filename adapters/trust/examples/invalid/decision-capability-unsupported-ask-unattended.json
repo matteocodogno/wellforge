@@ -1,0 +1,58 @@
+{
+  "schema": "decision.schema.json#/$defs/decision",
+  "description": "An unsupported mandatory capability asked in an unattended session: unattended refuses, it does not ask.",
+  "breaks": {
+    "rule": "no-ask-unattended",
+    "enforced_by": "semantic"
+  },
+  "request": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "context": {
+      "harness": "claude-code",
+      "harness_version": "2.1.347",
+      "launch_config_class": "prompt-session-default",
+      "session_mode": "unattended",
+      "execution_profile": "runner-host",
+      "agent": {
+        "identity_state": "verified",
+        "agent_type": "wellforge:backend-dev",
+        "profile": "builder"
+      },
+      "parent_profile": "orchestrator"
+    },
+    "call": {
+      "tool": "Bash",
+      "input": {
+        "command": "git push origin feat/x"
+      }
+    }
+  },
+  "instance": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "decision": "ask",
+    "effects": [
+      {
+        "class": "remote-write",
+        "target": "origin:refs/heads/feat/x",
+        "decision": "ask",
+        "reason_code": "TB-CAPABILITY-UNSUPPORTED",
+        "authorization_source": "none",
+        "capability_state": "unsupported"
+      }
+    ],
+    "reason_codes": [
+      "TB-CAPABILITY-UNSUPPORTED"
+    ],
+    "trust_class": "claim"
+  }
+}

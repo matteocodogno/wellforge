@@ -38,10 +38,14 @@
           "Read",
           "Grep",
           "Agent",
-          "Task"
+          "Task",
+          "Edit",
+          "Write",
+          "Bash"
         ],
         "effects": [
-          "delegation"
+          "delegation",
+          "secret-read"
         ],
         "mcp": [],
         "delegates_to": [

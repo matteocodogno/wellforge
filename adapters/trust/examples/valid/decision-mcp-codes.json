@@ -1,0 +1,77 @@
+{
+  "schema": "decision.schema.json#/$defs/decision",
+  "description": "MCP refusals, each with its own code: server, tool and target not allowed, and configured servers that cannot be verified against the allowlist (OD-2; unattended refuses).",
+  "request": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "context": {
+      "harness": "claude-code",
+      "harness_version": "2.1.347",
+      "launch_config_class": "prompt-session-default",
+      "session_mode": "unattended",
+      "execution_profile": "prompt-session",
+      "agent": {
+        "identity_state": "verified",
+        "agent_type": "wellforge:backend-dev",
+        "profile": "builder"
+      },
+      "parent_profile": "orchestrator"
+    },
+    "call": {
+      "tool": "mcp__context-hub__chub_get",
+      "input": {
+        "id": "x"
+      }
+    }
+  },
+  "instance": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "decision": "deny",
+    "effects": [
+      {
+        "class": "mcp-call",
+        "target": "unlisted-server/tool",
+        "decision": "deny",
+        "reason_code": "TB-MCP-SERVER-NOT-ALLOWED",
+        "authorization_source": "none"
+      },
+      {
+        "class": "mcp-call",
+        "target": "context-hub/chub_annotate",
+        "decision": "deny",
+        "reason_code": "TB-MCP-TOOL-NOT-ALLOWED",
+        "authorization_source": "none"
+      },
+      {
+        "class": "mcp-call",
+        "target": "context-hub/chub_get:loopback",
+        "decision": "deny",
+        "reason_code": "TB-MCP-TARGET-NOT-ALLOWED",
+        "authorization_source": "none"
+      },
+      {
+        "class": "mcp-call",
+        "target": "context-hub/chub_get:unverified",
+        "decision": "deny",
+        "reason_code": "TB-MCP-UNVERIFIED",
+        "authorization_source": "none"
+      }
+    ],
+    "reason_codes": [
+      "TB-MCP-SERVER-NOT-ALLOWED",
+      "TB-MCP-TOOL-NOT-ALLOWED",
+      "TB-MCP-TARGET-NOT-ALLOWED",
+      "TB-MCP-UNVERIFIED"
+    ],
+    "trust_class": "claim"
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "schema": "decision.schema.json#/$defs/decision",
+  "description": "OD-1 violated: identity not established, the effect requires it, and it is allowed on an operator authorization.",
+  "breaks": {
+    "rule": "identity-required-is-denied",
+    "enforced_by": "semantic"
+  },
+  "request": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "context": {
+      "harness": "claude-code",
+      "harness_version": "2.1.347",
+      "launch_config_class": "prompt-session-default",
+      "session_mode": "interactive",
+      "execution_profile": "prompt-session",
+      "agent": {
+        "identity_state": "not_established"
+      }
+    },
+    "call": {
+      "tool": "mcp__context-hub__chub_get",
+      "input": {
+        "id": "x"
+      }
+    }
+  },
+  "instance": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "decision": "allow",
+    "effects": [
+      {
+        "class": "mcp-call",
+        "target": "context-hub/chub_get",
+        "decision": "allow",
+        "authorization_source": "operator-config",
+        "requires_identity": true
+      }
+    ],
+    "reason_codes": [],
+    "trust_class": "claim"
+  }
+}

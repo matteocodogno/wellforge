@@ -29,7 +29,7 @@ describes what a harness can do, this one what an execution profile on a node ma
 | `vocabulary.json` | Closed enumerations: effect classes, decisions and their order, session modes, harnesses, execution profiles, identity states, capability states, enforcement levels, test levels and outcomes, trust classes, the origin-to-class map, matrix capabilities, authorization sources. |
 | `trust-policy.schema.json` | Shape of the trusted policy instance (`wellforge.trust-policy/0.1`). |
 | `decision.schema.json` | `$defs`: `request`, `decision`, `authorization_query`, `authorization_answer` (plus shared parts). |
-| `reason-codes.json` | The append-only ledger of stable `TB-*` reason codes. |
+| `reason-codes.json` | The append-only ledger of stable `TB-*` reason codes, with `applies_to`: the effect classes each code may be the reason of. |
 | `versions.json` | Version ledger: the codes added or retired per version, each with a hash of its meaning. |
 | `handoff/wf010.json` | The machine-readable handoff for WF-010. |
 | `examples/valid/*.json`, `examples/invalid/*.json` | One example file per valid shape, one per rule (see "Examples"). |
@@ -137,20 +137,50 @@ carries `decision`, the `effects` it is made of, `reason_codes` and `trust_class
   `unclassified` effect with target `unparseable`, and the consumer keeps the session mode and
   harness it knew (the examples carry it as `mode` beside the record) to prove the degraded
   outcome. A consumer always keeps the request, or the mode, next to the decision it checks.
-- A call whose authorization depends on a role-dependent guarantee while the agent identity is
-  `not_established` is `deny` (`TB-IDENTITY-REQUIRED`) in every mode, never `ask`. Identity is
-  `verified` only when `(harness, harness_version, launch_config_class)` matches a row of the
-  policy's `verified_behaviours`; a missing `agent_type` is `not_established`, never the main
-  thread.
-- A delegation (`Agent`, `Task`) is decided on the requested profile: it must be a subset of the
-  caller's (`TB-DELEGATION-WIDENS`), and an unknown one is refused
-  (`TB-DELEGATION-UNKNOWN-PROFILE`).
-- Controlled network egress and remote-write authorization are distinct guarantees: a network
-  destination allowlist does not authorize a write, and a mandatory guarantee that cannot be
-  established is reported `unsupported` and the affected unattended profile refuses.
+- **Identity and OD-1.** Identity is `verified` only when
+  `(harness, harness_version, launch_config_class)` matches a row of the policy's
+  `verified_behaviours`; a missing `agent_type` is `not_established`, never the main thread.
+  "Role-dependent privilege guarantee" (AC-4.5) means, in this contract, the policy field
+  `profile.requires_identity`: an effect is **identity-dependent** (`requires_identity: true` on
+  the effect) exactly when the profile governing the call has `requires_identity: true`. When
+  identity is `not_established` and an effect is identity-dependent, that effect is `deny` in
+  **every** session mode, with `TB-IDENTITY-REQUIRED` (or `TB-IDENTITY-UNVERIFIED-VERSION` when
+  the cause is that no `verified_behaviours` row matches). An ask or an operator authorization
+  cannot establish a guarantee (`identity-required-is-denied`, `identity-code-denies`). The OD-1
+  ask branch: an effect that can be authorized independently of the missing guarantee
+  (`requires_identity` false or absent) is decided as if identity were irrelevant to it: AC-2.3,
+  `ask` when interactive, `deny` when unattended. The one exception is an explicitly approved
+  alternative profile: it is named on the effect (`alternative_profile`, a profile the policy
+  approves for that context) and its capability state is `enforced`
+  (`alternative-profile-needs-enforcement`); the effect is then decided on its merits. Nothing
+  is downgraded silently: without that named profile the effect is denied, and a profile
+  narrower than the session's is reported degraded by the preflight, never applied quietly.
+- **Delegation** (`Agent`, `Task`) is decided on the requested profile R against the caller's
+  profile C. R is a **subset** of C when, in the policy's `profiles`: R's `tools`, `effects`,
+  `mcp` and `delegates_to` are each contained in C's, and R has `requires_identity: true` whenever C
+  has (a delegation never drops an identity requirement). Subset is transitive, so no chain of
+  delegations reaches a profile wider than its root. A wider R is refused
+  (`TB-DELEGATION-WIDENS`), a profile or agent type the policy does not define is refused
+  (`TB-DELEGATION-UNKNOWN-PROFILE`), and a policy whose `delegates_to` edge names a profile that is
+  not a subset of the delegating one is invalid (`delegation-edges-are-subsets`).
+- **Capability state and EC-1.** An effect may state `capability_state`, the state (vocabulary
+  `capability_states`) of the mandatory capability it depends on in the request's execution
+  context. `unsupported`, `unknown` and `degraded` never satisfy the contract: the effect is
+  never `allow`, carries the matching code (`TB-CAPABILITY-UNSUPPORTED`, `-UNKNOWN`, `-DEGRADED`),
+  and unattended it is `deny` because no ask exists there (`capability-not-established-refuses`,
+  `no-ask-unattended`). Only `enforced` and `disabled_verified` satisfy it, and an **unattended
+  allow states a satisfying capability**: an absent state does not satisfy
+  (`unattended-allow-needs-established-capability`). Controlled network egress and remote-write
+  authorization are distinct guarantees: a remote write is `allow` only when an explicit
+  authorization (`operator-config` or a resolver) names it (`remote-write-allow-needs-authorization`);
+  an allowed network destination, such as a repository host, is never that authorization. Where
+  remote-write enforcement (scoped credentials, tool mediation, an enforceable authorization
+  mechanism) cannot be established in the context, the remote-write effect is
+  `capability_state: unsupported` and the unattended profile refuses.
 - An MCP server's presence in user configuration is not an authorization: an allowlisted server
   is still limited to its tools, targets and effects, and unattended execution refuses when the
-  configured servers cannot be verified against the allowlist (`TB-MCP-UNVERIFIED`).
+  configured servers cannot be verified against the allowlist (`TB-MCP-UNVERIFIED`, OD-2). MCP
+  codes are reasons of `mcp-call` effects.
 
 ## Targets and globs
 
@@ -198,9 +228,17 @@ test runs them against a reference resolver double defined in the test:
    normalised concrete target; a query that is not is a caller error, never an answer.
 5. Any exception, a timeout, an answer that fails `authorization_answer`, or a scope that does
    not contain the query is a refusal (`TB-AUTH-RESOLVER`). An exception is never an approval.
+   **Timeout.** The bound is one finite positive value, **at most 10 seconds**, fixed by trusted
+   code and never taken from an answer, a request or a file. When it elapses the caller stops
+   waiting and refuses; an answer that arrives late is discarded and never reused for this or any
+   later query. A resolver is called once per query and receives a copy of it.
 6. When `expires_at` is present and not in the future, the answer is a refusal
    (`TB-AUTH-MISSING`). Expiry, revocation and the approval lifecycle are the resolver owner's
-   (WF-010); the contract only requires that a present `expires_at` is honoured.
+   (WF-010); the contract only requires that a present `expires_at` is honoured. **Clock.** "Now"
+   is the enforcement point's own wall clock in UTC, read when the decision is made, compared at
+   one-second precision with `expires_at` (UTC, `Z`); `expires_at` equal to now is expired. A
+   time inside the request, the answer, a repository file or a tool input is never a clock, and a
+   clock that cannot be read refuses every answer (`TB-AUTH-MISSING`).
 7. With several resolvers, they are queried in registration order and the first valid granting
    answer authorizes. Every other outcome is a refusal, whose reason code is the first failure
    code in that order (`TB-AUTH-SCOPE`, `TB-AUTH-RESOLVER`), else `TB-AUTH-MISSING`.
@@ -234,6 +272,9 @@ checks them. A consumer must enforce **both** kinds.
 | `policy-ref-state-shape` | schema | A decision's `policy_ref` is `{state: unverified}` alone, or id, version and digest. |
 | `unclassified-never-allow` | schema | An `unclassified` effect is `ask` or `deny`, never `allow`. |
 | `decision-not-trusted` | schema | A decision's `trust_class` is `untrusted` or `claim`, never `trusted`. |
+| `identity-code-denies` | schema | An effect carrying `TB-IDENTITY-REQUIRED` or `TB-IDENTITY-UNVERIFIED-VERSION` is `deny`, in every mode. |
+| `capability-not-established-refuses` | schema | An effect whose `capability_state` is `unsupported`, `unknown` or `degraded` is `ask` or `deny`, carrying `TB-CAPABILITY-UNSUPPORTED`, `-UNKNOWN` or `-DEGRADED` respectively. |
+| `remote-write-allow-needs-authorization` | schema | An allowed `remote-write` effect has `authorization_source` `operator-config` or `resolver`, never `none` (never inferred from an egress allowlist). |
 | `no-trust-input` | schema | A request, query or context has no field that carries a trust class. |
 | `no-ask-unattended` | semantic | A decision for an unattended request is never `ask` (nor has an `ask` effect). |
 | `decision-most-restrictive` | semantic | `decision` equals the most restrictive effect decision. |
@@ -242,7 +283,12 @@ checks them. A consumer must enforce **both** kinds.
 | `effectful-tool-needs-effects` | semantic | `WebFetch`, `WebSearch`, `Agent`, `Task` and `mcp__*` calls never have an empty effect set. |
 | `degraded-outcome-by-mode` | semantic | An unclassified effect from a classification, input or policy failure is `ask` only when interactive on Claude Code, otherwise `deny`. |
 | `policy-failure-representation` | semantic | A `TB-POLICY-*` code goes with an unverified `policy_ref` and only with it; an unverified policy's decision is never `allow`, has effects, and each is an `unclassified` effect with a policy code. |
-| `empty-effects-allow` | semantic | No effects means `allow`, with no reason code. |
+| `empty-effects-allow` | semantic | No effects means `allow`, with no reason code (a recognised effect-free call only). |
+| `reason-code-fits-effect-class` | semantic | An effect's reason code applies to its class (`applies_to` of `reason-codes.json`). |
+| `identity-required-is-denied` | semantic | With identity `not_established`, an effect with `requires_identity: true` and no `alternative_profile` is `deny` with `TB-IDENTITY-REQUIRED` or `TB-IDENTITY-UNVERIFIED-VERSION`, in every mode. |
+| `alternative-profile-needs-enforcement` | semantic | An effect naming an `alternative_profile` has `requires_identity: true` and `capability_state: enforced`. |
+| `unattended-allow-needs-established-capability` | semantic | An `allow` effect of an unattended request states `capability_state` `enforced` or `disabled_verified`. |
+| `delegation-edges-are-subsets` | semantic | Every `delegates_to` edge of a policy names a profile that is a subset of the delegating one. |
 | `mandatory-all-effect-classes` | semantic | A policy's `unattended_contract.mandatory` is each of the six effect classes exactly once. |
 | `profile-references-resolve` | semantic | Every profile name in `agent_profiles` and `delegates_to` is a key of `profiles`. |
 
@@ -285,7 +331,10 @@ support:
 - **Unsupported:** `tool_mediation` on Codex (per-agent tool scope is prose);
   `network-egress` on a runner host (no WF-008C relay on a host backend); `remote-write` on a
   runner host (no independent write mediation).
-- **Unknown until the S7 smoke:** `mcp-call` and `agent_identity` on Codex.
+- **Unknown until the S7 smoke:** `mcp-call` and `agent_identity` on Codex;
+  `delegation_inheritance` on both harnesses.
+
+A context is `<harness>/*` (a harness of `vocabulary.json`) or an execution profile of it.
 
 A test outcome of `unsupported` or `not_exercised` is never counted as a pass.
 

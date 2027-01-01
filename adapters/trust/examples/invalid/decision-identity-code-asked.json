@@ -1,0 +1,55 @@
+{
+  "schema": "decision.schema.json#/$defs/decision",
+  "description": "A TB-IDENTITY-REQUIRED effect that is asked: the code is a denial in every mode.",
+  "breaks": {
+    "rule": "identity-code-denies",
+    "enforced_by": "schema"
+  },
+  "request": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "context": {
+      "harness": "claude-code",
+      "harness_version": "2.1.347",
+      "launch_config_class": "prompt-session-default",
+      "session_mode": "interactive",
+      "execution_profile": "prompt-session",
+      "agent": {
+        "identity_state": "not_established"
+      }
+    },
+    "call": {
+      "tool": "Bash",
+      "input": {
+        "command": "git push origin feat/x"
+      }
+    }
+  },
+  "instance": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "decision": "ask",
+    "effects": [
+      {
+        "class": "remote-write",
+        "target": "origin:refs/heads/feat/x",
+        "decision": "ask",
+        "reason_code": "TB-IDENTITY-REQUIRED",
+        "authorization_source": "none",
+        "requires_identity": true
+      }
+    ],
+    "reason_codes": [
+      "TB-IDENTITY-REQUIRED"
+    ],
+    "trust_class": "claim"
+  }
+}
