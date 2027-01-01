@@ -1,10 +1,11 @@
 ---
 id: 20261204
 slug: trust-boundary
-status: draft
+status: approved
 rigor: production
 risk: critical
 created: 2026-12-04
+approved: 2027-01-01
 ---
 
 # Trust boundary for agents and MCP (WF-004)
@@ -12,7 +13,8 @@ created: 2026-12-04
 Revision 3 (2027-01-01). Carried forward from the 2026-12-04 draft (`56ac821`, preserved on
 branch `wf004-trust-boundary`) and revalidated against `main` at `f94df4f` (plugin 2.84.1). The
 operator approved the direction as decisions D1–D8 and clarified it with D9–D14; all are
-recorded under `## Constraints` and were the interview for this revision. Agent-identity evidence:
+recorded under `## Constraints` and were the interview for this revision. Revision 3a
+(2027-01-01): AC-4.5, AC-6.6, AC-6.6a amended per OD-1/EC-1 (`decisions.md`); approved as 3a. Agent-identity evidence:
 `evidence-payload-identity.md` (non-normative).
 
 ## Problem
@@ -180,10 +182,14 @@ tools, and no agent can spawn a more privileged one.
   version and launch configuration match a recorded verified runtime behaviour that sends
   identity; otherwise identity is "not established". Missing agent metadata is never read as
   "main thread".
-- AC-4.5: Given identity or privilege inheritance not established, when the context requires a
-  role-dependent privilege guarantee (any profile narrower than the session's), then the
-  unattended preflight refuses that context, and in an interactive session each affected call
-  follows the WF-002 degraded contract and the profile is reported degraded.
+- AC-4.5: Given identity or privilege inheritance not established, when a call's authorization
+  depends on a role-dependent privilege guarantee (any profile narrower than the session's),
+  then it is denied in every session mode — operator consent or an interactive ask cannot
+  establish the missing guarantee — unless an explicitly approved alternative profile provides
+  the required enforcement in that context. The unattended preflight refuses such a context,
+  and the profile is never silently downgraded (it is reported degraded, and the denial names
+  the missing guarantee). A call that can be authorized independently of that guarantee follows
+  AC-2.3 (ask interactive, deny unattended).
 - AC-4.7: Given a context where no role-dependent privilege guarantee is required, then one
   uniform session-wide profile may be applied to every call regardless of identity, only when
   session-level enforcement of that profile is established (capability state *enforced* for
@@ -229,9 +235,15 @@ enforces, so that one harness's guarantee is never assumed for another.
   for Claude Code and for Codex. A class in state *disabled, absence verified* satisfies the
   contract; a class merely configured off without the absence check does not.
 - AC-6.6: Given an unrestricted host backend (no WF-008C controlled egress), then it is never
-  qualified for a profile that requires network-egress or remote-write enforcement, and those
-  cells are *unsupported* in the matrix whatever the Bash classifier decides; where a profile
-  needs containment, the matrix cites the WF-008C guarantees instead.
+  qualified for a profile that requires network-egress enforcement, and that cell is
+  *unsupported* whatever the Bash classifier decides; where a profile needs network
+  containment, the matrix cites the WF-008C destination guarantees within their supported
+  scope.
+- AC-6.6a: Given a profile that requires remote-write enforcement, then that guarantee is
+  established independently of network-destination enforcement — by scoped credentials, tool
+  mediation or an enforceable authorization mechanism in that context — and never inferred from
+  an allowlisted destination (e.g. an allowed repository host); where it cannot be established,
+  the remote-write cell is *unsupported* and the affected unattended profile refuses.
 - AC-6.7: Given harness permission configuration (`skipDangerousModePermissionPrompt`, other
   launch flags, permission modes), then WF-004 neither enables nor changes it, no decision or
   matrix cell treats its presence as authorization or as evidence of enforcement, and a test
