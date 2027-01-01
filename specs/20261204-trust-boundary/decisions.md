@@ -104,3 +104,11 @@ Fix round 2 of 2 (last in budget) for the security re-review at 0da9312 (REVIEW 
 - default: routine — example file names and fixture shapes (about 17 new example files), test pattern lists, new rule names `mcp-target-dialect`, `expires-at-shape`, `expires-at-real-instant` and `profile-tool-is-denied` (3)
 
 Main-loop note: the four reinterpretations tighten the contract and weaken no AC; delegated, not drift. The `expires_at: null` horizon and first-grant-wins behaviour are recorded as residuals for WF-010 (which owns the approval lifecycle), not decided here. Fix-round budget now exhausted (2 of 2).
+
+## S0 verification outcome · main loop · 2027-01-01
+Final verdicts on REV b954354 (332c21d adds QE's test-only assertions on top):
+- reviewer PASS (no blocking); security PASS WITH NOTES (0 critical/high/medium, 3 low); QE BLOCKED with every row passing except the secret scan, which needs the PR CI run.
+- History preserved: reviewer FAIL and QE FAIL at 27293d1; security REVIEW REQUIRED and QE BLOCKED at 0da9312. Fix rounds used: 2 of 2.
+- follow-up (S1): state that a leading `*.` host pattern covers exactly one label; consider refusing public-suffix patterns such as `*.co.uk` (security low 1, 2).
+- follow-up (WF-010): first valid grant wins across resolvers; a veto resolver needs an interface change before WF-010 registers one (security low 3, reviewer note).
+- follow-up (S1): TB-PROFILE-TOOL deny applies to a known tool outside the profile; an unknown tool keeps the degraded outcome.
