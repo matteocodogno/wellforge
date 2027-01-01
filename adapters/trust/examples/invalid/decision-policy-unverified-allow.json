@@ -1,6 +1,10 @@
 {
   "schema": "decision.schema.json#/$defs/decision",
   "description": "An unverified policy with an allow decision: a policy that cannot be verified never allows.",
+  "mode": {
+    "session_mode": "interactive",
+    "harness": "claude-code"
+  },
   "breaks": {
     "rule": "policy-failure-representation",
     "enforced_by": "semantic"

@@ -1,6 +1,10 @@
 {
   "schema": "decision.schema.json#/$defs/decision",
   "description": "No effects but the decision is deny.",
+  "mode": {
+    "session_mode": "interactive",
+    "harness": "claude-code"
+  },
   "breaks": {
     "rule": "empty-effects-allow",
     "enforced_by": "semantic"
