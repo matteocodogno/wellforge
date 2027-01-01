@@ -207,6 +207,8 @@ def semantic_rules(ref, instance, request=None, ledger=LEDGER, vocab=VOCAB, mode
         order = vocab["decision_order"]
         effects = instance["effects"]
         ctx = request["context"] if request is not None else mode
+        if ctx is None:  # CONTRACT.md: a decision record is only judgeable with its request or its mode; never vacuously
+            raise ValueError("a decision is only judgeable with its request or its mode (session mode and harness)")
         if not effects:
             if instance["decision"] != "allow" or instance["reason_codes"]:
                 broken.add("empty-effects-allow")
@@ -231,6 +233,8 @@ def semantic_rules(ref, instance, request=None, ledger=LEDGER, vocab=VOCAB, mode
                 e["class"] == "unclassified" and e.get("reason_code") in DEGRADED_CODES
                 and e["decision"] not in ("allow", degraded_outcome(ctx)) for e in effects):
             broken.add("degraded-outcome-by-mode")
+        if any(e.get("reason_code") == "TB-PROFILE-TOOL" and e["decision"] != "deny" for e in effects):
+            broken.add("profile-tool-is-denied")
         pairing = applies_to(ledger)
         if any(e["class"] not in pairing.get(e["reason_code"], [e["class"]]) for e in effects if "reason_code" in e):
             broken.add("reason-code-fits-effect-class")
@@ -1351,6 +1355,35 @@ MCP_TARGETS = {  # kind -> (patterns the dialect admits, patterns it refuses): C
              ["*/*", "/*", "?", "*.*", "*", "**", "docs/**", "a?", "[*]", "*/", "/a", "a/", "a//b", "..", ".", "a/../b",
               "a/./b", "a b", "a\n", "a\\b", "a[b]", "*/*.*", "./*", "*/.", "**/x", "a**b"]),
 }
+
+
+@case
+def a_decision_is_only_judgeable_with_its_request_or_mode_and_a_profile_tool_is_always_denied():
+    """L3 and L6. A decision checked alone would pass the mode-dependent rules vacuously, so the checker refuses to judge it; a
+    tool the profile does not permit is `deny` in every mode (an ask or a consent cannot widen a profile)."""
+    ref = "decision.schema.json#/$defs/decision"
+    inst, req, _mode = _decision_example("decision-profile-tool")
+    assert semantic_rules(ref, inst, req) == []
+    for kwargs in ({}, {"request": None, "mode": None}):
+        try:
+            semantic_rules(ref, inst, **kwargs)
+        except ValueError:
+            continue
+        raise AssertionError("a decision without request or mode was judged")
+    for mode_name in ("interactive", "unattended"):
+        for harness in ("claude-code", "codex"):
+            r = copy.deepcopy(req); r["context"].update(session_mode=mode_name, harness=harness)
+            for outcome in ("ask", "deny"):
+                d = copy.deepcopy(inst); d["effects"][0]["decision"] = d["decision"] = outcome
+                got = semantic_rules(ref, d, r)
+                expected = [] if outcome == "deny" else sorted({"profile-tool-is-denied"} | (
+                    {"no-ask-unattended"} if mode_name == "unattended" else set()))
+                assert got == expected, (mode_name, harness, outcome, got)
+    # the code carries its rule on every class it may be the reason of, not only on `unclassified`
+    for cls in applies_to(LEDGER)["TB-PROFILE-TOOL"]:
+        d = copy.deepcopy(inst); d["effects"][0].update(**{"class": cls}, decision="ask"); d["decision"] = "ask"
+        r = copy.deepcopy(req); r["context"]["session_mode"] = "interactive"
+        assert "profile-tool-is-denied" in semantic_rules(ref, d, r), cls
 
 
 @case

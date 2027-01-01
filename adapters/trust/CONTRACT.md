@@ -111,7 +111,12 @@ carries `decision`, the `effects` it is made of, `reason_codes` and `trust_class
   (`unclassified-never-allow`). Its decision is the WF-002 degraded outcome of the mode: `ask`
   when interactive on Claude Code, `deny` when unattended and on Codex in any mode
   (`degraded-outcome-by-mode`). A tool the profile does not permit (`TB-PROFILE-TOOL`) that
-  carries no controlled effect is also an `unclassified` effect, and is refused, never allowed.
+  carries no controlled effect is also an `unclassified` effect, but it is **not** decided by the
+  degraded outcome: it is `deny` in every session mode and on both harnesses
+  (`profile-tool-is-denied`), as is any effect that carries `TB-PROFILE-TOOL`. A profile limits what a
+  session may do, and an `ask`, or the person's consent, does not widen it (the same reading as a
+  delegation that "never widens"); only a tool the classifier does not know is a question for the
+  degraded outcome. "Refused" in this contract means `ask` or `deny` unless a rule says `deny`.
 - `decision` is the most restrictive of the effects' decisions, by `decision_order`
   (`allow` < `ask` < `deny`). No effects means `allow` with no reason code (only for a recognised
   effect-free call, see above).
@@ -136,7 +141,11 @@ carries `decision`, the `effects` it is made of, `reason_codes` and `trust_class
   (`TB-INPUT-UNREADABLE`) has no request: the decision keeps the verified policy reference, has one
   `unclassified` effect with target `unparseable`, and the consumer keeps the session mode and
   harness it knew (the examples carry it as `mode` beside the record) to prove the degraded
-  outcome. A consumer always keeps the request, or the mode, next to the decision it checks.
+  outcome. A consumer always keeps the request, or the mode, next to the decision it checks:
+  **a decision record is only judgeable with its request or its mode**, because `no-ask-unattended`,
+  `degraded-outcome-by-mode`, `identity-required-is-denied` and
+  `unattended-allow-needs-established-capability` depend on them. A checker given neither reports an
+  error and never passes the record vacuously.
 - **Identity and OD-1.** Identity is `verified` only when
   `(harness, harness_version, launch_config_class)` matches a row of the policy's
   `verified_behaviours`; a missing `agent_type` is `not_established`, never the main thread.
@@ -268,8 +277,11 @@ test runs them against a reference resolver double defined in the test:
    one-second precision with `expires_at` (UTC, `Z`); `expires_at` equal to now is expired. A
    time inside the request, the answer, a repository file or a tool input is never a clock, and a
    clock that cannot be read refuses every answer (`TB-AUTH-MISSING`).
-7. With several resolvers, they are queried in registration order and the first valid granting
-   answer authorizes. Every other outcome is a refusal, whose reason code is the first failure
+7. With several resolvers, they are queried in registration order and the **first valid granting
+   answer wins**, even when an earlier resolver failed, returned `null` or answered `granted: false`
+   (this is the WF-008A registry behaviour, kept on purpose: a refusal by one resolver is not a veto
+   over another trusted resolver; a resolver that must veto is not expressible in this interface, see
+   "Residual limits"). Every other outcome is a refusal, whose reason code is the first failure
    code in that order (`TB-AUTH-SCOPE`, `TB-AUTH-RESOLVER`), else `TB-AUTH-MISSING`.
 
 Today's resolver (S1) reads operator configuration only (`operator-config`). WF-010 registers
@@ -317,6 +329,7 @@ checks them. A consumer must enforce **both** kinds.
 | `policy-failure-representation` | semantic | A `TB-POLICY-*` code goes with an unverified `policy_ref` and only with it; an unverified policy's decision is never `allow`, has effects, and each is an `unclassified` effect with a policy code. |
 | `empty-effects-allow` | semantic | No effects means `allow`, with no reason code (a recognised effect-free call only). |
 | `reason-code-fits-effect-class` | semantic | An effect's reason code applies to its class (`applies_to` of `reason-codes.json`). |
+| `profile-tool-is-denied` | semantic | An effect carrying `TB-PROFILE-TOOL` is `deny` in every session mode and on both harnesses. |
 | `identity-required-is-denied` | semantic | With identity `not_established`, an effect with `requires_identity: true` and no `alternative_profile` is `deny` with `TB-IDENTITY-REQUIRED` or `TB-IDENTITY-UNVERIFIED-VERSION`, in every mode. |
 | `alternative-profile-needs-enforcement` | semantic | An effect naming an `alternative_profile` has `requires_identity: true` and `capability_state: enforced`. |
 | `unattended-allow-needs-established-capability` | semantic | An `allow` effect of an unattended request states `capability_state` `enforced` or `disabled_verified`. |
@@ -324,11 +337,41 @@ checks them. A consumer must enforce **both** kinds.
 | `mandatory-all-effect-classes` | semantic | A policy's `unattended_contract.mandatory` is each of the six effect classes exactly once. |
 | `profile-references-resolve` | semantic | Every profile name in `agent_profiles` and `delegates_to` is a key of `profiles`. |
 
+## Residual limits
+
+What the contract does not close. Each is owned by the stage named; none is reported as covered.
+
+- **Self-declared effect fields (S1).** `requires_identity`, `capability_state` and
+  `alternative_profile` are stated on the effect by the classifier; the request carries no policy
+  profile data, so a record cannot prove them. A consumer does not trust them as evidence: the S1 binding
+  computes them from the verified policy and the preflight and the contract test cannot check that.
+- **No "classified" marker (S1).** An empty effect set means "positively recognised as effect-free",
+  but the record has no field that tells a recognised tool from an unknown one. The contract floors only
+  `WebFetch`, `WebSearch`, `Agent`, `Task` and `mcp__*`; an unknown tool with no effects and `allow`
+  passes the schema and the semantic rules. S1 owns a closed list of known effect-free tools (or a marker) and the
+  test that an unknown tool is `unclassified`.
+- **Authorization scope binds only harness, session mode and execution profile (S1).** It does not bind the
+  agent identity, profile or `policy_ref`, and a decision effect records `authorization_source` but no
+  `authorization_id`, so an `allow` cannot be tied to one grant from the record. S1 decides whether the
+  scope or the effect gains those fields (a minor change).
+- **`expires_at: null` is a grant with no expiry (WF-010).** Neither the spec nor the plan sets a maximum
+  horizon or forbids it in an unattended session, so the contract does not either; the resolver owner
+  (WF-010) bounds the lifetime of what its resolver grants.
+- **First grant wins (S1, WF-010).** A later resolver can grant over an earlier refusal or exception
+  (rule 7). The interface has no "veto" answer.
+- **Case and Unicode (S1).** A target has no case folding and no Unicode or control-character
+  normalisation beyond the whitespace and metacharacter rules, and only MCP hosts are lowercased. On a
+  case-insensitive filesystem a literal scope can match a path differently than intended. The S1 binding
+  normalises the target before it builds the query (a target that cannot be is `unclassified`).
+- **Patterns that are valid and broad.** A host pattern such as `*.example.invalid` or a file pattern such as
+  `docs/*.md` matches many targets: the contract refuses only the patterns that say "everything".
+
 ## Examples
 
 Every file under `examples/` is a wrapper: `schema` (file, optionally `#/$defs/<name>`),
 `description`, `instance`, and for a decision that is judged against its request an optional
-`request` (or, when no request could be parsed, a `mode` of `session_mode` and `harness`). An
+`request` (or, when no request could be parsed, a `mode` of `session_mode` and `harness`); a decision
+that is checked by a semantic rule has one of the two. An
 invalid example also has `breaks: {rule, enforced_by}` where `rule` is a row of the table above and `enforced_by` is `schema` (the schema reports it) or `semantic` (the schema
 accepts it and the contract test's semantic check reports exactly that rule). There is at least
 one invalid example for every rule of the table. A valid example passes the schema and every

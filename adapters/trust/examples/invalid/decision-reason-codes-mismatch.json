@@ -1,6 +1,10 @@
 {
   "schema": "decision.schema.json#/$defs/decision",
   "description": "reason_codes does not list the reason code of the deny effect.",
+  "mode": {
+    "session_mode": "interactive",
+    "harness": "claude-code"
+  },
   "breaks": {
     "rule": "one-reason-code-per-non-allow-effect",
     "enforced_by": "semantic"
