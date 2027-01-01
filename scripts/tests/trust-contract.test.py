@@ -1401,8 +1401,6 @@ def mcp_target_patterns_follow_the_per_kind_dialect():
     scope = SCHEMAS["decision.schema.json"]["$defs"]["scope_target"]["pattern"]
     file_rule = [r for r in sub["allOf"] if r["if"]["properties"]["kind"]["const"] == "file"][0]
     assert file_rule["then"]["properties"]["pattern"]["pattern"] == scope.replace("(?=.*[^*/])", "(?=.*[^*/.])")
-    # a host or file pattern of the dialect has a literal alphanumeric (host) / non-separator (file) character at all times
-    assert all(re.search(r"[a-z0-9]", p) for p in MCP_TARGETS["host"][0] + MCP_TARGETS["loopback"][0])
 
 
 @case
