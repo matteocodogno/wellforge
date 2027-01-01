@@ -93,15 +93,80 @@
     "mcp_target": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind", "pattern"],
+      "required": [
+        "kind",
+        "pattern"
+      ],
       "properties": {
-        "kind": {"enum": ["host", "loopback", "file"]},
+        "kind": {
+          "enum": [
+            "host",
+            "loopback",
+            "file"
+          ]
+        },
         "pattern": {
           "type": "string",
-          "description": "A glob that contains at least one literal (non-wildcard, non-space) character: a pattern that matches everything is refused.",
-          "pattern": "^[^\\s]*[^*\\s][^\\s]*$"
+          "description": "Checked by the rule of its kind below: host (labels of [a-z0-9-], `*` inside a label, the last label literal, a leading `*.` only with two literal labels after it), loopback (localhost or 127.0.0.1 with one concrete port), file (the scope-glob grammar with a literal that is not `.` either)."
         }
-      }
+      },
+      "description": "An MCP target pattern in the dialect of its kind (CONTRACT.md 'MCP target patterns', rule mcp-target-dialect): `*` is the only metacharacter and stays inside one label or segment; no `?`, `[`, `]`, `**`; a pattern that matches (nearly) every host or file is invalid.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "host"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "pattern": {
+                "type": "string",
+                "description": "Host pattern.",
+                "pattern": "^(?!.*\\*\\*)(?:\\*\\.(?:(?=[a-z0-9*-]*[a-z0-9])[a-z0-9*-]+\\.)+|(?:(?=[a-z0-9*-]*[a-z0-9])[a-z0-9*-]+\\.)*)[a-z0-9-]*[a-z0-9][a-z0-9-]*(?![\\s\\S])"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "loopback"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "pattern": {
+                "type": "string",
+                "description": "Loopback pattern: localhost or 127.0.0.1 and one port 1 to 65535.",
+                "pattern": "^(?:localhost|127\\.0\\.0\\.1):(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])(?![\\s\\S])"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "file"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "pattern": {
+                "type": "string",
+                "description": "File pattern: the scope-glob grammar, and a literal character that is not `*`, `/` or `.`.",
+                "pattern": "^(?=.*[^*/.])(?:(?:[^\\s*?\\[\\]\\\\/.][^\\s*?\\[\\]\\\\/]*|\\.[^\\s*?\\[\\]\\\\/.][^\\s*?\\[\\]\\\\/]*|\\.\\.[^\\s*?\\[\\]\\\\/]+)|(?:\\*|[^\\s*?\\[\\]\\\\/]+\\*)(?:[^\\s*?\\[\\]\\\\/]+\\*)*[^\\s*?\\[\\]\\\\/]*)(?:/(?:(?:[^\\s*?\\[\\]\\\\/.][^\\s*?\\[\\]\\\\/]*|\\.[^\\s*?\\[\\]\\\\/.][^\\s*?\\[\\]\\\\/]*|\\.\\.[^\\s*?\\[\\]\\\\/]+)|(?:\\*|[^\\s*?\\[\\]\\\\/]+\\*)(?:[^\\s*?\\[\\]\\\\/]+\\*)*[^\\s*?\\[\\]\\\\/]*))*(?![\\s\\S])"
+              }
+            }
+          }
+        }
+      ]
     },
     "mcp_server": {
       "type": "object",

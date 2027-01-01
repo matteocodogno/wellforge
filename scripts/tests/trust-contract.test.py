@@ -1327,6 +1327,40 @@ def the_glob_dialect_is_only_star_within_a_segment_and_the_double_is_faithful():
         raise AssertionError("a non-normalised query target was accepted: %r" % bad_target)
 
 
+MCP_TARGETS = {  # kind -> (patterns the dialect admits, patterns it refuses): CONTRACT.md 'MCP target patterns'
+    "host": (["docs.example.invalid", "*.example.invalid", "api*.example.invalid", "a-b.example.com", "localhost",
+              "*a*.example.com", "10.0.0.1"],
+             ["?", "*?", "*.*", "[*]", "*", "", "*.com", "a.*", "docs.*", "*.*.example.com", "a*.b*", "a**.example.com",
+              "example.com\n", "Example.com", "example.com:443", "a/b", "a b", "a..b", ".a.com", "a.com.", "-.-", "a_b.com",
+              "*.co", "a?.example.com", "[a].example.com", "\u00e9.example.com", "*:*", "/*"]),
+    "loopback": (["127.0.0.1:8765", "localhost:80", "localhost:65535", "127.0.0.1:1"],
+                 ["*:*", "localhost:*", "127.0.0.1", "localhost:0", "localhost:65536", "localhost:080", "0.0.0.0:80", "*:80",
+                  "localhost:80\n", "[::1]:80", "localhost:8?", "*", "?", "localhost:", "localhost:123456"]),
+    "file": (["docs/*.md", "src/*/index.js", ".github/*", "*.json", "a*", "x%2e%2e", "docs/guide.md", "a/*/c"],
+             ["*/*", "/*", "?", "*.*", "*", "**", "docs/**", "a?", "[*]", "*/", "/a", "a/", "a//b", "..", ".", "a/../b",
+              "a/./b", "a b", "a\n", "a\\b", "a[b]", "*/*.*", "./*", "*/.", "**/x", "a**b"]),
+}
+
+
+@case
+def mcp_target_patterns_follow_the_per_kind_dialect():
+    """M1: an MCP target pattern is in the dialect of its kind (host, loopback, file), so `?`, `*?`, `/*`, `*/*`, `*.*`, `[*]`
+    and `*:*` are invalid, and every admitted pattern has a literal that keeps it from matching (nearly) every host or file."""
+    sub, root = resolve_ref("trust-policy.schema.json#/$defs/mcp_target")
+    for kind, (good, bad) in MCP_TARGETS.items():
+        for pattern in good:
+            assert S.validate({"kind": kind, "pattern": pattern}, sub, root) == [], (kind, pattern)
+        for pattern in bad:
+            assert S.validate({"kind": kind, "pattern": pattern}, sub, root), "the %s dialect admitted %r" % (kind, pattern)
+    assert S.validate({"kind": "other", "pattern": "docs.example.invalid"}, sub, root), "an unknown kind"
+    # the file dialect is the scope-glob dialect with a stricter literal (not `.` either), so `*.*` is refused
+    scope = SCHEMAS["decision.schema.json"]["$defs"]["scope_target"]["pattern"]
+    file_rule = [r for r in sub["allOf"] if r["if"]["properties"]["kind"]["const"] == "file"][0]
+    assert file_rule["then"]["properties"]["pattern"]["pattern"] == scope.replace("(?=.*[^*/])", "(?=.*[^*/.])")
+    # a host or file pattern of the dialect has a literal alphanumeric (host) / non-separator (file) character at all times
+    assert all(re.search(r"[a-z0-9]", p) for p in MCP_TARGETS["host"][0] + MCP_TARGETS["loopback"][0])
+
+
 @case
 def an_expired_answer_is_refused_and_a_future_one_is_honoured():
     assert decide_with(lambda q: answer(expires_at="2027-01-01T11:59:59Z")) == (False, "TB-AUTH-MISSING")
