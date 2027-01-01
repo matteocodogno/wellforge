@@ -1,60 +1,56 @@
-## QE verdict: BLOCKED (scope: full, measured at 0da931283810d8d1df19b29df3be72b6afe5adfb, production tier)
+## QE verdict: BLOCKED (scope: full, measured at b954354f6628b36aab23a88da32496f55130ea7d, production tier)
 
-Blocked up front: the secret scan (betterleaks, security floor). `which betterleaks gitleaks semgrep`: none installed. The branch `wf004-contract` is not on the remote and `gh run list --commit 0da93128` returns nothing, so no CI run exists for this commit. Nothing was installed. It unblocks with either a local betterleaks at the version and sha pinned in `ci.yml` (about lines 396-400) or a push and the CI run on the commit, which QE reads itself (`gh run list --commit <sha> --workflow ci.yml`, then `gh run view`). No row is ✗; everything else that can run here was run.
-
-The working tree at the time of the gates holds QE additions on top of REV: a test case in `scripts/tests/trust-contract.test.py` and 5 example files (listed at the end), uncommitted. The `check-all --quick` run was measured on the clean REV tree, before those additions. `trust-contract`, `harness-contract` and `check-docs` were re-run after them (numbers below).
+Every row other than the secret scan passes. The only non-pass row is the secret scan (betterleaks, security floor): BLOCKED, not failed. `gh run list --commit b954354f...` returns no run and `git branch -r --contains HEAD` is empty (the branch `wf004-contract` is not on the remote); nothing was installed. It unblocks with a push and the CI run on this commit read by QE (`gh run list --commit <sha> --workflow ci.yml`, then `gh run view`), or a local betterleaks at the version pinned in `ci.yml`. HEAD equalled REV at the start; the tree was clean then. `check-all --quick` and the gate numbers below were measured on the clean REV tree; the one uncommitted QE edit (test file only, listed at the end) was made after, and `trust-contract` was re-run on it (59/0/0).
 
 | AC / check | Contract satisfies? | Test proves it (mutation evidence) | Result |
 |---|---|---|---|
-| D-1 closed (AC-3.1 scope effect/target/contexts required, contexts non-empty, grant expires_at) | yes | all 5 survivors re-run: scope required minus effect, minus target, minus contexts, contexts minItems 0, grant minus expires_at: all KILLED by `every_invalid_example_fails_in_the_layer_it_names` | pass |
-| AC-2.1 every effect decided, closed reason codes, one code per non-allow effect | yes | killed: unknown class, code enum, reason_codes mismatch; unclassified never allow (2 spots), effect/decision required lists (new QE test kills the 3 that survived) | pass |
-| AC-2.1a most restrictive | yes | killed: comparison flipped, max removed | pass |
-| AC-3.1 names class, target, contexts; missing or wildcard rejected | yes | killed: the 5 above, glob lookahead removed, wildcard effect, `?`, `[`, `**`, `.`/`..`/empty segment examples; new gaps found (grant without `resolver` or `authorization_id`) closed by 2 QE examples | pass |
-| AC-3.5 resolver: register once, exact true, exception/timeout/malformed = refusal | yes | killed: timeout bound (3 boundary mutants), unreadable clock, expiry `<=`, scope check removed, scope-invalid judged first. Survivor: glob segment `[^/]*` to `.*` is equivalent (value already split on `/`), accepted | pass |
-| AC-4.5 / EC-1 (OD-1 identity deny, capability states, alternative profile) | yes (`requires_identity`, `capability_state`, `alternative_profile`, reinterpretation logged in decisions.md) | killed: identity rule conditions (5), alternative-profile conditions (3), capability codes (3), allow-in-deny-enum (3), unattended allow needs capability (2), remote-write authorization source | pass |
-| AC-4.3 delegation subset | yes (`delegation-edges-are-subsets`) | killed: each of the 5 dimensions replaced by True | pass |
-| AC-7.1 / AC-7.3 origin to class, no label/path/producer input, decision never `trusted` | yes | killed: `trusted` added to decision enum, request-trust-class-input | pass |
-| AC-8.3b unsupported/not_exercised never pass | yes | killed in the first pass; unchanged files | pass |
-| AC-1.1 policy id, version, digest on the decision; policy failure representation | yes (`decision_policy_ref`, unverified shape) | killed: unverified carries digest, verified without digest, `if` condition, additionalProperties. Survivor `"state" in policy_ref` instead of `== unverified` killed by the new valid example with explicit `state: verified` | pass |
-| AC-10.1 contract contents only | yes | file-set case green; QE additions are inside `adapters/trust/examples` and the test | pass |
-| AC-10.2 non-operative | yes | `the_contract_branch_changes_nothing_operative` RAN (not skipped) on branch wf004-contract, 0 skips | pass |
-| AC-10.3 0.x, append-only, never reused | yes | killed in the first pass; ledger files unchanged by the fix round except `applies_to` (top-level, hashes unchanged) | pass |
-| AC-10.4 WF-010 handoff | yes | handoff cases green | pass |
-| scripts/tests/trust-contract.test.py | - | 55 passed, 0 failed, 0 skipped (54 at REV; +1 QE case; 5 QE examples) | pass |
+| AC-1.1 policy id, version, digest on the decision; policy failure shape | yes | unchanged from 0da9312; all anchors now `(?![\s\S])` and every `policy_ref` pattern mutant killed | pass |
+| AC-2.1 every effect decided, closed reason codes, one per non-allow effect | yes | required-list test + ledger tests green; `TB-PROFILE-TOOL` now deny in every mode (`profile-tool-is-denied`), mutants `!= deny` to `== allow`: killed; to `== ask`: survived, KILLED by the new QE assertion (allow outcome) | pass |
+| AC-2.1a most restrictive | yes | unchanged, green | pass |
+| AC-3.1 class, target, contexts named; wildcard/missing rejected | yes | scope glob unchanged; MCP target dialect per kind (host, loopback, file): 13 example files plus `mcp_target_patterns_follow_the_per_kind_dialect` (30 host, 15 loopback, 26 file refused patterns); 19 of 22 dialect mutants killed at REV, 3 survived and were triaged (below) | pass |
+| AC-3.5 resolver: register once, exact true, exception/timeout/malformed/scope = refusal; expired | yes | `expires_at` shape (month, day, hour, minute, second ranges, no leap second, no text after Z, year 0000) and real-instant rule: 16 of 17 mutants killed at REV, survivor `Z?` killed by a new bad value; no-raise and no string comparison proven by Feb 30 / `9999-99-99...` cases | pass |
+| AC-4.3 delegation subset | yes | unchanged | pass |
+| AC-4.5 / EC-1 identity deny, capability states | yes | unchanged; profile-tool deny added without weakening it | pass |
+| AC-7.1 / AC-7.3 origin to class, no promotion | yes | unchanged | pass |
+| AC-8.3b unsupported/not_exercised never pass | yes | unchanged | pass |
+| AC-10.1 contract contents only (schemas, vocabulary, I/O, resolver, codes, tests, ADR, compat rules) | yes | 3 ADRs under docs/adr, AGENTS.md index, `adapters/trust/**`, the test, one ci.yml line, one check-all line; file-set case green | pass |
+| AC-10.2 non-operative | yes | `the_contract_branch_changes_nothing_operative` RAN on branch wf004-contract (0 skipped) | pass |
+| AC-10.3 0.x, append-only, never reused | yes | ledger test green; reason-codes/versions code list unchanged since 0da9312 | pass |
+| AC-10.4 WF-010 handoff, runs without hooks or network | yes | handoff cases green | pass |
+| scripts/tests/trust-contract.test.py | - | 58 passed at REV; 59 passed, 0 failed, 0 skipped on branch with the QE edit | pass |
 | scripts/tests/harness-contract.test.py | - | 51 passed, 0 failed | pass |
 | wellforge-plugin/scripts/check-docs.py | - | "docs consistent" (23 commands, 27 skills, 2 MCP servers, version 2.84.1 in sync) | pass |
-| `scripts/check-all.sh --quick` (PATH=.venv/bin first) | - | "all run checks passed, 5 skipped"; 182 ok lines; `trust-contract.test.py ok` in it | pass |
-| Skips in `--quick` (skips, not passes) | - | forgeworker-docker (real Docker, WF_DOCKER_SOCKET unset); forgesched-live (live Claude Code, WF009_LIVE unset); root-render/subdir-render/subdir-update/upgrade (--quick); prompt evals (off by default, paid); generated-gates (--quick) | skipped |
-| Mutation tooling (Stryker, PIT, cargo-mutants, mutmut, gremlins) | - | not applicable: stdlib Python with a test file, no pyproject/uv; manual pass instead, see below | n/a |
-| Secret scan (betterleaks, security floor) | - | not run: binary missing, no CI run for the commit | BLOCKED |
+| `scripts/check-all.sh --quick` (PATH=.venv/bin first, clean REV tree) | - | exit 0, "all run checks passed, 5 skipped"; 181 ok check lines; `trust-contract.test.py ok` | pass |
+| Skips in `--quick` (skips, not passes) | - | forgeworker-docker (real Docker, WF_DOCKER_SOCKET unset); forgesched-live (WF009_LIVE unset); root-render/subdir-render/subdir-update/upgrade (--quick); prompt evals (paid, off by default); generated-gates (--quick) | skipped |
+| Mutation tooling (Stryker/PIT/cargo-mutants/mutmut/gremlins) | - | not applicable (stdlib Python, no pyproject/uv); manual targeted pass below | n/a |
+| Secret scan (betterleaks, security floor) | - | not run: binary not installed (not installing), no CI run for REV, branch not pushed | BLOCKED |
 
-### Mutation pass on the fix-round rules (manual, run on a `git archive` copy of REV in the scratchpad; the real tree was never mutated)
-Tried about 80 mutants: the 5 D-1 ones, 3 more on the grant `required` list, 24 on decision.schema.json (new defs and rules) and 46 on the test's semantic rules, subset function, glob matcher, timeout bound, clock, expiry and scope judgement. The mutant runner is `scratchpad/mut2.py` (textual mutant, run suite, restore).
-- Killed at REV: all but 13. Survivors at REV, triaged:
-  - Gaps, now killed by QE additions: effect `required` minus `decision`, and minus `authorization_source` (new test case); grant `required` minus `resolver` or `authorization_id` (2 new invalid examples); verified identity `required` minus `profile` (1 new invalid example); `"state" in policy_ref` (1 new valid example). Total 6 killed by new tests, each seen to fail on the mutant.
-  - Accepted (not behavior or equivalent), 7: (a) `not in ("allow", degraded)` to `!= degraded` (an unclassified allow is already refused by the schema, so the result is identical); (b) reason-code pairing default `[class]` to `list(SIX)` (every ledger code has an `applies_to` entry, and `unclassified` is not in the six); (c) policy-failure rule without `decision == "allow"`, and (d) without `not effects` (each is already reported by `decision-most-restrictive` or `empty-effects-allow`, so the verdict on the instance is the same); (e) `mcp__` prefix to `mcp_` (still matches every `mcp__x` tool); (f) glob `[^/]*` to `.*` (equivalent, segments are pre-split); (g) policy_ref `state` enum with an added unused value `x` (not testable beyond the `trusted` case the new example rejects).
-- Score: of 13 survivors at REV, 6 killed by new tests, 7 accepted, none open. Not a tool-gated mutation score (no tool applies here), so the row is informational.
+### Targeted mutation pass on `git diff 0da9312..b954354` (manual, on a `git archive` copy of REV in the scratchpad; the real tree was never mutated)
+Textual mutant, run the whole suite, restore: 12 on expires_at/checker code + 5 extra on the same, 9 on MCP host, 5 on loopback, 3 on file, 3 on the kind `if`, 1 on required, 10 on anchors in decision.schema.json, 5 on trust-policy.schema.json anchors, 1 on the anchor test, 10 on the `expires_at` pattern, 1 on its type: 64 mutants in all.
+- Killed at REV: 59. Survived at REV: 5. Triage:
+  - Gap, killed by a new assertion (seen to fail on the mutant): profile-tool rule restated as `== ask` (an `allow` carrying `TB-PROFILE-TOOL` was never tried): new loop asserts `profile-tool-is-denied` for allow in both modes.
+  - Gap, killed: loopback ports 50000-59999 never tested as valid (`[1-5][0-9]{4}` to `[1-4]...`): added valid ports 10000, 50000, 59999, 60000, 64999, 65000.
+  - Gap, killed: `expires_at` with no `Z` (`Z?`): added `2027-01-01T12:00:00` to the refused values.
+  - Gap, killed: `_instant` guard `isinstance(text, str)` removed (a non-string would raise): `_instant(None)` and `_instant(20270101)` asserted None.
+  - Accepted (equivalent): `mcp_target.required` without `kind`: `{pattern}` alone still fails, because absent `kind` makes all three `if` branches apply and no pattern satisfies host, loopback and file together (`:` is not a host character). The mutant `required` without `pattern` is killed by a new assertion (a target with no pattern is refused).
+  - Accepted: removing the "every pattern ends with the anchor" assertion survives because the sibling "no pattern ends with `$`" assertion and the per-pattern mutants (all 10+5 killed) cover the same property.
+- Score: 59 of 64 at REV (92%); after QE additions 64 of 64 killed or accepted, none open (2 accepted as equivalent or redundant, 4 killed by new assertions in 1 edited test). Informational only: no tool-gated score applies.
 
 ### Defects
-None open. Earlier D-1 is closed (above). The original reviewer findings B1 to B5, N1, N2 were not re-judged here; the evidence above covers them only where an AC ties to them (B1: unclassified-never-allow and effectful-tool rules killed; B2: policy failure representation killed; B3: glob dialect killed; B4: `trusted` killed; B5: identity/capability rules killed).
+None. Fix-round-2 claims verified: M1 (MCP dialect, `*.*`, `*:*`, `?`, `[*]`, `/*`, `*/*` refused and the literal rule holds), M2 (`expires_at` is a real UTC instant, never raises, never compared as a string, refusal is `TB-AUTH-RESOLVER` also for `granted: false`), L3 (no-context decision is a checker `ValueError`, not a vacuous pass), L6 (profile tool always deny, across mode and harness and every class in `applies_to`), L7 (every pattern of both schemas anchored against a trailing newline). Placement check for the class "unanchored pattern": all 30+ patterns in both schemas walked by the new test; 0 end in `$`.
 
 ### Notes for the caller (not defects)
-1. Environment fault found and kept separate: the first `check-all --quick` with the bare PATH failed 4 checks because Homebrew Python links SQLite 3.51.1 (forgerun and related suites need 3.51.3). With `.venv/bin` first on PATH (memory: wellforge-local-setup) the same run is green. Not a code defect; I re-ran rather than attributing.
-2. `the_contract_branch_changes_nothing_operative` is skipped on any branch other than `wf004-contract`; it ran here. It does not run on an unnamed archive copy (skip, as designed).
-3. Residual from the decisions log, not judged as defects: `requires_identity` is classifier-asserted and cannot be cross-checked inside a decision record (S1's job); `handoff.source.repo` owner slug is a pre-push privacy question for T5.
-4. An `owasp-reviewer` pass is still recommended before the S1 binding (authorization semantics); not needed for the contract-only S0.
+1. Environment: with `.venv/bin` first on PATH everything ran green; I did not see the SQLite fault this time.
+2. Residuals recorded in CONTRACT.md "Residual limits" and decisions.md (classifier-asserted `requires_identity`, `expires_at: null` horizon, first-grant-wins, case/Unicode normalisation, `handoff.source.repo` owner slug as a pre-push privacy question for T5) were not judged as defects; they are S1/WF-010 or T5 items.
+3. `owasp-reviewer` pass: recommended before the S1 binding (authorization semantics), not needed to close S0.
 
 ### Blocked
-Secret scan: needs a local betterleaks at the version and sha pinned in `ci.yml`, or a push of `wf004-contract` and the CI run for 0da93128 read by QE. Rerun only that row after.
+Secret scan: needs a push of `wf004-contract` and the ci.yml run for the candidate commit read by QE, or a local betterleaks at the pinned version. Re-run only that row after. Note that the QE test edit below must be committed first, or the run will not cover it.
 
-### Tests added by QE (uncommitted, not pushed)
-- `scripts/tests/trust-contract.test.py` (modified): case `every_effect_and_decision_field_the_contract_requires_is_pinned_by_a_failing_instance`.
-- `adapters/trust/examples/invalid/authorization-answer-grant-without-resolver.json`
-- `adapters/trust/examples/invalid/authorization-answer-grant-without-authorization-id.json`
-- `adapters/trust/examples/invalid/request-verified-identity-without-profile.json`
-- `adapters/trust/examples/invalid/decision-policy-ref-unknown-state.json`
-- `adapters/trust/examples/valid/decision-policy-ref-explicitly-verified.json`
-These reuse existing rule names in the CONTRACT.md table (`grant-needs-scope`, `verified-identity-complete`, `policy-ref-state-shape`); no table row was added.
+### Tests added by QE (uncommitted, not pushed, not committed)
+- `scripts/tests/trust-contract.test.py` (modified, +13/-2): profile-tool `allow` loop and `_instant` non-string assertions (in `a_decision_is_only_judgeable_with_its_request_or_mode_and_a_profile_tool_is_always_denied`); loopback ports 10000 to 65000 and the no-`Z` expiry value; both-fields-required assertions for an MCP target.
+- No example files were added this pass.
 
 ## History
+- QE verdict: BLOCKED (scope: full, measured at 0da931283810d8d1df19b29df3be72b6afe5adfb). Only the secret scan could not run (no binary, no CI run). Six mutation survivors were killed by new tests (commit be54944b); 7 accepted.
 - QE verdict: FAIL (scope: full, measured at 27293d1f0b02ca760246eafa52aebc22353440a1). Reason: D-1, AC-3.1 not pinned by a test: deleting `effect`, `target` or `contexts` from the scope `required` list, setting `contexts.minItems` to 0, or dropping `expires_at` from the grant's required list left all 47 cases green (5 surviving mutants). The secret scan was BLOCKED then too. Fix round 1 (commits a88fdc9, 4edbb47, d5c6aea, 9cc6a3c, decisions.md "T1-T4 remediation round 1") added invalid examples for each; this pass re-ran the five and killed them.
