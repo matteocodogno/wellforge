@@ -113,6 +113,29 @@ carries `decision`, the `effects` it is made of, `reason_codes` and `trust_class
   is still limited to its tools, targets and effects, and unattended execution refuses when the
   configured servers cannot be verified against the allowlist (`TB-MCP-UNVERIFIED`).
 
+## Targets and globs
+
+One grammar, applied by `decision.schema.json` (`$defs/target`, `$defs/scope_target`) and by every
+consumer; a binding that matches more (or less) than this is defective.
+
+- **Target.** A string of one or more segments joined by `/`. A segment is non-empty, is neither
+  `.` nor `..`, and has no whitespace, no `*`, `?`, `[`, `]` or `\`. There is no leading or
+  trailing `/` (so an absolute path is not a target; use a root-relative path or a
+  `scheme:`-prefixed name), no percent-decoding (`%2e%2e` is a literal segment) and no case
+  folding. The enforcement point normalises **before** it builds a decision or a query: a target
+  that cannot be put in this form is not passed on, and the call is `unclassified`
+  (`TB-INPUT-UNREADABLE`), target `unparseable`. The effect `target` of a decision and the `target`
+  of a query are concrete targets in this form.
+- **Scope glob.** The same segments, in which `*` is the only metacharacter. It matches any run of
+  characters other than `/`, possibly empty, inside **one** segment and never crosses `/`. It is
+  never doubled (`**` is invalid), and `?`, `[` and `]` are invalid, not literals. A glob matches a
+  target only if both have the same number of segments and every segment matches. A glob holds at
+  least one character that is neither `*` nor `/`: a pattern of only stars and slashes matches
+  everything of its shape and is invalid.
+- **Where it applies.** A scope's `target`, the effect `target` in a decision, a query's `target`.
+  MCP target patterns in a policy keep their own rule (`mcp-target-matches-everything` in the
+  policy schema) and are not scope globs.
+
 ## Authorization-resolver interface
 
 The binding asks resolvers whether an effect on a target in a context is authorized. The query
@@ -127,11 +150,13 @@ test runs them against a reference resolver double defined in the test:
    (`TB-AUTH-MISSING`).
 3. Only `granted` exactly `true` (the boolean) **and** a scope that contains the query's effect,
    target and context count. A scope contains a query when its effect equals the query's, its
-   target matches the query's (a literal, or a glob with at least one literal character), and
+   target matches the query's (a literal, or a glob in the dialect of "Targets and globs"), and
    one of its `contexts` equals the query context's harness, session mode and execution profile.
-4. A scope whose effect contains a wildcard, or whose target has no literal character (matches
-   everything), is invalid and authorizes nothing (`TB-AUTH-SCOPE`). This check comes before the
-   schema check of the rest of the answer.
+4. A scope whose effect contains a wildcard character (`*`, `?`, `[`), or whose target is not a
+   valid scope target (no literal character, a metacharacter other than `*`, `**`, an empty, `.`
+   or `..` segment, whitespace), is invalid and authorizes nothing (`TB-AUTH-SCOPE`). This check
+   comes before the schema check of the rest of the answer. A query's own target must be a
+   normalised concrete target; a query that is not is a caller error, never an answer.
 5. Any exception, a timeout, an answer that fails `authorization_answer`, or a scope that does
    not contain the query is a refusal (`TB-AUTH-RESOLVER`). An exception is never an approval.
 6. When `expires_at` is present and not in the future, the answer is a refusal
@@ -156,7 +181,9 @@ checks them. A consumer must enforce **both** kinds.
 | `policy-unattended-ask` | schema | A policy's unattended default is `allow` or `deny`, never `ask`. |
 | `mcp-version-pinned` | schema | An MCP server version is an exact `major.minor.patch`, not a range. |
 | `non-allow-needs-reason-code` | schema | An `ask` or `deny` effect has a `reason_code`. |
-| `scope-no-wildcard` | schema | A wildcard effect, or a target or MCP pattern that matches everything, is invalid. |
+| `scope-no-wildcard` | schema | A wildcard effect, or a scope target or MCP pattern that matches everything, is invalid. |
+| `scope-glob-dialect` | schema | A scope target is in the glob dialect of "Targets and globs": only `*`, never crossing `/`, no `**`, `?` or `[`, no empty, `.` or `..` segment, at least one literal character. |
+| `target-normalised` | schema | An effect target or a query target is a normalised concrete target: no wildcard, no empty, `.` or `..` segment. |
 | `granted-exactly-true` | schema | `granted` is a boolean. |
 | `grant-needs-scope` | schema | A grant carries `resolver`, `authorization_id`, `scope` and `expires_at`. |
 | `scope-needs-effect` | schema | A scope names an effect class (AC-3.1). |

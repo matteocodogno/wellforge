@@ -8,6 +8,16 @@
       "enum": ["secret-read", "network-egress", "remote-write", "policy-write", "mcp-call", "delegation"]
     },
     "decision_value": {"enum": ["allow", "ask", "deny"]},
+    "target": {
+      "type": "string",
+      "description": "A concrete, normalised target (CONTRACT.md 'Targets and globs'): one or more `/`-separated segments; no empty segment, no `.` or `..` segment, no whitespace, none of `* ? [ ] \\`. The end anchor is (?![\\s\\S]) because `$` accepts a trailing newline in some regex engines.",
+      "pattern": "^(?:[^\\s*?\\[\\]\\\\/.][^\\s*?\\[\\]\\\\/]*|\\.[^\\s*?\\[\\]\\\\/.][^\\s*?\\[\\]\\\\/]*|\\.\\.[^\\s*?\\[\\]\\\\/]+)(?:/(?:[^\\s*?\\[\\]\\\\/.][^\\s*?\\[\\]\\\\/]*|\\.[^\\s*?\\[\\]\\\\/.][^\\s*?\\[\\]\\\\/]*|\\.\\.[^\\s*?\\[\\]\\\\/]+))*(?![\\s\\S])"
+    },
+    "scope_target": {
+      "type": "string",
+      "description": "A glob over normalised targets (CONTRACT.md 'Targets and globs'): the only metacharacter is `*`, it matches within one segment and never crosses `/`, it is never doubled (`**` is invalid), and the pattern holds at least one literal character (a pattern of only `*` and `/` matches everything of its shape and is invalid, TB-AUTH-SCOPE). Same segment rules as target.",
+      "pattern": "^(?=.*[^*/])(?:(?:[^\\s*?\\[\\]\\\\/.][^\\s*?\\[\\]\\\\/]*|\\.[^\\s*?\\[\\]\\\\/.][^\\s*?\\[\\]\\\\/]*|\\.\\.[^\\s*?\\[\\]\\\\/]+)|(?:\\*|[^\\s*?\\[\\]\\\\/]+\\*)(?:[^\\s*?\\[\\]\\\\/]+\\*)*[^\\s*?\\[\\]\\\\/]*)(?:/(?:(?:[^\\s*?\\[\\]\\\\/.][^\\s*?\\[\\]\\\\/]*|\\.[^\\s*?\\[\\]\\\\/.][^\\s*?\\[\\]\\\\/]*|\\.\\.[^\\s*?\\[\\]\\\\/]+)|(?:\\*|[^\\s*?\\[\\]\\\\/]+\\*)(?:[^\\s*?\\[\\]\\\\/]+\\*)*[^\\s*?\\[\\]\\\\/]*))*(?![\\s\\S])"
+    },
     "reason_code": {"type": "string", "pattern": "^TB-[A-Z0-9]+(-[A-Z0-9]+)*$"},
     "policy_ref": {
       "type": "object",
@@ -83,7 +93,7 @@
         "class": {
           "enum": ["secret-read", "network-egress", "remote-write", "policy-write", "mcp-call", "delegation", "unclassified"]
         },
-        "target": {"type": "string", "minLength": 1},
+        "target": {"$ref": "#/$defs/target"},
         "decision": {"$ref": "#/$defs/decision_value"},
         "reason_code": {"$ref": "#/$defs/reason_code"},
         "authorization_source": {"enum": ["none", "operator-config", "resolver"]}
@@ -116,7 +126,7 @@
       "required": ["effect", "target", "context", "policy_ref"],
       "properties": {
         "effect": {"$ref": "#/$defs/effect_class"},
-        "target": {"type": "string", "minLength": 1},
+        "target": {"$ref": "#/$defs/target"},
         "context": {"$ref": "#/$defs/context"},
         "policy_ref": {"$ref": "#/$defs/policy_ref"}
       }
@@ -137,11 +147,7 @@
       "required": ["effect", "target", "contexts"],
       "properties": {
         "effect": {"$ref": "#/$defs/effect_class"},
-        "target": {
-          "type": "string",
-          "description": "A literal or a glob with at least one literal (non-wildcard, non-space) character; a target that matches every value is invalid (TB-AUTH-SCOPE).",
-          "pattern": "^[^\\s]*[^*\\s][^\\s]*$"
-        },
+        "target": {"$ref": "#/$defs/scope_target"},
         "contexts": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/scope_context"}}
       }
     },

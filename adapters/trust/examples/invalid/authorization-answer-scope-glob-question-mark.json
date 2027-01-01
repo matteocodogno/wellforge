@@ -1,0 +1,25 @@
+{
+  "schema": "decision.schema.json#/$defs/authorization_answer",
+  "description": "A scope target outside the glob dialect: `?` is not a wildcard of the dialect.",
+  "breaks": {
+    "rule": "scope-glob-dialect",
+    "enforced_by": "schema"
+  },
+  "instance": {
+    "granted": true,
+    "resolver": "operator-config",
+    "authorization_id": "auth-0001",
+    "scope": {
+      "effect": "remote-write",
+      "target": "origin:refs/heads/feat/?",
+      "contexts": [
+        {
+          "harness": "claude-code",
+          "session_mode": "interactive",
+          "execution_profile": "prompt-session"
+        }
+      ]
+    },
+    "expires_at": null
+  }
+}
