@@ -1,0 +1,219 @@
+# WellForge trust-boundary contract
+
+Contract version `0.1.0` (`versions.json`).
+
+Status: **contract only — no enforcement; WF-004 not complete.**
+
+Nothing in this directory is read by any hook, guard, preflight or generated package;
+merging it changes no decision anywhere. The enforcement stages (S1 to S8 of
+`specs/20261204-trust-boundary/plan.md`) do not exist yet.
+
+## Purpose and scope
+
+WF-004 decides whether an agent call, a delegated profile or an MCP call may cause an effect
+(secret read, network egress, remote write, policy write, MCP call, delegation). This directory
+is the language-neutral definition of that decision so that the launcher work (WF-010) can build
+on one schema before enforcement exists. The Python binding of S1 is one implementation of the
+contract and may not add to it: a rule the binding enforces that this file does not state is a
+defect in the binding. Decisions: `docs/adr/20270101-trust-boundary-contract.md`,
+`docs/adr/20270101-trust-policy-source-and-integrity.md`,
+`docs/adr/20270101-trust-lattice-no-promotion.md`.
+
+The contract is separate from the harness capability contract (`adapters/contract/`): that one
+describes what a harness can do, this one what an execution profile on a node may cause.
+
+## Files
+
+| File | What it is |
+|---|---|
+| `vocabulary.json` | Closed enumerations: effect classes, decisions and their order, session modes, harnesses, execution profiles, identity states, capability states, enforcement levels, test levels and outcomes, trust classes, the origin-to-class map, matrix capabilities, authorization sources. |
+| `trust-policy.schema.json` | Shape of the trusted policy instance (`wellforge.trust-policy/0.1`). |
+| `decision.schema.json` | `$defs`: `request`, `decision`, `authorization_query`, `authorization_answer` (plus shared parts). |
+| `reason-codes.json` | The append-only ledger of stable `TB-*` reason codes. |
+| `versions.json` | Version ledger: the codes added or retired per version, each with a hash of its meaning. |
+| `handoff/wf010.json` | The machine-readable handoff for WF-010. |
+| `examples/valid/*.json`, `examples/invalid/*.json` | One example file per valid shape, one per rule (see "Examples"). |
+| `CONTRACT.md` | This file: the human authority for the prose rules. |
+
+The schemas use only the keyword subset of `adapters/runtime/wellforge_harness/schema.py`
+(`SUPPORTED_KEYWORDS`: no `oneOf`, `anyOf`, `maxItems`, `uniqueItems`, `format`; local `$ref`
+only). Every object is closed (`additionalProperties: false`). The one exception is
+`call.input`, the tool input as the harness sent it: untrusted, opaque, marked `x-opaque`. The
+enumerations in the schemas repeat `vocabulary.json`; a test keeps them equal.
+
+The tests are `scripts/tests/trust-contract.test.py`. They need no hook, no plugin code and no
+network.
+
+## Policy source, identity and integrity
+
+- **One authoritative source.** The single file `config/trust/policy.json` inside the installed
+  plugin root (resolved from the plugin install record for Claude Code; the package root for
+  Codex). It does not exist in S0; S1 ships it. It is never a path under the repository under
+  work.
+- **Identity.** Every decision record carries `policy_ref = {id, version, digest}`;
+  `digest` is `sha256:` followed by the SHA-256 of the file bytes, lower-case hex.
+- **Integrity.** A `policy.sha256` manifest written at release time sits beside the policy. A
+  digest mismatch, a schema failure or an unreadable file yields `TB-POLICY-INTEGRITY`,
+  `TB-POLICY-SCHEMA` or `TB-POLICY-UNREADABLE` and the WF-002 degraded outcome (ask when
+  interactive; deny when unattended and on Codex), never an allow. The manifest detects
+  corruption and accidental edits. It does not stop an attacker who can write the plugin
+  install, who can rewrite both; signing is WF-011's.
+- **Repository files are reported, never read as policy.** A policy, authorization, profile or
+  override found in the repository under work (`.claude/`, `.codex/`, `.mcp.json`, `.mise.toml`,
+  `AGENTS.md`, a spec, any file) changes no decision and is reported with `TB-AUTH-REPO-IGNORED`.
+- **Operator configuration versus project configuration** is told apart by location and
+  ownership, never by name or content: operator configuration is read only from locations
+  outside the repository root and owned by the invoking user (user-scope settings,
+  `$XDG_CONFIG_HOME/wellforge/trust-authorizations.json`, the environment). A file inside the
+  repository root is project configuration whatever it is called and whatever it says.
+- **No global switch.** No single operator setting disables every effect class.
+  `WELLFORGE_ALLOW_DEGRADED` keeps its WF-002 meaning (degraded prerequisites only); it is not a
+  resolver and authorizes no effect.
+
+## Trust lattice
+
+Three ordered classes, lowest first: `untrusted` < `claim` < `trusted` (the order of
+`trust_classes` in `vocabulary.json`). The class of a value comes from its **origin**, through the
+closed `origins` map: `trusted_policy` and `operator_config` are `trusted`; `gate_record` is
+`claim` (worker-writable on every node WF-004 knows); `repository_content`, `tool_output`,
+`mcp_result`, `web_result` and `unknown` are `untrusted`. An unlisted origin is `unknown`.
+A derived artifact takes the minimum class of its inputs. No rule raises a class, and no label,
+path, filename or producer string is an input to the computation: none of the shapes in
+`decision.schema.json` has such a field that feeds the class (`trust_class` in a `decision` is an
+output). Raising a `claim` to evidence is WF-010's and WF-011's, not this contract's.
+
+## Decision input and output
+
+`request` (built by an enforcement point) carries `contract_version`, `policy_ref`, `context`
+(harness, version, launch configuration class, session mode, execution profile, agent identity
+state, type and profile, parent profile) and `call` (`tool`, opaque `input`). `decision`
+carries `decision`, the `effects` it is made of, `reason_codes` and `trust_class`.
+
+- The classifier yields the **set** of effects of a call. An effect that cannot be classified has
+  class `unclassified`, decided by the WF-002 degraded contract of the mode (`TB-UNCLASSIFIED`,
+  `TB-INPUT-UNREADABLE`).
+- `decision` is the most restrictive of the effects' decisions, by `decision_order`
+  (`allow` < `ask` < `deny`). No effects means `allow` with no reason code.
+- Each non-allow effect has exactly one reason code; `reason_codes` lists them, one per non-allow
+  effect, in effect order; an allow effect has none.
+- `ask` never appears when the session is unattended (`TB-UNATTENDED-NO-ASK` names the
+  conversion to `deny`).
+- A call whose authorization depends on a role-dependent guarantee while the agent identity is
+  `not_established` is `deny` (`TB-IDENTITY-REQUIRED`) in every mode, never `ask`. Identity is
+  `verified` only when `(harness, harness_version, launch_config_class)` matches a row of the
+  policy's `verified_behaviours`; a missing `agent_type` is `not_established`, never the main
+  thread.
+- A delegation (`Agent`, `Task`) is decided on the requested profile: it must be a subset of the
+  caller's (`TB-DELEGATION-WIDENS`), and an unknown one is refused
+  (`TB-DELEGATION-UNKNOWN-PROFILE`).
+- Controlled network egress and remote-write authorization are distinct guarantees: a network
+  destination allowlist does not authorize a write, and a mandatory guarantee that cannot be
+  established is reported `unsupported` and the affected unattended profile refuses.
+- An MCP server's presence in user configuration is not an authorization: an allowlisted server
+  is still limited to its tools, targets and effects, and unattended execution refuses when the
+  configured servers cannot be verified against the allowlist (`TB-MCP-UNVERIFIED`).
+
+## Authorization-resolver interface
+
+The binding asks resolvers whether an effect on a target in a context is authorized. The query
+is `authorization_query`; the answer is `authorization_answer` or `null`. The rules mirror the
+WF-008A verifier registry (`wellforge-plugin/scripts/forgeworker/authz.py`), and the contract
+test runs them against a reference resolver double defined in the test:
+
+1. A resolver is a callable. It is registered **once** by trusted code, at import time, under a
+   unique name; it can be neither replaced nor removed. No API takes a resolver from a request
+   or a file. Registering a non-callable, or a name twice, is an error.
+2. A resolver returns an answer object or `null`. `null` and `granted: false` are refusals
+   (`TB-AUTH-MISSING`).
+3. Only `granted` exactly `true` (the boolean) **and** a scope that contains the query's effect,
+   target and context count. A scope contains a query when its effect equals the query's, its
+   target matches the query's (a literal, or a glob with at least one literal character), and
+   one of its `contexts` equals the query context's harness, session mode and execution profile.
+4. A scope whose effect contains a wildcard, or whose target has no literal character (matches
+   everything), is invalid and authorizes nothing (`TB-AUTH-SCOPE`). This check comes before the
+   schema check of the rest of the answer.
+5. Any exception, a timeout, an answer that fails `authorization_answer`, or a scope that does
+   not contain the query is a refusal (`TB-AUTH-RESOLVER`). An exception is never an approval.
+6. When `expires_at` is present and not in the future, the answer is a refusal
+   (`TB-AUTH-MISSING`). Expiry, revocation and the approval lifecycle are the resolver owner's
+   (WF-010); the contract only requires that a present `expires_at` is honoured.
+7. With several resolvers, they are queried in registration order and the first valid granting
+   answer authorizes. Every other outcome is a refusal, whose reason code is the first failure
+   code in that order (`TB-AUTH-SCOPE`, `TB-AUTH-RESOLVER`), else `TB-AUTH-MISSING`.
+
+Today's resolver (S1) reads operator configuration only (`operator-config`). WF-010 registers
+its envelope resolver through the same interface.
+
+## Rules and where each is enforced
+
+Some rules are in the schemas; the schema subset cannot express the others, so the contract test
+checks them. A consumer must enforce **both** kinds.
+
+| Rule | Enforced by | Statement |
+|---|---|---|
+| `closed-object` | schema | An object has no field its schema does not define. |
+| `unknown-effect-class` | schema | An effect class outside `vocabulary.json` is invalid. |
+| `policy-unattended-ask` | schema | A policy's unattended default is `allow` or `deny`, never `ask`. |
+| `mcp-version-pinned` | schema | An MCP server version is an exact `major.minor.patch`, not a range. |
+| `non-allow-needs-reason-code` | schema | An `ask` or `deny` effect has a `reason_code`. |
+| `scope-no-wildcard` | schema | A wildcard effect, or a target or MCP pattern that matches everything, is invalid. |
+| `granted-exactly-true` | schema | `granted` is a boolean. |
+| `grant-needs-scope` | schema | A grant carries `resolver`, `authorization_id`, `scope` and `expires_at`. |
+| `verified-identity-complete` | schema | `identity_state: verified` carries `agent_type` and `profile`. |
+| `no-trust-input` | schema | A request, query or context has no field that carries a trust class. |
+| `no-ask-unattended` | semantic | A decision for an unattended request is never `ask` (nor has an `ask` effect). |
+| `decision-most-restrictive` | semantic | `decision` equals the most restrictive effect decision. |
+| `one-reason-code-per-non-allow-effect` | semantic | `reason_codes` is exactly the reason codes of the non-allow effects, one each, in order; an allow effect has none. |
+| `reason-code-in-ledger` | semantic | Every reason code is an active code of `reason-codes.json`. |
+| `empty-effects-allow` | semantic | No effects means `allow`, with no reason code. |
+| `mandatory-all-effect-classes` | semantic | A policy's `unattended_contract.mandatory` is each of the six effect classes exactly once. |
+| `profile-references-resolve` | semantic | Every profile name in `agent_profiles` and `delegates_to` is a key of `profiles`. |
+
+## Examples
+
+Every file under `examples/` is a wrapper: `schema` (file, optionally `#/$defs/<name>`),
+`description`, `instance`, and for a decision that is judged against its request an optional
+`request`. An invalid example also has `breaks: {rule, enforced_by}` where `rule` is a row of the
+table above and `enforced_by` is `schema` (the schema reports it) or `semantic` (the schema
+accepts it and the contract test's semantic check reports exactly that rule). There is at least
+one invalid example for every rule of the table. A valid example passes the schema and every
+semantic rule.
+
+## Compatibility rules
+
+- The contract is `0.x` until both harnesses' supported profiles are qualified by a live smoke
+  (S7); `versions.json` records the stability.
+- Adding an enumeration value, an optional field or a reason code is a **minor** change. Removing
+  or re-meaning a field, an enumeration value or a reason code is a **major** change.
+- A retired code stays in `reason-codes.json` with `status: retired` and is never reused for
+  another meaning. `versions.json` records, for each version, the codes it added with the
+  SHA-256 of the meaning text, and the codes it retired; editing a meaning without a new version
+  entry fails the test.
+- A consumer rejects a `contract_version` whose major it does not know, and treats an enumeration
+  value it does not know as `unknown` and fails closed (refuses).
+
+## Non-goals
+
+This contract defines no launcher and no launch flag (including
+`skipDangerousModePermissionPrompt`), no authorization envelope or approval lifecycle, no
+budget, no recovery (WF-010); no attestation or independent verification of evidence (WF-011); no
+aggregation, metrics or observability beyond the decision record (WF-013). It does not change
+any done-gate condition, and it never treats a recorded decision as evidence.
+
+## Unsupported and unknown capabilities
+
+Stated here, and machine-readably in `handoff/wf010.json`, so that nobody reads silence as
+support:
+
+- **Unsupported:** `tool_mediation` on Codex (per-agent tool scope is prose);
+  `network-egress` on a runner host (no WF-008C relay on a host backend); `remote-write` on a
+  runner host (no independent write mediation).
+- **Unknown until the S7 smoke:** `mcp-call` and `agent_identity` on Codex.
+
+A test outcome of `unsupported` or `not_exercised` is never counted as a pass.
+
+## Handoff
+
+`handoff/wf010.json` names what WF-010 consumes and provides, the ownership split between
+WF-004, WF-010, WF-011 and WF-013, the shared files, the non-goals, the unsupported and unknown
+capabilities, and the status. Its `source.commit` is filled when the pull request is opened.

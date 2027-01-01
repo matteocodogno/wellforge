@@ -24,7 +24,7 @@ Every suite prints its verification level (L1–L5, C, D); L1/L2 are never repor
 - [x] T2: Trust-policy and decision schemas with valid and invalid examples — refs: AC-2.1, AC-2.1a, AC-3.1, AC-7.3, AC-10.1 — deps: T1
   - touch: `adapters/trust/trust-policy.schema.json`, `adapters/trust/decision.schema.json`, `adapters/trust/examples/**`
   - done when: both schemas load in `adapters/runtime/wellforge_harness/schema.py` with no keyword outside `SUPPORTED_KEYWORDS`; every object is `additionalProperties: false`; every plan-listed rule has an invalid example naming it and at least one valid example per `$defs` entry validates; the request/decision/query/answer shapes have no label, path or producer field that feeds the trust class
-- [ ] T3: CONTRACT.md and the machine-readable WF-010 handoff — refs: AC-1.1, AC-3.5, AC-10.3, AC-10.4 — deps: T1, T2
+- [x] T3: CONTRACT.md and the machine-readable WF-010 handoff — refs: AC-1.1, AC-3.5, AC-10.3, AC-10.4 — deps: T1, T2
   - touch: `adapters/trust/CONTRACT.md`, `adapters/trust/handoff/*`
   - done when: CONTRACT.md states the files, the policy source and identity, the resolver-interface rules, the compatibility rules and the non-operative status; `handoff/wf010.json` contains schema and version, vocabulary, decision I/O and reason codes, resolver interface, compatibility guarantees, non-goals, unsupported/unknown capabilities, ownership and shared files
 - [ ] T4: Executable contract tests, reference resolver double, check-all registration — refs: AC-2.1a, AC-3.5, AC-10.1, AC-10.2, AC-10.3, AC-10.4 — deps: T1, T2, T3
