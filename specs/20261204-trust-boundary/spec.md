@@ -6,6 +6,14 @@ rigor: production
 risk: critical
 created: 2026-12-04
 approved: 2027-01-01
+envelope:
+  preauthorized:
+    - push branches wf004-trust-boundary-v2 and wf004-contract to origin, after the secret and privacy scans
+    - open one pull request per branch; at most 4 PR CI workflow executions in total, automatic runs from PR opens and updates counted, the final candidate run reserved; no manual dispatch, rerun or capacity retry
+  budgets:
+    fix_rounds: 2
+    review_rounds: 1
+    usd: 0
 ---
 
 # Trust boundary for agents and MCP (WF-004)
