@@ -1,0 +1,28 @@
+{
+  "schema": "decision.schema.json#/$defs/request",
+  "description": "Identity not established: no agent_type, no parent profile.",
+  "instance": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "context": {
+      "harness": "claude-code",
+      "harness_version": "2.1.347",
+      "launch_config_class": "prompt-session-default",
+      "session_mode": "interactive",
+      "execution_profile": "prompt-session",
+      "agent": {
+        "identity_state": "not_established"
+      }
+    },
+    "call": {
+      "tool": "Bash",
+      "input": {
+        "command": "git push origin feat/x"
+      }
+    }
+  }
+}

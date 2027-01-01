@@ -1,0 +1,132 @@
+{
+  "schema": "trust-policy.schema.json",
+  "description": "An MCP server version that is a range, not a pin.",
+  "breaks": {
+    "rule": "mcp-version-pinned",
+    "enforced_by": "schema"
+  },
+  "instance": {
+    "schema": "wellforge.trust-policy/0.1",
+    "policy_id": "wellforge-default",
+    "policy_version": "1.0.0",
+    "contract_version": "0.1.0",
+    "defaults": {
+      "secret-read": {
+        "interactive": "ask",
+        "unattended": "deny"
+      },
+      "network-egress": {
+        "interactive": "ask",
+        "unattended": "deny"
+      },
+      "remote-write": {
+        "interactive": "ask",
+        "unattended": "deny"
+      },
+      "policy-write": {
+        "interactive": "ask",
+        "unattended": "deny"
+      },
+      "mcp-call": {
+        "interactive": "ask",
+        "unattended": "deny"
+      },
+      "delegation": {
+        "interactive": "allow",
+        "unattended": "deny"
+      }
+    },
+    "profiles": {
+      "orchestrator": {
+        "tools": [
+          "Read",
+          "Grep",
+          "Agent",
+          "Task"
+        ],
+        "effects": [
+          "delegation"
+        ],
+        "mcp": [],
+        "delegates_to": [
+          "builder",
+          "reviewer"
+        ],
+        "requires_identity": false
+      },
+      "builder": {
+        "tools": [
+          "Read",
+          "Edit",
+          "Write",
+          "Bash"
+        ],
+        "effects": [
+          "secret-read"
+        ],
+        "mcp": [
+          "context-hub/chub_get"
+        ],
+        "delegates_to": [],
+        "requires_identity": true
+      },
+      "reviewer": {
+        "tools": [
+          "Read",
+          "Grep"
+        ],
+        "effects": [],
+        "mcp": [],
+        "delegates_to": [],
+        "requires_identity": false
+      }
+    },
+    "agent_profiles": {
+      "wellforge:backend-dev": "builder",
+      "wellforge:reviewer": "reviewer"
+    },
+    "mcp": {
+      "context-hub": {
+        "package": "example-context-hub",
+        "version": "^1.2.3",
+        "tools": [
+          "chub_get",
+          "chub_search"
+        ],
+        "targets": [
+          {
+            "kind": "host",
+            "pattern": "docs.example.invalid"
+          },
+          {
+            "kind": "loopback",
+            "pattern": "127.0.0.1:8765"
+          }
+        ],
+        "effects": [
+          "mcp-call",
+          "network-egress"
+        ]
+      }
+    },
+    "verified_behaviours": [
+      {
+        "harness": "claude-code",
+        "version": "2.1.347",
+        "launch_config_class": "prompt-session-default",
+        "sends_identity": true,
+        "evidence": "specs/20261204-trust-boundary/evidence-payload-identity.md#records-verbatim-sanitized"
+      }
+    ],
+    "unattended_contract": {
+      "mandatory": [
+        "secret-read",
+        "network-egress",
+        "remote-write",
+        "policy-write",
+        "mcp-call",
+        "delegation"
+      ]
+    }
+  }
+}

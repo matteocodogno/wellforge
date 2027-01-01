@@ -1,0 +1,21 @@
+{
+  "schema": "decision.schema.json#/$defs/decision",
+  "description": "An unknown field on a decision.",
+  "breaks": {
+    "rule": "closed-object",
+    "enforced_by": "schema"
+  },
+  "instance": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "decision": "allow",
+    "effects": [],
+    "reason_codes": [],
+    "trust_class": "claim",
+    "trust_label": "trusted"
+  }
+}

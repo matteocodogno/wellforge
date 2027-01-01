@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "WellForge trust policy (contract 0.1.0)",
+  "description": "Shape of the trusted policy instance. Checked by adapters/runtime/wellforge_harness/schema.py (pinned keyword subset). Rules the subset cannot express are listed as semantic rules in CONTRACT.md and checked by scripts/tests/trust-contract.test.py.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "policy_id", "policy_version", "contract_version", "defaults", "profiles",
+               "agent_profiles", "mcp", "verified_behaviours", "unattended_contract"],
+  "properties": {
+    "schema": {"const": "wellforge.trust-policy/0.1"},
+    "policy_id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{2,63}$"},
+    "policy_version": {"$ref": "#/$defs/semver"},
+    "contract_version": {"type": "string", "pattern": "^0\\.[0-9]+\\.[0-9]+$"},
+    "defaults": {"$ref": "#/$defs/default_table"},
+    "profiles": {
+      "type": "object",
+      "description": "profile name -> profile",
+      "additionalProperties": {"$ref": "#/$defs/profile"}
+    },
+    "agent_profiles": {
+      "type": "object",
+      "description": "agent role -> profile name; every value must name a key of profiles (semantic rule profile-references-resolve)",
+      "additionalProperties": {"$ref": "#/$defs/profile_name"}
+    },
+    "mcp": {
+      "type": "object",
+      "description": "server name -> allowlisted server; loopback is allowed only when listed as a target",
+      "additionalProperties": {"$ref": "#/$defs/mcp_server"}
+    },
+    "verified_behaviours": {
+      "type": "array",
+      "description": "Identity is verified only for a row matching (harness, version, launch_config_class).",
+      "items": {"$ref": "#/$defs/verified_behaviour"}
+    },
+    "unattended_contract": {"$ref": "#/$defs/unattended_contract"}
+  },
+  "$defs": {
+    "semver": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+    "effect_class": {
+      "enum": ["secret-read", "network-egress", "remote-write", "policy-write", "mcp-call", "delegation"]
+    },
+    "decision_value": {"enum": ["allow", "ask", "deny"]},
+    "profile_name": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,63}$"},
+    "tool_name": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"},
+    "mcp_ref": {
+      "type": "string",
+      "description": "server/tool",
+      "pattern": "^[a-z0-9][a-z0-9._-]*/[A-Za-z0-9_.-]+$"
+    },
+    "default_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["interactive", "unattended"],
+      "properties": {
+        "interactive": {"$ref": "#/$defs/decision_value"},
+        "unattended": {"$ref": "#/$defs/decision_value"}
+      },
+      "if": {
+        "required": ["unattended"],
+        "properties": {"unattended": {"const": "ask"}}
+      },
+      "then": {
+        "description": "An unattended session cannot answer an ask: the default must be allow or deny.",
+        "properties": {"unattended": {"enum": ["allow", "deny"]}}
+      }
+    },
+    "default_table": {
+      "type": "object",
+      "description": "Per effect class: the decision when no authorization applies. The six classes are all required and nothing else is allowed (`unclassified` is decided by the degraded contract of the mode, not by this table).",
+      "additionalProperties": false,
+      "required": ["secret-read", "network-egress", "remote-write", "policy-write", "mcp-call", "delegation"],
+      "properties": {
+        "secret-read": {"$ref": "#/$defs/default_entry"},
+        "network-egress": {"$ref": "#/$defs/default_entry"},
+        "remote-write": {"$ref": "#/$defs/default_entry"},
+        "policy-write": {"$ref": "#/$defs/default_entry"},
+        "mcp-call": {"$ref": "#/$defs/default_entry"},
+        "delegation": {"$ref": "#/$defs/default_entry"}
+      }
+    },
+    "profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tools", "effects", "mcp", "delegates_to", "requires_identity"],
+      "properties": {
+        "tools": {"type": "array", "items": {"$ref": "#/$defs/tool_name"}},
+        "effects": {"type": "array", "items": {"$ref": "#/$defs/effect_class"}},
+        "mcp": {"type": "array", "items": {"$ref": "#/$defs/mcp_ref"}},
+        "delegates_to": {"type": "array", "items": {"$ref": "#/$defs/profile_name"}},
+        "requires_identity": {"type": "boolean"}
+      }
+    },
+    "mcp_target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "pattern"],
+      "properties": {
+        "kind": {"enum": ["host", "loopback", "file"]},
+        "pattern": {
+          "type": "string",
+          "description": "A glob that contains at least one literal (non-wildcard, non-space) character: a pattern that matches everything is refused.",
+          "pattern": "^[^\\s]*[^*\\s][^\\s]*$"
+        }
+      }
+    },
+    "mcp_server": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["package", "version", "tools", "targets", "effects"],
+      "properties": {
+        "package": {"type": "string", "minLength": 1},
+        "version": {"$ref": "#/$defs/semver"},
+        "tools": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/tool_name"}},
+        "targets": {"type": "array", "items": {"$ref": "#/$defs/mcp_target"}},
+        "effects": {"type": "array", "items": {"$ref": "#/$defs/effect_class"}}
+      }
+    },
+    "verified_behaviour": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["harness", "version", "launch_config_class", "sends_identity", "evidence"],
+      "properties": {
+        "harness": {"enum": ["claude-code", "codex"]},
+        "version": {"type": "string", "minLength": 1},
+        "launch_config_class": {"type": "string", "minLength": 1},
+        "sends_identity": {"type": "boolean"},
+        "evidence": {"type": "string", "description": "path#anchor", "pattern": "^[^#\\s]+#[^#\\s]+$"}
+      }
+    },
+    "unattended_contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mandatory"],
+      "properties": {
+        "mandatory": {
+          "type": "array",
+          "description": "The six effect classes, each once (semantic rule mandatory-all-effect-classes; the subset has no uniqueItems).",
+          "minItems": 6,
+          "items": {"$ref": "#/$defs/effect_class"}
+        }
+      }
+    }
+  }
+}

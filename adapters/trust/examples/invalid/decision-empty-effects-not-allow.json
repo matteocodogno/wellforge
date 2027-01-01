@@ -1,0 +1,20 @@
+{
+  "schema": "decision.schema.json#/$defs/decision",
+  "description": "No effects but the decision is deny.",
+  "breaks": {
+    "rule": "empty-effects-allow",
+    "enforced_by": "semantic"
+  },
+  "instance": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "decision": "deny",
+    "effects": [],
+    "reason_codes": [],
+    "trust_class": "claim"
+  }
+}

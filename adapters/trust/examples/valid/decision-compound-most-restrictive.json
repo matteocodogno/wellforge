@@ -1,0 +1,67 @@
+{
+  "schema": "decision.schema.json#/$defs/decision",
+  "description": "Compound call: one allowed effect, one ask, one deny; the decision is the most restrictive (deny).",
+  "request": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "context": {
+      "harness": "claude-code",
+      "harness_version": "2.1.347",
+      "launch_config_class": "prompt-session-default",
+      "session_mode": "interactive",
+      "execution_profile": "prompt-session",
+      "agent": {
+        "identity_state": "verified",
+        "agent_type": "wellforge:backend-dev",
+        "profile": "builder"
+      },
+      "parent_profile": "orchestrator"
+    },
+    "call": {
+      "tool": "Bash",
+      "input": {
+        "command": "git push origin feat/x"
+      }
+    }
+  },
+  "instance": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "decision": "deny",
+    "effects": [
+      {
+        "class": "network-egress",
+        "target": "docs.example.invalid",
+        "decision": "allow",
+        "authorization_source": "operator-config"
+      },
+      {
+        "class": "secret-read",
+        "target": "workspace:secret-name",
+        "decision": "ask",
+        "authorization_source": "none",
+        "reason_code": "TB-AUTH-MISSING"
+      },
+      {
+        "class": "remote-write",
+        "target": "origin:refs/heads/main",
+        "decision": "deny",
+        "authorization_source": "none",
+        "reason_code": "TB-AUTH-MISSING"
+      }
+    ],
+    "reason_codes": [
+      "TB-AUTH-MISSING",
+      "TB-AUTH-MISSING"
+    ],
+    "trust_class": "claim"
+  }
+}

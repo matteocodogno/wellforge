@@ -1,0 +1,7 @@
+{
+  "schema": "decision.schema.json#/$defs/authorization_answer",
+  "description": "An explicit refusal: granted false, nothing else required.",
+  "instance": {
+    "granted": false
+  }
+}

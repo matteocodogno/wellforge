@@ -21,7 +21,7 @@ Every suite prints its verification level (L1–L5, C, D); L1/L2 are never repor
 - [x] T1: Contract vocabulary, reason-code ledger and version ledger — refs: AC-7.1, AC-8.3b, AC-10.1, AC-10.3 — deps: none
   - touch: `adapters/trust/vocabulary.json`, `adapters/trust/reason-codes.json`, `adapters/trust/versions.json`
   - done when: the three files parse; every enum in plan.md "vocabulary.json" is present and closed; every origin maps to one trust class; the 22 reason codes are listed with `since: 0.1.0`, `status: active`; versions.json records 0.1.0
-- [ ] T2: Trust-policy and decision schemas with valid and invalid examples — refs: AC-2.1, AC-2.1a, AC-3.1, AC-7.3, AC-10.1 — deps: T1
+- [x] T2: Trust-policy and decision schemas with valid and invalid examples — refs: AC-2.1, AC-2.1a, AC-3.1, AC-7.3, AC-10.1 — deps: T1
   - touch: `adapters/trust/trust-policy.schema.json`, `adapters/trust/decision.schema.json`, `adapters/trust/examples/**`
   - done when: both schemas load in `adapters/runtime/wellforge_harness/schema.py` with no keyword outside `SUPPORTED_KEYWORDS`; every object is `additionalProperties: false`; every plan-listed rule has an invalid example naming it and at least one valid example per `$defs` entry validates; the request/decision/query/answer shapes have no label, path or producer field that feeds the trust class
 - [ ] T3: CONTRACT.md and the machine-readable WF-010 handoff — refs: AC-1.1, AC-3.5, AC-10.3, AC-10.4 — deps: T1, T2

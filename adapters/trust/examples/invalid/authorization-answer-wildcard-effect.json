@@ -1,0 +1,25 @@
+{
+  "schema": "decision.schema.json#/$defs/authorization_answer",
+  "description": "A scope whose effect is a wildcard.",
+  "breaks": {
+    "rule": "scope-no-wildcard",
+    "enforced_by": "schema"
+  },
+  "instance": {
+    "granted": true,
+    "resolver": "operator-config",
+    "authorization_id": "auth-0001",
+    "scope": {
+      "effect": "*",
+      "target": "origin:refs/heads/feat/*",
+      "contexts": [
+        {
+          "harness": "claude-code",
+          "session_mode": "interactive",
+          "execution_profile": "prompt-session"
+        }
+      ]
+    },
+    "expires_at": null
+  }
+}

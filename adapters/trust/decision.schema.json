@@ -1,0 +1,172 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "WellForge trust decision I/O and authorization-resolver interface (contract 0.1.0)",
+  "description": "Entry points are the $defs: request, decision, authorization_query, authorization_answer. Checked by adapters/runtime/wellforge_harness/schema.py (pinned keyword subset). Semantic rules (decision = most restrictive effect, one reason code per non-allow effect, reason code in the ledger, no ask while unattended) are in CONTRACT.md and checked by scripts/tests/trust-contract.test.py. No shape here has a label, path, filename or producer field that feeds a trust class: the class is computed from origins only.",
+  "$defs": {
+    "semver": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
+    "effect_class": {
+      "enum": ["secret-read", "network-egress", "remote-write", "policy-write", "mcp-call", "delegation"]
+    },
+    "decision_value": {"enum": ["allow", "ask", "deny"]},
+    "reason_code": {"type": "string", "pattern": "^TB-[A-Z0-9]+(-[A-Z0-9]+)*$"},
+    "policy_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version", "digest"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{2,63}$"},
+        "version": {"$ref": "#/$defs/semver"},
+        "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      }
+    },
+    "agent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["identity_state"],
+      "properties": {
+        "identity_state": {"enum": ["verified", "not_established"]},
+        "agent_type": {"type": "string", "minLength": 1},
+        "profile": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,63}$"}
+      },
+      "if": {
+        "required": ["identity_state"],
+        "properties": {"identity_state": {"const": "verified"}}
+      },
+      "then": {
+        "description": "A verified identity names the agent type and its profile; a missing agent_type is not_established, never the main thread.",
+        "required": ["agent_type", "profile"]
+      }
+    },
+    "context": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["harness", "harness_version", "launch_config_class", "session_mode", "execution_profile", "agent"],
+      "properties": {
+        "harness": {"enum": ["claude-code", "codex"]},
+        "harness_version": {"type": "string", "minLength": 1},
+        "launch_config_class": {"type": "string", "minLength": 1},
+        "session_mode": {"enum": ["interactive", "unattended"]},
+        "execution_profile": {"enum": ["prompt-session", "runner-host", "runner-container", "autonomous-container"]},
+        "agent": {"$ref": "#/$defs/agent"},
+        "parent_profile": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,63}$"}
+      }
+    },
+    "call": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool", "input"],
+      "properties": {
+        "tool": {"type": "string", "minLength": 1},
+        "input": {
+          "type": "object",
+          "description": "The tool input as the harness sent it: untrusted and opaque to the contract. The only open object in this file (x-opaque); nothing in it feeds a trust class.",
+          "x-opaque": true
+        }
+      }
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract_version", "policy_ref", "context", "call"],
+      "properties": {
+        "contract_version": {"$ref": "#/$defs/semver"},
+        "policy_ref": {"$ref": "#/$defs/policy_ref"},
+        "context": {"$ref": "#/$defs/context"},
+        "call": {"$ref": "#/$defs/call"}
+      }
+    },
+    "effect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["class", "target", "decision", "authorization_source"],
+      "properties": {
+        "class": {
+          "enum": ["secret-read", "network-egress", "remote-write", "policy-write", "mcp-call", "delegation", "unclassified"]
+        },
+        "target": {"type": "string", "minLength": 1},
+        "decision": {"$ref": "#/$defs/decision_value"},
+        "reason_code": {"$ref": "#/$defs/reason_code"},
+        "authorization_source": {"enum": ["none", "operator-config", "resolver"]}
+      },
+      "if": {
+        "required": ["decision"],
+        "properties": {"decision": {"enum": ["ask", "deny"]}}
+      },
+      "then": {
+        "description": "Every non-allow effect carries its reason code.",
+        "required": ["reason_code"]
+      }
+    },
+    "decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract_version", "policy_ref", "decision", "effects", "reason_codes", "trust_class"],
+      "properties": {
+        "contract_version": {"$ref": "#/$defs/semver"},
+        "policy_ref": {"$ref": "#/$defs/policy_ref"},
+        "decision": {"$ref": "#/$defs/decision_value"},
+        "effects": {"type": "array", "items": {"$ref": "#/$defs/effect"}},
+        "reason_codes": {"type": "array", "items": {"$ref": "#/$defs/reason_code"}},
+        "trust_class": {"enum": ["untrusted", "claim", "trusted"]}
+      }
+    },
+    "authorization_query": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["effect", "target", "context", "policy_ref"],
+      "properties": {
+        "effect": {"$ref": "#/$defs/effect_class"},
+        "target": {"type": "string", "minLength": 1},
+        "context": {"$ref": "#/$defs/context"},
+        "policy_ref": {"$ref": "#/$defs/policy_ref"}
+      }
+    },
+    "scope_context": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["harness", "session_mode", "execution_profile"],
+      "properties": {
+        "harness": {"enum": ["claude-code", "codex"]},
+        "session_mode": {"enum": ["interactive", "unattended"]},
+        "execution_profile": {"enum": ["prompt-session", "runner-host", "runner-container", "autonomous-container"]}
+      }
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["effect", "target", "contexts"],
+      "properties": {
+        "effect": {"$ref": "#/$defs/effect_class"},
+        "target": {
+          "type": "string",
+          "description": "A literal or a glob with at least one literal (non-wildcard, non-space) character; a target that matches every value is invalid (TB-AUTH-SCOPE).",
+          "pattern": "^[^\\s]*[^*\\s][^\\s]*$"
+        },
+        "contexts": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/scope_context"}}
+      }
+    },
+    "authorization_answer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["granted"],
+      "properties": {
+        "granted": {"type": "boolean"},
+        "resolver": {"type": "string", "pattern": "^[a-z][a-z0-9-]{1,63}$"},
+        "authorization_id": {"type": "string", "minLength": 1},
+        "scope": {"$ref": "#/$defs/scope"},
+        "expires_at": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+        }
+      },
+      "if": {
+        "required": ["granted"],
+        "properties": {"granted": {"const": true}}
+      },
+      "then": {
+        "description": "A grant names who granted it, an opaque id, its scope and its expiry (null = none).",
+        "required": ["resolver", "authorization_id", "scope", "expires_at"]
+      }
+    }
+  }
+}
