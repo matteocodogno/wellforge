@@ -1,0 +1,62 @@
+{
+  "schema": "decision.schema.json#/$defs/decision",
+  "description": "Delegation refusals: a requested profile wider than the caller's, and one the policy does not define.",
+  "request": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "context": {
+      "harness": "claude-code",
+      "harness_version": "2.1.347",
+      "launch_config_class": "prompt-session-default",
+      "session_mode": "unattended",
+      "execution_profile": "prompt-session",
+      "agent": {
+        "identity_state": "verified",
+        "agent_type": "wellforge:backend-dev",
+        "profile": "builder"
+      },
+      "parent_profile": "orchestrator"
+    },
+    "call": {
+      "tool": "Agent",
+      "input": {
+        "subagent_type": "ghost-agent",
+        "prompt": "x"
+      }
+    }
+  },
+  "instance": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "decision": "deny",
+    "effects": [
+      {
+        "class": "delegation",
+        "target": "builder",
+        "decision": "deny",
+        "reason_code": "TB-DELEGATION-WIDENS",
+        "authorization_source": "none"
+      },
+      {
+        "class": "delegation",
+        "target": "ghost-profile",
+        "decision": "deny",
+        "reason_code": "TB-DELEGATION-UNKNOWN-PROFILE",
+        "authorization_source": "none"
+      }
+    ],
+    "reason_codes": [
+      "TB-DELEGATION-WIDENS",
+      "TB-DELEGATION-UNKNOWN-PROFILE"
+    ],
+    "trust_class": "claim"
+  }
+}

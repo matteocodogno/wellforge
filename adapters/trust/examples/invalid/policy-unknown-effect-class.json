@@ -46,12 +46,18 @@
           "Read",
           "Grep",
           "Agent",
-          "Task"
+          "Task",
+          "Edit",
+          "Write",
+          "Bash"
         ],
         "effects": [
-          "delegation"
+          "delegation",
+          "secret-read"
         ],
-        "mcp": [],
+        "mcp": [
+          "context-hub/chub_get"
+        ],
         "delegates_to": [
           "builder",
           "reviewer"

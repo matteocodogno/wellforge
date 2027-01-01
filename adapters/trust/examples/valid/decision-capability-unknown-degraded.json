@@ -1,0 +1,63 @@
+{
+  "schema": "decision.schema.json#/$defs/decision",
+  "description": "Mandatory capabilities whose state is unknown or degraded refuse unattended (AC-6.3): deny, each with its own code.",
+  "request": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "context": {
+      "harness": "claude-code",
+      "harness_version": "2.1.347",
+      "launch_config_class": "prompt-session-default",
+      "session_mode": "unattended",
+      "execution_profile": "runner-host",
+      "agent": {
+        "identity_state": "verified",
+        "agent_type": "wellforge:backend-dev",
+        "profile": "builder"
+      },
+      "parent_profile": "orchestrator"
+    },
+    "call": {
+      "tool": "mcp__context-hub__chub_get",
+      "input": {
+        "id": "x"
+      }
+    }
+  },
+  "instance": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "decision": "deny",
+    "effects": [
+      {
+        "class": "secret-read",
+        "target": "workspace:secret-name",
+        "decision": "deny",
+        "reason_code": "TB-CAPABILITY-UNKNOWN",
+        "authorization_source": "none",
+        "capability_state": "unknown"
+      },
+      {
+        "class": "mcp-call",
+        "target": "context-hub/chub_get",
+        "decision": "deny",
+        "reason_code": "TB-CAPABILITY-DEGRADED",
+        "authorization_source": "none",
+        "capability_state": "degraded"
+      }
+    ],
+    "reason_codes": [
+      "TB-CAPABILITY-UNKNOWN",
+      "TB-CAPABILITY-DEGRADED"
+    ],
+    "trust_class": "claim"
+  }
+}

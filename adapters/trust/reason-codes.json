@@ -133,5 +133,129 @@
       "since": "0.1.0",
       "status": "active"
     }
-  ]
+  ],
+  "applies_to": {
+    "TB-AUTH-MISSING": [
+      "secret-read",
+      "network-egress",
+      "remote-write",
+      "policy-write",
+      "mcp-call",
+      "delegation"
+    ],
+    "TB-AUTH-SCOPE": [
+      "secret-read",
+      "network-egress",
+      "remote-write",
+      "policy-write",
+      "mcp-call",
+      "delegation"
+    ],
+    "TB-AUTH-RESOLVER": [
+      "secret-read",
+      "network-egress",
+      "remote-write",
+      "policy-write",
+      "mcp-call",
+      "delegation"
+    ],
+    "TB-AUTH-REPO-IGNORED": [
+      "secret-read",
+      "network-egress",
+      "remote-write",
+      "policy-write",
+      "mcp-call",
+      "delegation"
+    ],
+    "TB-POLICY-INTEGRITY": [
+      "unclassified"
+    ],
+    "TB-POLICY-SCHEMA": [
+      "unclassified"
+    ],
+    "TB-POLICY-UNREADABLE": [
+      "unclassified"
+    ],
+    "TB-UNCLASSIFIED": [
+      "unclassified"
+    ],
+    "TB-INPUT-UNREADABLE": [
+      "unclassified"
+    ],
+    "TB-IDENTITY-REQUIRED": [
+      "secret-read",
+      "network-egress",
+      "remote-write",
+      "policy-write",
+      "mcp-call",
+      "delegation"
+    ],
+    "TB-IDENTITY-UNVERIFIED-VERSION": [
+      "secret-read",
+      "network-egress",
+      "remote-write",
+      "policy-write",
+      "mcp-call",
+      "delegation"
+    ],
+    "TB-DELEGATION-WIDENS": [
+      "delegation"
+    ],
+    "TB-DELEGATION-UNKNOWN-PROFILE": [
+      "delegation"
+    ],
+    "TB-PROFILE-TOOL": [
+      "secret-read",
+      "network-egress",
+      "remote-write",
+      "policy-write",
+      "mcp-call",
+      "delegation",
+      "unclassified"
+    ],
+    "TB-MCP-SERVER-NOT-ALLOWED": [
+      "mcp-call"
+    ],
+    "TB-MCP-TOOL-NOT-ALLOWED": [
+      "mcp-call"
+    ],
+    "TB-MCP-TARGET-NOT-ALLOWED": [
+      "mcp-call"
+    ],
+    "TB-MCP-UNVERIFIED": [
+      "mcp-call"
+    ],
+    "TB-CAPABILITY-UNSUPPORTED": [
+      "secret-read",
+      "network-egress",
+      "remote-write",
+      "policy-write",
+      "mcp-call",
+      "delegation"
+    ],
+    "TB-CAPABILITY-UNKNOWN": [
+      "secret-read",
+      "network-egress",
+      "remote-write",
+      "policy-write",
+      "mcp-call",
+      "delegation"
+    ],
+    "TB-CAPABILITY-DEGRADED": [
+      "secret-read",
+      "network-egress",
+      "remote-write",
+      "policy-write",
+      "mcp-call",
+      "delegation"
+    ],
+    "TB-UNATTENDED-NO-ASK": [
+      "secret-read",
+      "network-egress",
+      "remote-write",
+      "policy-write",
+      "mcp-call",
+      "delegation"
+    ]
+  }
 }

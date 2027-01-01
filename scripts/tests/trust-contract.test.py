@@ -13,9 +13,12 @@ What is checked, in short:
     example that is caught by the layer (schema or semantic) the table says;
   * the reason-code ledger is append-only and never reused, against versions.json (with mutated copies);
   * the semantic rules the schema subset cannot express (decision = most restrictive effect, one reason
-    code per non-allow effect, code in ledger, no ask while unattended, references resolve);
+    code per non-allow effect, code in ledger, no ask while unattended, references resolve, fail-closed
+    unclassified effects and policy failures, OD-1 identity denial, capability state and EC-1, delegation
+    subsets, reason-code-to-effect pairing) and a mechanical check that every reason code has a valid example;
   * the authorization-resolver interface, on a reference double DEFINED HERE (register once, exact true,
-    exception / timeout / malformed / scope mismatch = refusal, wildcard scope invalid);
+    exception / timeout / malformed / scope mismatch = refusal, wildcard scope invalid, glob dialect: `*` only,
+    within one segment);
   * the compatibility rules, the handoff and its references, the contract's file set;
   * the diff guard: the contract branch changes nothing under wellforge-plugin/, adapters/codex/,
     wellforge-codex-plugin/ or .github/ (AC-10.2), except the one `run:` line that registers this suite in
@@ -158,6 +161,22 @@ EFFECTFUL_TOOLS = {"Agent", "Task", "WebFetch", "WebSearch"}
 EFFECTFUL_TOOL_PREFIX = "mcp__"
 
 
+IDENTITY_CODES = {"TB-IDENTITY-REQUIRED", "TB-IDENTITY-UNVERIFIED-VERSION"}
+
+
+def applies_to(ledger):
+    """{code: [effect classes it may be the reason of]} from reason-codes.json (`applies_to`)."""
+    return ledger["applies_to"]
+
+
+def profile_is_subset(caller, requested):
+    """AC-4.3 / CONTRACT.md 'Delegation': the requested profile holds no tool, effect class, MCP reference or
+    delegation target the caller lacks, and never drops an identity requirement the caller has."""
+    return (set(requested["tools"]) <= set(caller["tools"]) and set(requested["effects"]) <= set(caller["effects"])
+            and set(requested["mcp"]) <= set(caller["mcp"]) and set(requested["delegates_to"]) <= set(caller["delegates_to"])
+            and (requested["requires_identity"] or not caller["requires_identity"]))
+
+
 def degraded_outcome(ctx):
     """WF-002: a decision that cannot be made is `ask` when interactive and `deny` when unattended and on Codex."""
     return "deny" if ctx["session_mode"] == "unattended" or ctx["harness"] == "codex" else "ask"
@@ -177,6 +196,10 @@ def semantic_rules(ref, instance, request=None, ledger=LEDGER, vocab=VOCAB, mode
             named += p["delegates_to"]
         if any(n not in names for n in named):
             broken.add("profile-references-resolve")
+        for caller in instance["profiles"].values():
+            for n in caller["delegates_to"]:
+                if n in names and not profile_is_subset(caller, instance["profiles"][n]):
+                    broken.add("delegation-edges-are-subsets")
     elif kind == "decision":
         order = vocab["decision_order"]
         effects = instance["effects"]
@@ -205,6 +228,20 @@ def semantic_rules(ref, instance, request=None, ledger=LEDGER, vocab=VOCAB, mode
                 e["class"] == "unclassified" and e.get("reason_code") in DEGRADED_CODES
                 and e["decision"] not in ("allow", degraded_outcome(ctx)) for e in effects):
             broken.add("degraded-outcome-by-mode")
+        pairing = applies_to(ledger)
+        if any(e["class"] not in pairing.get(e["reason_code"], [e["class"]]) for e in effects if "reason_code" in e):
+            broken.add("reason-code-fits-effect-class")
+        if request is not None and request["context"]["agent"]["identity_state"] == "not_established":
+            if any(e.get("requires_identity") is True and not e.get("alternative_profile")
+                   and (e["decision"] != "deny" or e.get("reason_code") not in IDENTITY_CODES) for e in effects):
+                broken.add("identity-required-is-denied")
+        if any(e.get("alternative_profile") and (e.get("requires_identity") is not True
+                                                 or e.get("capability_state") != "enforced") for e in effects):
+            broken.add("alternative-profile-needs-enforcement")
+        if request is not None and request["context"]["session_mode"] == "unattended" and any(
+                e["decision"] == "allow" and e.get("capability_state") not in vocab["contract_satisfying_states"]
+                for e in effects):
+            broken.add("unattended-allow-needs-established-capability")
         unverified = instance["policy_ref"].get("state") == "unverified"
         policy_codes = used & POLICY_FAILURE_CODES
         if (unverified and (instance["decision"] == "allow" or not effects or any(
@@ -336,7 +373,11 @@ def _parse_utc(text):
 class ResolverRegistry:
     """What a binding must do with resolvers. Registered once, in order, by trusted code; never replaced."""
 
+    MAX_TIMEOUT = 10.0  # CONTRACT.md resolver rule 5: one finite positive bound, at most 10 seconds
+
     def __init__(self, timeout=0.2):
+        if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not 0 < timeout <= self.MAX_TIMEOUT:
+            raise ValueError("the resolver timeout must be finite, positive and at most %s seconds" % self.MAX_TIMEOUT)
         self._resolvers = []
         self._timeout = timeout
 
@@ -359,6 +400,8 @@ class ResolverRegistry:
         bad = schema_problems("decision.schema.json#/$defs/authorization_query", query)
         if bad:
             raise ValueError("malformed query: %s" % bad)
+        if not isinstance(now, datetime.datetime):  # rule 6: a clock that cannot be read refuses every answer
+            return False, "TB-AUTH-MISSING"
         first_failure = None
         for _name, resolver in self._resolvers:
             code = None
@@ -743,6 +786,7 @@ def semantic_rules_catch_each_break_and_only_it_on_mutated_copies():
     assert "reason-code-in-ledger" in semantic_rules(ref, base, req, ledger=led), "a retired code is not usable"
     d = copy.deepcopy(base); d["decision"] = "deny"; d["effects"][2]["decision"] = "ask"
     r = copy.deepcopy(req); r["context"]["session_mode"] = "unattended"
+    d["effects"][0]["capability_state"] = "enforced"      # an unattended allow must state an established capability
     assert semantic_rules(ref, d, r) == ["decision-most-restrictive", "no-ask-unattended"]
     pol = load(TRUST / "examples" / "valid" / "policy-complete.json")["instance"]
     pref = "trust-policy.schema.json"
@@ -766,7 +810,8 @@ def an_unclassified_effect_and_an_unverified_policy_fail_closed_on_mutated_copie
     assert schema_problems(ref, base) == [] and semantic_rules(ref, base, req) == []
     for cls in SIX + ["unclassified"]:                                # the schema never lets `unclassified` allow
         d = copy.deepcopy(base); e = d["effects"][0]
-        e["class"], e["decision"] = cls, "allow"; del e["reason_code"]; d["decision"] = "allow"; d["reason_codes"] = []
+        e["class"], e["decision"], e["authorization_source"] = cls, "allow", "operator-config"
+        del e["reason_code"]; d["decision"] = "allow"; d["reason_codes"] = []
         assert bool(schema_problems(ref, d)) == (cls == "unclassified"), cls
     # the degraded outcome by mode, for every (mode, harness): only the table's outcome is accepted
     for mode, harness, outcome in (("interactive", "claude-code", "ask"), ("interactive", "codex", "deny"),
@@ -798,7 +843,7 @@ def an_unclassified_effect_and_an_unverified_policy_fail_closed_on_mutated_copie
     d = copy.deepcopy(pol); d["decision"] = "allow"; d["effects"] = []; d["reason_codes"] = []
     assert semantic_rules(ref, d, mode=mode) == ["policy-failure-representation"]
     d = copy.deepcopy(pol); d["effects"][0]["class"] = "remote-write"
-    assert semantic_rules(ref, d, mode=mode) == ["policy-failure-representation"]
+    assert semantic_rules(ref, d, mode=mode) == ["policy-failure-representation", "reason-code-fits-effect-class"]
     d = copy.deepcopy(pol); d["effects"][0].update(reason_code="TB-UNCLASSIFIED"); d["reason_codes"] = ["TB-UNCLASSIFIED"]
     assert semantic_rules(ref, d, mode=mode) == ["policy-failure-representation"]
     d = copy.deepcopy(pol); d["policy_ref"] = copy.deepcopy(POLICY_REF)
@@ -813,6 +858,160 @@ def an_unclassified_effect_and_an_unverified_policy_fail_closed_on_mutated_copie
     for klass in VOCAB["trust_classes"]:
         d = copy.deepcopy(base); d["trust_class"] = klass
         assert bool(schema_problems(ref, d)) == (klass == "trusted"), klass
+
+
+@case
+def identity_and_capability_rules_fire_exactly_on_mutated_copies():
+    """B5: OD-1 (deny, never ask, when identity is not established) and EC-1 / capability state, rule by rule."""
+    ref = "decision.schema.json#/$defs/decision"
+    d0, r0, _ = _decision_example("decision-identity-required")      # interactive, not_established, deny
+    assert semantic_rules(ref, d0, r0) == [] and schema_problems(ref, d0) == []
+    for mode in VOCAB["session_modes"]:
+        for decision in VOCAB["decisions"]:
+            for code in ("TB-IDENTITY-REQUIRED", "TB-IDENTITY-UNVERIFIED-VERSION", "TB-AUTH-MISSING"):
+                d = copy.deepcopy(d0); d["effects"][0].update(decision=decision, reason_code=code, **{"class": "secret-read"})
+                d["decision"] = decision; d["reason_codes"] = [code]
+                r = copy.deepcopy(r0); r["context"]["session_mode"] = mode
+                got = set(semantic_rules(ref, d, r)) & {"identity-required-is-denied"}
+                assert bool(got) == (decision != "deny" or code == "TB-AUTH-MISSING"), (mode, decision, code)
+                assert bool(schema_problems(ref, d)) == (code != "TB-AUTH-MISSING" and decision != "deny"), (decision, code)
+    # the rule only applies when identity is not established, and only to an identity-dependent effect
+    d = copy.deepcopy(d0); d["effects"][0].update(decision="ask", reason_code="TB-AUTH-MISSING"); d["decision"] = "ask"; d["reason_codes"] = ["TB-AUTH-MISSING"]
+    r = copy.deepcopy(r0); r["context"]["agent"] = copy.deepcopy(_decision_example("decision-deny")[1]["context"]["agent"])
+    assert semantic_rules(ref, d, r) == [], "verified identity: a plain ask"
+    d["effects"][0]["requires_identity"] = False
+    assert semantic_rules(ref, d, r0) == [], "not identity-dependent: the OD-1 ask branch"
+    del d["effects"][0]["requires_identity"]
+    assert semantic_rules(ref, d, r0) == [], "absent means false"
+    d["effects"][0]["requires_identity"] = True
+    assert semantic_rules(ref, d, r0) == ["identity-required-is-denied"]
+    # the approved alternative profile is the only exception, and it must be enforced
+    d["effects"][0]["alternative_profile"] = "container-sandbox"
+    assert semantic_rules(ref, d, r0) == ["alternative-profile-needs-enforcement"], "named but not enforced"
+    for state in VOCAB["capability_states"]:
+        e = d["effects"][0]; e["capability_state"] = state
+        if state in ("unsupported", "unknown", "degraded"):
+            e["reason_code"] = d["reason_codes"][0] = "TB-CAPABILITY-" + state.upper()
+        else:
+            e["reason_code"] = d["reason_codes"][0] = "TB-AUTH-MISSING"
+        assert ("alternative-profile-needs-enforcement" in semantic_rules(ref, d, r0)) == (state != "enforced"), state
+    d["effects"][0]["requires_identity"] = False
+    d["effects"][0]["capability_state"] = "enforced"; d["effects"][0]["reason_code"] = d["reason_codes"][0] = "TB-AUTH-MISSING"
+    assert semantic_rules(ref, d, r0) == ["alternative-profile-needs-enforcement"], "an alternative profile for an effect that needs none"
+    for bad_name in ("", "Container Sandbox", "x", "-a", "a/b"):
+        d = copy.deepcopy(d0); d["effects"][0]["alternative_profile"] = bad_name
+        assert schema_problems(ref, d), bad_name
+    # EC-1: an unsupported / unknown / degraded capability is never allowed and names the state; unattended it is deny
+    base, req, _ = _decision_example("decision-remote-write-not-inferred-from-egress")
+    assert semantic_rules(ref, base, req) == [] and schema_problems(ref, base) == []
+    for state in VOCAB["capability_states"]:
+        ok_state = state in VOCAB["contract_satisfying_states"]
+        for decision in VOCAB["decisions"]:
+            for code in (None, "TB-CAPABILITY-UNSUPPORTED", "TB-CAPABILITY-UNKNOWN", "TB-CAPABILITY-DEGRADED"):
+                d = copy.deepcopy(base); e = d["effects"][1]
+                e["capability_state"], e["decision"] = state, decision
+                e.pop("reason_code", None)
+                if code:
+                    e["reason_code"] = code
+                e["authorization_source"] = "operator-config"
+                d["decision"] = decision; d["reason_codes"] = [code] if code else []
+                if decision != "allow" and not code:
+                    continue
+                wanted = "TB-CAPABILITY-" + state.upper()
+                expect_bad = not ok_state and (decision == "allow" or code != wanted)
+                assert bool(schema_problems(ref, d)) == expect_bad, (state, decision, code)
+    # a remote write is never allowed on no authorization, for any source
+    for src in VOCAB["authorization_sources"]:
+        d = copy.deepcopy(base); e = d["effects"][1]
+        e.update(decision="allow", authorization_source=src, capability_state="enforced"); e.pop("reason_code")
+        d["decision"] = "allow"; d["effects"][0]["capability_state"] = "enforced"; d["reason_codes"] = []
+        assert bool(schema_problems(ref, d)) == (src == "none"), src
+        e["class"] = "network-egress"
+        assert schema_problems(ref, d) == [], "the rule is about remote-write only"
+    # an unattended allow must state a satisfying capability
+    a, ar, _ = _decision_example("decision-unattended-allow-established")
+    assert semantic_rules(ref, a, ar) == []
+    for state in [None] + VOCAB["capability_states"]:
+        d = copy.deepcopy(a)
+        if state is None:
+            del d["effects"][0]["capability_state"]
+        else:
+            d["effects"][0]["capability_state"] = state
+        fired = "unattended-allow-needs-established-capability" in semantic_rules(ref, d, ar)
+        assert fired == (state not in VOCAB["contract_satisfying_states"]), state
+        r = copy.deepcopy(ar); r["context"]["session_mode"] = "interactive"
+        assert "unattended-allow-needs-established-capability" not in semantic_rules(ref, d, r), "interactive: not required"
+
+
+@case
+def delegation_never_widens_the_profile_subset_is_dimension_by_dimension():
+    pol = load(TRUST / "examples" / "valid" / "policy-complete.json")["instance"]
+    assert semantic_rules("trust-policy.schema.json", pol) == []
+    orch, builder, reviewer = (pol["profiles"][n] for n in ("orchestrator", "builder", "reviewer"))
+    assert profile_is_subset(orch, builder) and profile_is_subset(orch, reviewer)
+    assert profile_is_subset(orch, orch), "reflexive"
+    assert not profile_is_subset(reviewer, builder) and not profile_is_subset(builder, orch) and not profile_is_subset(builder, reviewer)
+    for dim, extra in (("tools", "WebFetch"), ("effects", "network-egress"), ("mcp", "other-server/tool"), ("delegates_to", "ghost")):
+        wider = copy.deepcopy(reviewer); wider[dim] = wider[dim] + [extra]
+        assert not profile_is_subset(reviewer, wider), dim
+        p = copy.deepcopy(pol); p["profiles"]["wider"] = wider; p["profiles"]["reviewer"]["delegates_to"] = ["wider"]
+        assert "delegation-edges-are-subsets" in semantic_rules("trust-policy.schema.json", p), dim
+    # the identity requirement is never dropped along a delegation, and a child may add one
+    need, free = dict(reviewer, requires_identity=True), dict(reviewer, requires_identity=False)
+    assert not profile_is_subset(need, free) and profile_is_subset(free, need) and profile_is_subset(need, need)
+    # transitivity: every chain stays inside its root
+    names = list(pol["profiles"])
+    for a_, b_, c_ in itertools.product(names, repeat=3):
+        pa, pb, pc = (pol["profiles"][n] for n in (a_, b_, c_))
+        if profile_is_subset(pa, pb) and profile_is_subset(pb, pc):
+            assert profile_is_subset(pa, pc), (a_, b_, c_)
+
+
+@case
+def the_ledger_pairs_every_code_with_the_effect_classes_it_may_explain():
+    assert set(LEDGER) == {"contract_version", "codes", "applies_to"}, set(LEDGER)
+    pairing = LEDGER["applies_to"]
+    assert set(pairing) == {c["code"] for c in LEDGER["codes"]}
+    allowed = set(SIX) | {VOCAB["unclassified"]}
+    for code, classes in pairing.items():
+        assert classes and len(classes) == len(set(classes)) and set(classes) <= allowed, code
+    assert pairing["TB-DELEGATION-WIDENS"] == pairing["TB-DELEGATION-UNKNOWN-PROFILE"] == ["delegation"]
+    assert all(pairing[c] == ["mcp-call"] for c in pairing if c.startswith("TB-MCP-"))
+    assert all(pairing[c] == ["unclassified"] for c in pairing if c.startswith("TB-POLICY-"))
+    assert pairing["TB-UNCLASSIFIED"] == pairing["TB-INPUT-UNREADABLE"] == ["unclassified"]
+    assert "unclassified" not in pairing["TB-AUTH-MISSING"] and "unclassified" in pairing["TB-PROFILE-TOOL"]
+    # every effect of every valid example pairs; a class outside the table is caught on a mutated copy
+    for p in example_files("valid"):
+        ex = load(p)
+        for e in ex["instance"].get("effects", []) if ex["schema"].endswith("#/$defs/decision") else []:
+            if "reason_code" in e:
+                assert e["class"] in pairing[e["reason_code"]], (p.name, e)
+    ex = load(TRUST / "examples" / "valid" / "decision-delegation-codes.json")
+    for wrong in SIX[:-1]:
+        d = copy.deepcopy(ex["instance"]); d["effects"][0]["class"] = wrong
+        assert semantic_rules("decision.schema.json#/$defs/decision", d, ex["request"]) == ["reason-code-fits-effect-class"], wrong
+
+
+def uncovered_codes(ledger):
+    """Active ledger codes that no valid decision example carries as an effect's reason code."""
+    used = set()
+    for p in example_files("valid"):
+        ex = load(p)
+        if ex["schema"].endswith("#/$defs/decision"):
+            used |= {e["reason_code"] for e in ex["instance"]["effects"] if "reason_code" in e}
+    return sorted(active_codes(ledger) - used)
+
+
+@case
+def every_reason_code_is_exercised_by_a_valid_decision_example():
+    """B5: a code no example carries has no proven representation; this is the mechanical coverage check."""
+    assert uncovered_codes(LEDGER) == [], uncovered_codes(LEDGER)
+    led = copy.deepcopy(LEDGER)   # the check can fail: a code added to the ledger without an example is reported
+    led["codes"].append({"code": "TB-NEW-THING", "meaning": "x", "since": "0.2.0", "status": "active"})
+    assert uncovered_codes(led) == ["TB-NEW-THING"]
+    led = copy.deepcopy(LEDGER)
+    led["codes"][0]["status"] = "retired"
+    assert uncovered_codes(led) == [], "a retired code needs no example"
 
 
 @case
@@ -1114,6 +1313,38 @@ def an_expired_answer_is_refused_and_a_future_one_is_honoured():
 
 
 @case
+def the_timeout_is_bounded_a_late_answer_is_discarded_and_an_unreadable_clock_refuses():
+    for bad in (0, -1, 10.5, float("inf"), float("nan"), None, "1", True):
+        try:
+            ResolverRegistry(timeout=bad)
+        except ValueError:
+            continue
+        raise AssertionError("an invalid timeout was accepted: %r" % (bad,))
+    ResolverRegistry(timeout=10)
+    calls, release = [], threading.Event()
+
+    def slow(q):
+        calls.append(1)
+        release.wait(5)
+        return answer()
+
+    try:
+        reg = ResolverRegistry(timeout=0.05)
+        reg.register("slow", slow)
+        assert reg.authorize(QUERY, NOW) == (False, "TB-AUTH-RESOLVER")
+        release.set()
+        threading.Event().wait(0.1)  # the late answer arrives now; it must not change anything
+        assert len(calls) == 1, "a resolver is called once per query"
+    finally:
+        release.set()
+    reg = ResolverRegistry()
+    reg.register("r", lambda q: answer())
+    assert reg.authorize(QUERY, NOW) == (True, None)
+    for no_clock in (None, "2027-01-01T12:00:00Z", 0):
+        assert reg.authorize(QUERY, no_clock) == (False, "TB-AUTH-MISSING"), no_clock
+
+
+@case
 def with_several_resolvers_the_first_valid_grant_wins_and_failures_are_named_in_order():
     def boom(q):
         raise RuntimeError("x")
@@ -1230,6 +1461,13 @@ def handoff_capabilities_and_shared_files_are_real():
     assert not pairs_u & pairs_k, "a capability cannot be both unsupported and unknown in a context"
     assert ("remote-write", "runner-host") in pairs_u and ("network-egress", "runner-host") in pairs_u
     assert ("mcp-call", "codex/*") in pairs_k
+    # N2: a context is typed against the vocabulary: `<harness>/*` or an execution profile, never free text
+    valid_contexts = {"%s/*" % h for h in VOCAB["harnesses"]} | set(VOCAB["execution_profiles"])
+    for _cap, ctx_name in pairs_u | pairs_k:
+        assert ctx_name in valid_contexts, ctx_name
+    # every matrix capability that no effect class covers is listed as unsupported or unknown somewhere
+    listed = {c for c, _ in pairs_u | pairs_k}
+    assert {"tool_mediation", "agent_identity", "delegation_inheritance"} <= listed, listed
     assert h["shared_files"] and len(h["shared_files"]) == len(set(h["shared_files"]))
     for f in h["shared_files"]:
         base = re.sub(r"/?\*+$", "", f)
