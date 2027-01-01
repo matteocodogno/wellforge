@@ -1,0 +1,19 @@
+{
+  "schema": "decision.schema.json#/$defs/authorization_answer",
+  "description": "A grant whose scope has an empty contexts list (applies to nothing, so it says nothing).",
+  "breaks": {
+    "rule": "scope-contexts-non-empty",
+    "enforced_by": "schema"
+  },
+  "instance": {
+    "granted": true,
+    "resolver": "operator-config",
+    "authorization_id": "auth-0001",
+    "scope": {
+      "effect": "remote-write",
+      "target": "origin:refs/heads/feat/*",
+      "contexts": []
+    },
+    "expires_at": null
+  }
+}

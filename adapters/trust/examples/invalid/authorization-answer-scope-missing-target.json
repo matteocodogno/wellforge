@@ -1,0 +1,24 @@
+{
+  "schema": "decision.schema.json#/$defs/authorization_answer",
+  "description": "A grant whose scope names no target.",
+  "breaks": {
+    "rule": "scope-needs-target",
+    "enforced_by": "schema"
+  },
+  "instance": {
+    "granted": true,
+    "resolver": "operator-config",
+    "authorization_id": "auth-0001",
+    "scope": {
+      "effect": "remote-write",
+      "contexts": [
+        {
+          "harness": "claude-code",
+          "session_mode": "interactive",
+          "execution_profile": "prompt-session"
+        }
+      ]
+    },
+    "expires_at": null
+  }
+}
