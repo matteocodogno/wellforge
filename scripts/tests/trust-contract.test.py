@@ -1332,7 +1332,7 @@ MCP_TARGETS = {  # kind -> (patterns the dialect admits, patterns it refuses): C
               "*a*.example.com", "10.0.0.1"],
              ["?", "*?", "*.*", "[*]", "*", "", "*.com", "a.*", "docs.*", "*.*.example.com", "a*.b*", "a**.example.com",
               "example.com\n", "Example.com", "example.com:443", "a/b", "a b", "a..b", ".a.com", "a.com.", "-.-", "a_b.com",
-              "*.co", "a?.example.com", "[a].example.com", "\u00e9.example.com", "*:*", "/*"]),
+              "*.co", "a.*b", "a.b*", "a?.example.com", "[a].example.com", "\u00e9.example.com", "*:*", "/*"]),
     "loopback": (["127.0.0.1:8765", "localhost:80", "localhost:65535", "127.0.0.1:1"],
                  ["*:*", "localhost:*", "127.0.0.1", "localhost:0", "localhost:65536", "localhost:080", "0.0.0.0:80", "*:80",
                   "localhost:80\n", "[::1]:80", "localhost:8?", "*", "?", "localhost:", "localhost:123456"]),
