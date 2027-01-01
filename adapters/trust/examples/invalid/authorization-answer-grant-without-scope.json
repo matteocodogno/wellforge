@@ -1,0 +1,14 @@
+{
+  "schema": "decision.schema.json#/$defs/authorization_answer",
+  "description": "A grant with no scope.",
+  "breaks": {
+    "rule": "grant-needs-scope",
+    "enforced_by": "schema"
+  },
+  "instance": {
+    "granted": true,
+    "resolver": "operator-config",
+    "authorization_id": "auth-0001",
+    "expires_at": null
+  }
+}

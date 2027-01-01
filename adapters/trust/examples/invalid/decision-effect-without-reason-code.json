@@ -1,0 +1,27 @@
+{
+  "schema": "decision.schema.json#/$defs/decision",
+  "description": "A deny effect with no reason code.",
+  "breaks": {
+    "rule": "non-allow-needs-reason-code",
+    "enforced_by": "schema"
+  },
+  "instance": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "decision": "deny",
+    "effects": [
+      {
+        "class": "remote-write",
+        "target": "origin:refs/heads/main",
+        "decision": "deny",
+        "authorization_source": "none"
+      }
+    ],
+    "reason_codes": [],
+    "trust_class": "claim"
+  }
+}

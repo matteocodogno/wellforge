@@ -1,0 +1,30 @@
+{
+  "schema": "decision.schema.json#/$defs/decision",
+  "description": "An effect class outside the vocabulary.",
+  "breaks": {
+    "rule": "unknown-effect-class",
+    "enforced_by": "schema"
+  },
+  "instance": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "decision": "deny",
+    "effects": [
+      {
+        "class": "teleport",
+        "target": "x",
+        "decision": "deny",
+        "authorization_source": "none",
+        "reason_code": "TB-AUTH-MISSING"
+      }
+    ],
+    "reason_codes": [
+      "TB-AUTH-MISSING"
+    ],
+    "trust_class": "claim"
+  }
+}

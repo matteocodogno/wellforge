@@ -1,0 +1,30 @@
+{
+  "schema": "decision.schema.json#/$defs/decision",
+  "description": "A well-formed reason code that is not in reason-codes.json.",
+  "breaks": {
+    "rule": "reason-code-in-ledger",
+    "enforced_by": "semantic"
+  },
+  "instance": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "decision": "deny",
+    "effects": [
+      {
+        "class": "remote-write",
+        "target": "origin:refs/heads/main",
+        "decision": "deny",
+        "authorization_source": "none",
+        "reason_code": "TB-NOT-IN-THE-LEDGER"
+      }
+    ],
+    "reason_codes": [
+      "TB-NOT-IN-THE-LEDGER"
+    ],
+    "trust_class": "claim"
+  }
+}

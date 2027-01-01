@@ -1,0 +1,92 @@
+{
+  "schema": "trust-policy.schema.json",
+  "description": "The smallest policy: no MCP server, no verified behaviour, no agent role mapping.",
+  "instance": {
+    "schema": "wellforge.trust-policy/0.1",
+    "policy_id": "wellforge-default",
+    "policy_version": "1.0.0",
+    "contract_version": "0.1.0",
+    "defaults": {
+      "secret-read": {
+        "interactive": "ask",
+        "unattended": "deny"
+      },
+      "network-egress": {
+        "interactive": "ask",
+        "unattended": "deny"
+      },
+      "remote-write": {
+        "interactive": "ask",
+        "unattended": "deny"
+      },
+      "policy-write": {
+        "interactive": "ask",
+        "unattended": "deny"
+      },
+      "mcp-call": {
+        "interactive": "ask",
+        "unattended": "deny"
+      },
+      "delegation": {
+        "interactive": "allow",
+        "unattended": "deny"
+      }
+    },
+    "profiles": {
+      "orchestrator": {
+        "tools": [
+          "Read",
+          "Grep",
+          "Agent",
+          "Task"
+        ],
+        "effects": [
+          "delegation"
+        ],
+        "mcp": [],
+        "delegates_to": [
+          "builder",
+          "reviewer"
+        ],
+        "requires_identity": false
+      },
+      "builder": {
+        "tools": [
+          "Read",
+          "Edit",
+          "Write",
+          "Bash"
+        ],
+        "effects": [
+          "secret-read"
+        ],
+        "mcp": [],
+        "delegates_to": [],
+        "requires_identity": true
+      },
+      "reviewer": {
+        "tools": [
+          "Read",
+          "Grep"
+        ],
+        "effects": [],
+        "mcp": [],
+        "delegates_to": [],
+        "requires_identity": false
+      }
+    },
+    "agent_profiles": {},
+    "mcp": {},
+    "verified_behaviours": [],
+    "unattended_contract": {
+      "mandatory": [
+        "secret-read",
+        "network-egress",
+        "remote-write",
+        "policy-write",
+        "mcp-call",
+        "delegation"
+      ]
+    }
+  }
+}
