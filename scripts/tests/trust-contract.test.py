@@ -18,7 +18,8 @@ What is checked, in short:
     exception / timeout / malformed / scope mismatch = refusal, wildcard scope invalid);
   * the compatibility rules, the handoff and its references, the contract's file set;
   * the diff guard: the contract branch changes nothing under wellforge-plugin/, adapters/codex/,
-    wellforge-codex-plugin/ or .github/ (AC-10.2). The guard is exercised on branch `wf004-contract`
+    wellforge-codex-plugin/ or .github/ (AC-10.2), except the one `run:` line that registers this suite in
+    .github/workflows/ci.yml (plan amendment R-1). The guard is exercised on branch `wf004-contract`
     only (a later feature branch legitimately changes those paths) and reports a skip, not a pass, elsewhere.
 
 Every negative case works on an in-memory copy; nothing here edits the tree, and any socket connect raises.
@@ -53,6 +54,10 @@ ALLOWED_DELIVERY = (
     "adapters/trust/", "scripts/tests/trust-contract.test.py", "scripts/check-all.sh",
     "specs/20261204-trust-boundary/", "docs/adr/20270101-trust-", "AGENTS.md",
 )
+# Plan amendment R-1: the single .github/ change allowed is registering this suite in ci.yml, and only as added
+# lines (the `run:` line plus comment lines); any removed or other added line is an operative CI change.
+CI_FILE = ".github/workflows/ci.yml"
+CI_RUN_LINE = "- run: python3 scripts/tests/trust-contract.test.py"
 STATUS = "contract only — no enforcement; WF-004 not complete"
 
 CASES = []
@@ -1085,7 +1090,26 @@ def evidence_pointers_in_policy_examples_resolve():
 
 
 def forbidden_paths(names):
-    return [n for n in names if n.startswith(FORBIDDEN_PREFIXES)]
+    return [n for n in names if n.startswith(FORBIDDEN_PREFIXES) and n != CI_FILE]
+
+
+def ci_change_problems(diff_text):
+    """R-1: the ci.yml diff may only ADD the suite's `run:` line (once) and comment lines."""
+    problems, runs = [], 0
+    for line in diff_text.splitlines():
+        if line.startswith(("+++", "---", "@@", "diff ", "index ")):
+            continue
+        if line.startswith("-"):
+            problems.append("removed line: " + line[1:].strip())
+        elif line.startswith("+"):
+            body = line[1:].strip()
+            if body == CI_RUN_LINE:
+                runs += 1
+            elif body and not body.startswith("#"):
+                problems.append("added non-registration line: " + body)
+    if runs != 1:
+        problems.append("the suite's run line must be added exactly once (found %d)" % runs)
+    return problems
 
 
 def outside_delivery(names):
@@ -1100,13 +1124,22 @@ def git(*args):
 def the_guard_logic_flags_forbidden_and_unlisted_paths():
     assert forbidden_paths(["adapters/trust/CONTRACT.md", "scripts/check-all.sh"]) == []
     for bad in ("wellforge-plugin/hooks/hooks.json", "adapters/codex/generate.py", "wellforge-codex-plugin/x",
-                ".github/workflows/ci.yml"):
+                ".github/workflows/release.yml"):
         assert forbidden_paths(["adapters/trust/a.json", bad]) == [bad]
+    assert forbidden_paths([CI_FILE]) == [], "ci.yml is checked line by line instead (R-1)"
     assert outside_delivery(["adapters/trust/x.json", "scripts/tests/trust-contract.test.py", "scripts/check-all.sh",
                              "specs/20261204-trust-boundary/tasks.md", "docs/adr/20270101-trust-boundary-contract.md",
                              "AGENTS.md"]) == []
     assert outside_delivery(["SECURITY.md", "adapters/contract/versions.json", "scripts/tests/other.test.py"]) == \
         ["SECURITY.md", "adapters/contract/versions.json", "scripts/tests/other.test.py"]
+    # R-1: ci.yml may only gain this suite's run line (and comments).
+    ok = "+++ b/x\n@@ -1 +1,3 @@\n+      # WF-004 contract\n+      - run: python3 scripts/tests/trust-contract.test.py\n"
+    assert ci_change_problems(ok) == []
+    assert ci_change_problems(ok.replace("trust-contract", "other")), "another run line must be refused"
+    assert ci_change_problems(ok + "-      - run: python3 scripts/tests/harness-contract.test.py\n"), "a removal is refused"
+    assert ci_change_problems(ok + "+    permissions: write-all\n"), "an operative addition is refused"
+    assert ci_change_problems(ok + ok.split("\n", 2)[2]), "a second run line is refused"
+    assert ci_change_problems("+      # only a comment\n"), "no run line at all is refused"
 
 
 @case
@@ -1128,7 +1161,10 @@ def the_contract_branch_changes_nothing_operative():
     names |= set(git("ls-files", "--others", "--exclude-standard").stdout.split())  # untracked files
     assert names, "the branch changes nothing at all: the guard has nothing to guard"
     assert forbidden_paths(names) == [], forbidden_paths(names)
-    assert outside_delivery(names) == [], outside_delivery(names)
+    assert outside_delivery(names - {CI_FILE}) == [], outside_delivery(names - {CI_FILE})
+    if CI_FILE in names:
+        problems = ci_change_problems(git("diff", base, "--", CI_FILE).stdout)
+        assert problems == [], problems
 
 
 if __name__ == "__main__":

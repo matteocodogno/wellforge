@@ -145,6 +145,15 @@ argv pinned by the existing suites.
 | S7 | One live smoke per harness (envelope approved first) | — |
 | S8 | QE, security review, official eval, done | feature PR |
 
+### Amendments
+
+- **R-1 (2027-01-01, during T4).** `check-docs.py` requires every `scripts/tests/*.test.py` suite
+  to be named in a `run:` line of `.github/workflows/ci.yml` (WF-001 rule); without it the
+  quick check is red and CI would never run the contract test. S0 therefore adds exactly that
+  one `run:` line (and a comment) to `ci.yml`. It changes no runtime decision (AC-10.2 holds);
+  the contract test's diff guard accepts only added comment lines and that single run line in
+  `ci.yml`, and refuses any removed or other added line. No AC changes.
+
 ## Data model
 
 No database change. New files only:
@@ -377,7 +386,7 @@ test. Every suite reports its level; L1/L2 are never reported as end-to-end.
 | AC-9.1 | L3/L4 | S7 smoke per harness; "not qualified" until then (matrix state, S6/S7) |
 | AC-9.2 | D | smoke record fields: version, envelope, cost, sanitized (S7) |
 | AC-10.1 | C | contract PR file set exactly the listed items (S0 test on the diff's paths) |
-| AC-10.2 | C | no file under `wellforge-plugin/`, `adapters/codex/`, `.github/` changes; existing suites green (S0) |
+| AC-10.2 | C | no file under `wellforge-plugin/`, `adapters/codex/`, `wellforge-codex-plugin/`, `.github/` changes — except the one `ci.yml` line registering the contract test (R-1), checked line by line; existing suites green (S0) |
 | AC-10.3 | C | ledger rules: append-only codes, version bump class per change (S0) |
 | AC-10.4 | C | handoff validates; referenced files/anchors exist; tests need no hooks or network (S0) |
 | AC-11.1 | D | SECURITY.md section lists every required residual (S6) |
@@ -411,7 +420,8 @@ PR open or update; a branch push starts no workflow.
 - **Codex has no MCP hook / per-agent tools.** Accepted: cells unsupported/unknown, unattended
   refuses; settled at S7.
 - **Shared-file collisions with WF-010.** S0 touches none of the shared files except
-  `scripts/check-all.sh` (one line) and `AGENTS.md` (one ADR index line). Later stages rebase
+  `scripts/check-all.sh` (one line), `AGENTS.md` (three ADR index lines) and
+  `.github/workflows/ci.yml` (one `run:` line plus a comment, R-1). Later stages rebase
   late onto WF-010's merged state; the handoff lists the files.
 - **Legitimate delivery blocked** (this session's own `git push`/`gh pr`). Mitigation: operator
   authorizations documented in S6 and tested in S2 positive controls; WellForge's own PR flow is
