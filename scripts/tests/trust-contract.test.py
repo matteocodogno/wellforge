@@ -278,7 +278,20 @@ class RegistryError(Exception):
 
 
 def _glob_match(pattern, value):
-    return re.fullmatch(".*".join(re.escape(p) for p in pattern.split("*")), value) is not None
+    """The contract's dialect (CONTRACT.md 'Targets and globs'): `/`-separated segments, equal counts; within a
+    segment `*` is the only metacharacter and matches any run of characters that is not `/` (possibly empty)."""
+    ps, vs = pattern.split("/"), value.split("/")
+    return len(ps) == len(vs) and all(
+        re.fullmatch("[^/]*".join(re.escape(x) for x in p.split("*")), v) is not None for p, v in zip(ps, vs))
+
+
+def _scope_is_invalid(scope):
+    """TB-AUTH-SCOPE: a wildcard effect, or a target outside the scope-target grammar (no literal character, `?`, `[`,
+    `**`, empty / `.` / `..` segment...). Judged before the rest of the answer is validated."""
+    effect, target = scope.get("effect"), scope.get("target")
+    if isinstance(effect, str) and re.search(r"[*?\[]", effect):
+        return True
+    return isinstance(target, str) and bool(schema_problems("decision.schema.json#/$defs/scope_target", target))
 
 
 def _scope_contains(scope, query):
@@ -340,8 +353,7 @@ class ResolverRegistry:
             return "TB-AUTH-RESOLVER"
         scope = answer.get("scope")
         if isinstance(scope, dict):
-            effect, target = scope.get("effect"), scope.get("target")
-            if (isinstance(effect, str) and "*" in effect) or (isinstance(target, str) and not re.search(r"[^*\s]", target)):
+            if _scope_is_invalid(scope):
                 return "TB-AUTH-SCOPE"
         if schema_problems("decision.schema.json#/$defs/authorization_answer", answer):
             return "TB-AUTH-RESOLVER"
@@ -930,17 +942,74 @@ def a_scope_that_does_not_contain_the_query_is_a_refusal():
     ok_more = scoped(contexts=[dict(SCOPE_CTX, session_mode="unattended"), dict(SCOPE_CTX)])
     assert decide_with(lambda q: ok_more) == (True, None), "one matching context among several is enough"
     assert decide_with(lambda q: scoped(target="origin:refs/heads/feat/x")) == (True, None), "a literal target"
-    assert decide_with(lambda q: scoped(target="*/feat/x")) == (True, None)
+    assert decide_with(lambda q: scoped(target="origin:refs/heads/*/x")) == (True, None), "`*` inside a segment position"
 
 
 @case
 def a_wildcard_effect_or_an_all_matching_target_is_an_invalid_scope():
     for label, ans in {"wildcard effect": scoped(effect="*"), "partial wildcard effect": scoped(effect="remote-*"),
                        "target *": scoped(target="*"), "target **": scoped(target="**"),
-                       "target blank": scoped(target="   "), "target empty": scoped(target="")}.items():
+                       "target blank": scoped(target="   "), "target empty": scoped(target=""),
+                       "target only slash": scoped(target="/"), "question mark": scoped(target="origin:refs/heads/feat/?"),
+                       "char class": scoped(target="[!x]*"), "globstar": scoped(target="origin:refs/**"),
+                       "dot-dot segment": scoped(target="origin:refs/heads/../main"),
+                       "empty segment": scoped(target="origin:refs//heads/*"),
+                       "wildcard effect class char": scoped(effect="remote-?write")}.items():
         assert decide_with(lambda q, a=ans: a) == (False, "TB-AUTH-SCOPE"), label
     # the invalid scope is judged before the rest of the answer: a malformed extra field does not hide it
     assert decide_with(lambda q: dict(scoped(target="*"), extra=1)) == (False, "TB-AUTH-SCOPE")
+
+
+GLOB_TABLE = [  # (pattern, target, matches) - the dialect of CONTRACT.md 'Targets and globs'
+    ("origin:refs/heads/feat/*", "origin:refs/heads/feat/x", True),
+    ("origin:refs/heads/feat/*", "origin:refs/heads/feat/x/y", False),      # `*` never crosses `/`
+    ("origin:refs/heads/feat/*", "origin:refs/heads/main", False),
+    ("origin:refs/*", "origin:refs/heads/feat/x", False),
+    ("origin:*", "origin:main", True),
+    ("origin:*", "origin:refs/heads/x", False),                              # nor does a prefix star
+    ("feat-*", "feat-", True),                                               # `*` may match the empty run
+    ("a*c", "abbbc", True), ("a*c", "ac", True), ("a*c", "ab", False),
+    ("docs.example.invalid", "docs.example.invalid", True),
+    ("docs.example.invalid", "docsXexample.invalid", False),                 # `.` is a literal, not a regex dot
+    ("origin:refs/heads/?", "origin:refs/heads/x", False),                   # `?` is a literal if it ever got here
+    ("a/*/c", "a/b/c", True), ("a/*/c", "a/b/b/c", False), ("a/*/c", "a/c", False),
+]
+VALID_SCOPE_TARGETS = ["origin:refs/heads/feat/*", "origin:*", "*/feat/x", "a*", "*a", "a*b", "*a*", "a/*/c",
+                       "docs.example.invalid", "*:refs/heads/*", ".github/*", "x*/y*", "x%2e%2e"]
+INVALID_SCOPE_TARGETS = ["*", "**", "*/*", "/", "", "a/**", "a**b", "?", "a?", "[!x]*", "**/?", "feat/../main", "a//b",
+                         "/a", "a/", "..", ".", "a/..", "*/..", "a/./b", "a b", "   ", "a\n", "a*\n", "a\\b", "a[b]"]
+
+
+@case
+def the_glob_dialect_is_only_star_within_a_segment_and_the_double_is_faithful():
+    """B3: the double's matcher follows the written dialect, and the scope-target grammar admits exactly it."""
+    for pattern, target, expected in GLOB_TABLE:
+        assert _glob_match(pattern, target) is expected, (pattern, target, expected)
+    sub, root = resolve_ref("decision.schema.json#/$defs/scope_target")
+    for ok in VALID_SCOPE_TARGETS:
+        assert S.validate(ok, sub, root) == [], ok
+    for bad in INVALID_SCOPE_TARGETS:
+        assert S.validate(bad, sub, root), "the scope-target grammar admitted %r" % bad
+    # every pattern the grammar admits has a literal character, so it cannot match every target of every shape
+    assert all(re.search(r"[^*/]", ok) for ok in VALID_SCOPE_TARGETS)
+    # concrete targets (effects, queries): normalised, no metacharacter
+    csub, croot = resolve_ref("decision.schema.json#/$defs/target")
+    for ok in ("origin:refs/heads/feat/x", "docs.example.invalid", ".github/workflows/ci.yml", "...", "unknown-tool"):
+        assert S.validate(ok, csub, croot) == [], ok
+    for bad in ("", "/", "/a", "a/", "a//b", "a/./b", "a/../b", "..", ".", "a*", "a?", "a[b]", "a b", "a\n", "feat/../main"):
+        assert S.validate(bad, csub, croot), "the target grammar admitted %r" % bad
+    # through the resolver: `?` and `[` patterns authorize nothing, and `*` does not cross a segment
+    assert decide_with(lambda q: scoped(target="origin:refs/heads/?/?")) == (False, "TB-AUTH-SCOPE")
+    assert decide_with(lambda q: scoped(target="origin:refs/*")) == (False, "TB-AUTH-RESOLVER")
+    assert decide_with(lambda q: scoped(target="origin:refs/heads/feat/*")) == (True, None)
+    reg = ResolverRegistry()
+    reg.register("r", lambda q: answer())
+    for bad_target in ("origin:refs/heads/../main", "origin:refs//heads/x", "origin:refs/heads/*", "?"):
+        try:
+            reg.authorize(dict(QUERY, target=bad_target), NOW)
+        except ValueError:
+            continue
+        raise AssertionError("a non-normalised query target was accepted: %r" % bad_target)
 
 
 @case
