@@ -1,0 +1,30 @@
+{
+  "schema": "decision.schema.json#/$defs/decision",
+  "description": "A decision record claiming trust class trusted: a decision is a claim at best, never trusted and never evidence.",
+  "breaks": {
+    "rule": "decision-not-trusted",
+    "enforced_by": "schema"
+  },
+  "instance": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "decision": "deny",
+    "effects": [
+      {
+        "class": "remote-write",
+        "target": "origin:refs/heads/feat/x",
+        "decision": "deny",
+        "reason_code": "TB-AUTH-MISSING",
+        "authorization_source": "none"
+      }
+    ],
+    "reason_codes": [
+      "TB-AUTH-MISSING"
+    ],
+    "trust_class": "trusted"
+  }
+}

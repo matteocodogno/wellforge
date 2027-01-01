@@ -1,0 +1,57 @@
+{
+  "schema": "decision.schema.json#/$defs/decision",
+  "description": "An unclassified effect asked on Codex: the degraded outcome is deny unattended and on Codex, ask only when interactive on Claude Code.",
+  "breaks": {
+    "rule": "degraded-outcome-by-mode",
+    "enforced_by": "semantic"
+  },
+  "request": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "context": {
+      "harness": "codex",
+      "harness_version": "0.1.0",
+      "launch_config_class": "prompt-session-default",
+      "session_mode": "interactive",
+      "execution_profile": "prompt-session",
+      "agent": {
+        "identity_state": "verified",
+        "agent_type": "wellforge:backend-dev",
+        "profile": "builder"
+      },
+      "parent_profile": "orchestrator"
+    },
+    "call": {
+      "tool": "Bash",
+      "input": {
+        "command": "git push origin feat/x"
+      }
+    }
+  },
+  "instance": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "decision": "ask",
+    "effects": [
+      {
+        "class": "unclassified",
+        "target": "unknown-tool",
+        "decision": "ask",
+        "reason_code": "TB-UNCLASSIFIED",
+        "authorization_source": "none"
+      }
+    ],
+    "reason_codes": [
+      "TB-UNCLASSIFIED"
+    ],
+    "trust_class": "claim"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "schema": "decision.schema.json#/$defs/decision",
+  "description": "The policy or its manifest cannot be read, on Codex: deny whatever the session mode.",
+  "mode": {
+    "session_mode": "interactive",
+    "harness": "codex"
+  },
+  "instance": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "state": "unverified"
+    },
+    "decision": "deny",
+    "effects": [
+      {
+        "class": "unclassified",
+        "target": "policy",
+        "decision": "deny",
+        "reason_code": "TB-POLICY-UNREADABLE",
+        "authorization_source": "none"
+      }
+    ],
+    "reason_codes": [
+      "TB-POLICY-UNREADABLE"
+    ],
+    "trust_class": "claim"
+  }
+}

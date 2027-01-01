@@ -1,6 +1,6 @@
 {
   "schema": "decision.schema.json#/$defs/decision",
-  "description": "An unclassified effect, denied unattended.",
+  "description": "A call the classifier cannot place into an effect class: an unclassified effect, deny when unattended (WF-002).",
   "request": {
     "contract_version": "0.1.0",
     "policy_ref": {
@@ -41,8 +41,8 @@
         "class": "unclassified",
         "target": "unknown-tool",
         "decision": "deny",
-        "authorization_source": "none",
-        "reason_code": "TB-UNCLASSIFIED"
+        "reason_code": "TB-UNCLASSIFIED",
+        "authorization_source": "none"
       }
     ],
     "reason_codes": [

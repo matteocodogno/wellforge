@@ -82,6 +82,15 @@ path, filename or producer string is an input to the computation: none of the sh
 `decision.schema.json` has such a field that feeds the class (`trust_class` in a `decision` is an
 output). Raising a `claim` to evidence is WF-010's and WF-011's, not this contract's.
 
+**The class of a decision record.** A decision is derived from a request whose `call.input` is
+`untrusted` and from trusted policy, so by the minimum rule it can never be `trusted`. Its
+`trust_class` is `claim` when it is written where a worker can write (the run-event file and every
+node WF-004 knows) and `untrusted` when it arrived from anywhere else (read back from a tool
+output, a file of unknown origin, a message). `trusted` is not a value a decision can hold
+(`decision-not-trusted`). A decision record is a claim about what was decided: it is never
+evidence that an effect did or did not happen, and WF-010 and WF-011 may raise it only through
+their own checks.
+
 ## Decision input and output
 
 `request` (built by an enforcement point) carries `contract_version`, `policy_ref`, `context`
@@ -89,15 +98,45 @@ output). Raising a `claim` to evidence is WF-010's and WF-011's, not this contra
 state, type and profile, parent profile) and `call` (`tool`, opaque `input`). `decision`
 carries `decision`, the `effects` it is made of, `reason_codes` and `trust_class`.
 
-- The classifier yields the **set** of effects of a call. An effect that cannot be classified has
-  class `unclassified`, decided by the WF-002 degraded contract of the mode (`TB-UNCLASSIFIED`,
-  `TB-INPUT-UNREADABLE`).
+- The classifier yields the **set** of effects of a call. An empty set means the classifier
+  **positively recognised** the call as effect-free (a known tool with no controlled effect, or
+  a shell command that matches no controlled effect, which AC-2.4 keeps as a documented residual
+  and not as a classification). It never means "nothing was found": a tool or shape the
+  classifier does not know is an effect of class `unclassified`, never an empty set. A
+  `WebFetch`, `WebSearch`, `Agent`, `Task` or MCP (`mcp__*`) call is never effect-free
+  (`effectful-tool-needs-effects`; a floor the binding's classifier extends, not the list of
+  effectful tools).
+- **Unclassified fails closed.** An effect of class `unclassified` (`TB-UNCLASSIFIED`,
+  `TB-INPUT-UNREADABLE`, and the policy failures below) is never `allow`
+  (`unclassified-never-allow`). Its decision is the WF-002 degraded outcome of the mode: `ask`
+  when interactive on Claude Code, `deny` when unattended and on Codex in any mode
+  (`degraded-outcome-by-mode`). A tool the profile does not permit (`TB-PROFILE-TOOL`) that
+  carries no controlled effect is also an `unclassified` effect, and is refused, never allowed.
 - `decision` is the most restrictive of the effects' decisions, by `decision_order`
-  (`allow` < `ask` < `deny`). No effects means `allow` with no reason code.
+  (`allow` < `ask` < `deny`). No effects means `allow` with no reason code (only for a recognised
+  effect-free call, see above).
 - Each non-allow effect has exactly one reason code; `reason_codes` lists them, one per non-allow
   effect, in effect order; an allow effect has none.
-- `ask` never appears when the session is unattended (`TB-UNATTENDED-NO-ASK` names the
-  conversion to `deny`).
+- **One code per effect, and which.** When several codes could describe one effect, the most
+  specific that applies is the effect's one code: `TB-AUTH-REPO-IGNORED` (an authorization was
+  found in a repository file and ignored) replaces `TB-AUTH-MISSING`, `TB-IDENTITY-UNVERIFIED-VERSION`
+  replaces `TB-IDENTITY-REQUIRED` when the cause is a missing `verified_behaviours` row, and
+  `TB-UNATTENDED-NO-ASK` is the code of an effect only when a component produced an `ask` in an
+  unattended session and **nothing more specific** explains it; it names that conversion to `deny`.
+  The codes an effect may carry are limited by its class (`applies_to` in `reason-codes.json`,
+  `reason-code-fits-effect-class`).
+- `ask` never appears when the session is unattended (`no-ask-unattended`).
+- **A policy that cannot be verified** (`TB-POLICY-INTEGRITY`, `TB-POLICY-SCHEMA`,
+  `TB-POLICY-UNREADABLE`) is recorded with `policy_ref: {"state": "unverified"}`: no id, version or
+  digest, because a digest of an unverified policy would claim a verification that did not happen
+  (`policy-ref-state-shape`). The decision has one effect of class `unclassified`, target `policy`,
+  with the policy code, and is the degraded outcome of the mode, never `allow`
+  (`policy-failure-representation`). A verified reference is `{id, version, digest}` as in a
+  request (`state` may be written as `verified`). An input that cannot be parsed
+  (`TB-INPUT-UNREADABLE`) has no request: the decision keeps the verified policy reference, has one
+  `unclassified` effect with target `unparseable`, and the consumer keeps the session mode and
+  harness it knew (the examples carry it as `mode` beside the record) to prove the degraded
+  outcome. A consumer always keeps the request, or the mode, next to the decision it checks.
 - A call whose authorization depends on a role-dependent guarantee while the agent identity is
   `not_established` is `deny` (`TB-IDENTITY-REQUIRED`) in every mode, never `ask`. Identity is
   `verified` only when `(harness, harness_version, launch_config_class)` matches a row of the
@@ -192,11 +231,17 @@ checks them. A consumer must enforce **both** kinds.
 | `scope-contexts-non-empty` | schema | `contexts` holds at least one context: an empty list applies to nothing and is invalid, not a grant of nothing. |
 | `grant-needs-expires-at` | schema | A grant carries `expires_at` (an instant or `null` for no expiry); it is never left out. |
 | `verified-identity-complete` | schema | `identity_state: verified` carries `agent_type` and `profile`. |
+| `policy-ref-state-shape` | schema | A decision's `policy_ref` is `{state: unverified}` alone, or id, version and digest. |
+| `unclassified-never-allow` | schema | An `unclassified` effect is `ask` or `deny`, never `allow`. |
+| `decision-not-trusted` | schema | A decision's `trust_class` is `untrusted` or `claim`, never `trusted`. |
 | `no-trust-input` | schema | A request, query or context has no field that carries a trust class. |
 | `no-ask-unattended` | semantic | A decision for an unattended request is never `ask` (nor has an `ask` effect). |
 | `decision-most-restrictive` | semantic | `decision` equals the most restrictive effect decision. |
 | `one-reason-code-per-non-allow-effect` | semantic | `reason_codes` is exactly the reason codes of the non-allow effects, one each, in order; an allow effect has none. |
 | `reason-code-in-ledger` | semantic | Every reason code is an active code of `reason-codes.json`. |
+| `effectful-tool-needs-effects` | semantic | `WebFetch`, `WebSearch`, `Agent`, `Task` and `mcp__*` calls never have an empty effect set. |
+| `degraded-outcome-by-mode` | semantic | An unclassified effect from a classification, input or policy failure is `ask` only when interactive on Claude Code, otherwise `deny`. |
+| `policy-failure-representation` | semantic | A `TB-POLICY-*` code goes with an unverified `policy_ref` and only with it; an unverified policy's decision is never `allow`, has effects, and each is an `unclassified` effect with a policy code. |
 | `empty-effects-allow` | semantic | No effects means `allow`, with no reason code. |
 | `mandatory-all-effect-classes` | semantic | A policy's `unattended_contract.mandatory` is each of the six effect classes exactly once. |
 | `profile-references-resolve` | semantic | Every profile name in `agent_profiles` and `delegates_to` is a key of `profiles`. |
@@ -205,8 +250,8 @@ checks them. A consumer must enforce **both** kinds.
 
 Every file under `examples/` is a wrapper: `schema` (file, optionally `#/$defs/<name>`),
 `description`, `instance`, and for a decision that is judged against its request an optional
-`request`. An invalid example also has `breaks: {rule, enforced_by}` where `rule` is a row of the
-table above and `enforced_by` is `schema` (the schema reports it) or `semantic` (the schema
+`request` (or, when no request could be parsed, a `mode` of `session_mode` and `harness`). An
+invalid example also has `breaks: {rule, enforced_by}` where `rule` is a row of the table above and `enforced_by` is `schema` (the schema reports it) or `semantic` (the schema
 accepts it and the contract test's semantic check reports exactly that rule). There is at least
 one invalid example for every rule of the table. A valid example passes the schema and every
 semantic rule.

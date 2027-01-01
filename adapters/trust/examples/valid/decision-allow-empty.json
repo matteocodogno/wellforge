@@ -1,6 +1,6 @@
 {
   "schema": "decision.schema.json#/$defs/decision",
-  "description": "No effects: allow, no reason code.",
+  "description": "A recognised effect-free call (a file-name search): no controlled effect, so allow with no reason code. An unknown tool or shape would be an unclassified effect instead, never empty.",
   "request": {
     "contract_version": "0.1.0",
     "policy_ref": {
@@ -22,9 +22,9 @@
       "parent_profile": "orchestrator"
     },
     "call": {
-      "tool": "Bash",
+      "tool": "Glob",
       "input": {
-        "command": "git push origin feat/x"
+        "pattern": "docs/*.md"
       }
     }
   },

@@ -1,0 +1,30 @@
+{
+  "schema": "decision.schema.json#/$defs/decision",
+  "description": "The hook input could not be parsed, so there is no request: the policy is verified (a digest exists), the one effect is unclassified with target `unparseable`, and the mode is given beside the record.",
+  "mode": {
+    "session_mode": "interactive",
+    "harness": "claude-code"
+  },
+  "instance": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "decision": "ask",
+    "effects": [
+      {
+        "class": "unclassified",
+        "target": "unparseable",
+        "decision": "ask",
+        "reason_code": "TB-INPUT-UNREADABLE",
+        "authorization_source": "none"
+      }
+    ],
+    "reason_codes": [
+      "TB-INPUT-UNREADABLE"
+    ],
+    "trust_class": "claim"
+  }
+}

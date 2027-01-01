@@ -1,0 +1,47 @@
+{
+  "schema": "decision.schema.json#/$defs/decision",
+  "description": "An MCP call decided with no effects and allow: an empty effect set is only for a call the classifier recognised as effect-free, and an MCP tool always carries an mcp-call effect (the concealment this rule closes).",
+  "breaks": {
+    "rule": "effectful-tool-needs-effects",
+    "enforced_by": "semantic"
+  },
+  "request": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "context": {
+      "harness": "claude-code",
+      "harness_version": "2.1.347",
+      "launch_config_class": "prompt-session-default",
+      "session_mode": "unattended",
+      "execution_profile": "prompt-session",
+      "agent": {
+        "identity_state": "verified",
+        "agent_type": "wellforge:backend-dev",
+        "profile": "builder"
+      },
+      "parent_profile": "orchestrator"
+    },
+    "call": {
+      "tool": "mcp__context-hub__chub_get",
+      "input": {
+        "id": "x"
+      }
+    }
+  },
+  "instance": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "id": "wellforge-default",
+      "version": "1.0.0",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    },
+    "decision": "allow",
+    "effects": [],
+    "reason_codes": [],
+    "trust_class": "claim"
+  }
+}

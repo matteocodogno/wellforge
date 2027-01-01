@@ -150,8 +150,22 @@ def active_codes(ledger):
     return {c["code"] for c in ledger["codes"] if c["status"] == "active"}
 
 
-def semantic_rules(ref, instance, request=None, ledger=LEDGER, vocab=VOCAB):
-    """The semantic rules `instance` breaks (sorted ids), for an instance that already passes its schema."""
+POLICY_FAILURE_CODES = {"TB-POLICY-INTEGRITY", "TB-POLICY-SCHEMA", "TB-POLICY-UNREADABLE"}
+DEGRADED_CODES = POLICY_FAILURE_CODES | {"TB-UNCLASSIFIED", "TB-INPUT-UNREADABLE"}
+# Tools whose recognition always yields a controlled effect (AC-2.3, AC-2.4): web fetch/search are network effects,
+# delegation tools are delegation effects, MCP tools are MCP calls. A floor, not the classifier.
+EFFECTFUL_TOOLS = {"Agent", "Task", "WebFetch", "WebSearch"}
+EFFECTFUL_TOOL_PREFIX = "mcp__"
+
+
+def degraded_outcome(ctx):
+    """WF-002: a decision that cannot be made is `ask` when interactive and `deny` when unattended and on Codex."""
+    return "deny" if ctx["session_mode"] == "unattended" or ctx["harness"] == "codex" else "ask"
+
+
+def semantic_rules(ref, instance, request=None, ledger=LEDGER, vocab=VOCAB, mode=None):
+    """The semantic rules `instance` breaks (sorted ids), for an instance that already passes its schema.
+    `mode` ({session_mode, harness}) stands in for a request's context when no request could be parsed."""
     broken = set()
     kind = ref.split("#/$defs/")[-1] if "#" in ref else "policy"
     if kind == "policy":
@@ -166,9 +180,13 @@ def semantic_rules(ref, instance, request=None, ledger=LEDGER, vocab=VOCAB):
     elif kind == "decision":
         order = vocab["decision_order"]
         effects = instance["effects"]
+        ctx = request["context"] if request is not None else mode
         if not effects:
             if instance["decision"] != "allow" or instance["reason_codes"]:
                 broken.add("empty-effects-allow")
+            tool = request["call"]["tool"] if request is not None else ""
+            if tool in EFFECTFUL_TOOLS or tool.startswith(EFFECTFUL_TOOL_PREFIX):
+                broken.add("effectful-tool-needs-effects")
         else:
             most = max((e["decision"] for e in effects), key=order.index)
             if instance["decision"] != most:
@@ -183,6 +201,16 @@ def semantic_rules(ref, instance, request=None, ledger=LEDGER, vocab=VOCAB):
         if request is not None and request["context"]["session_mode"] == "unattended":
             if instance["decision"] == "ask" or any(e["decision"] == "ask" for e in effects):
                 broken.add("no-ask-unattended")
+        if ctx is not None and any(
+                e["class"] == "unclassified" and e.get("reason_code") in DEGRADED_CODES
+                and e["decision"] not in ("allow", degraded_outcome(ctx)) for e in effects):
+            broken.add("degraded-outcome-by-mode")
+        unverified = instance["policy_ref"].get("state") == "unverified"
+        policy_codes = used & POLICY_FAILURE_CODES
+        if (unverified and (instance["decision"] == "allow" or not effects or any(
+                e["class"] != "unclassified" or e.get("reason_code") not in POLICY_FAILURE_CODES for e in effects))) \
+                or (policy_codes and not unverified):
+            broken.add("policy-failure-representation")
     return sorted(broken)
 
 
@@ -582,7 +610,7 @@ def schema_enumerations_equal_the_vocabulary():
         assert defs["decision_value"]["enum"] == VOCAB["decisions"]
     assert dec["effect"]["properties"]["class"]["enum"] == VOCAB["effect_classes"] + [VOCAB["unclassified"]]
     assert dec["effect"]["properties"]["authorization_source"]["enum"] == VOCAB["authorization_sources"]
-    assert dec["decision"]["properties"]["trust_class"]["enum"] == VOCAB["trust_classes"]
+    assert dec["decision"]["properties"]["trust_class"]["enum"] == [c for c in VOCAB["trust_classes"] if c != "trusted"]
     assert dec["agent"]["properties"]["identity_state"]["enum"] == VOCAB["identity_states"]
     for holder in (dec["context"], dec["scope_context"]):
         assert holder["properties"]["harness"]["enum"] == VOCAB["harnesses"]
@@ -625,7 +653,7 @@ def example_wrappers_have_the_documented_shape():
     for kind in ("valid", "invalid"):
         for p in example_files(kind):
             ex = load(p)
-            allowed = {"schema", "description", "instance", "request"} | ({"breaks"} if kind == "invalid" else set())
+            allowed = {"schema", "description", "instance", "request", "mode"} | ({"breaks"} if kind == "invalid" else set())
             assert set(ex) <= allowed and {"schema", "description", "instance"} <= set(ex), p.name
             assert ex["schema"].split("#")[0] in SCHEMAS, p.name
             resolve_ref(ex["schema"])
@@ -633,6 +661,9 @@ def example_wrappers_have_the_documented_shape():
                 assert set(ex["breaks"]) == {"rule", "enforced_by"} and ex["breaks"]["enforced_by"] in ("schema", "semantic"), p.name
             if "request" in ex:
                 assert schema_problems("decision.schema.json#/$defs/request", ex["request"]) == [], p.name
+            if "mode" in ex:
+                assert "request" not in ex and set(ex["mode"]) == {"session_mode", "harness"}, p.name
+                assert ex["mode"]["session_mode"] in VOCAB["session_modes"] and ex["mode"]["harness"] in VOCAB["harnesses"], p.name
 
 
 @case
@@ -640,7 +671,7 @@ def every_valid_example_validates_and_breaks_no_semantic_rule():
     for p in example_files("valid"):
         ex = load(p)
         assert schema_problems(ex["schema"], ex["instance"]) == [], (p.name, schema_problems(ex["schema"], ex["instance"]))
-        assert semantic_rules(ex["schema"], ex["instance"], ex.get("request")) == [], p.name
+        assert semantic_rules(ex["schema"], ex["instance"], ex.get("request"), mode=ex.get("mode")) == [], p.name
 
 
 @case
@@ -653,7 +684,7 @@ def every_invalid_example_fails_in_the_layer_it_names():
             assert problems, "%s: the schema accepted an instance that breaks %s" % (p.name, rule)
         else:
             assert problems == [], "%s: a semantic example must pass the schema: %s" % (p.name, problems)
-            assert semantic_rules(ex["schema"], ex["instance"], ex.get("request")) == [rule], \
+            assert semantic_rules(ex["schema"], ex["instance"], ex.get("request"), mode=ex.get("mode")) == [rule], \
                 "%s: semantic check must report exactly %s" % (p.name, rule)
 
 
@@ -720,6 +751,68 @@ def semantic_rules_catch_each_break_and_only_it_on_mutated_copies():
     assert semantic_rules(pref, p) == ["mandatory-all-effect-classes"]
     p = copy.deepcopy(pol); p["profiles"]["orchestrator"]["delegates_to"].append("ghost")
     assert semantic_rules(pref, p) == ["profile-references-resolve"]
+
+
+def _decision_example(name):
+    ex = load(TRUST / "examples" / "valid" / (name + ".json"))
+    return ex["instance"], ex.get("request"), ex.get("mode")
+
+
+@case
+def an_unclassified_effect_and_an_unverified_policy_fail_closed_on_mutated_copies():
+    """B1, B2, B4: the fail-closed rules catch exactly their break on mutated copies of valid records."""
+    ref = "decision.schema.json#/$defs/decision"
+    base, req, _ = _decision_example("decision-unclassified")       # unattended, deny, TB-UNCLASSIFIED
+    assert schema_problems(ref, base) == [] and semantic_rules(ref, base, req) == []
+    for cls in SIX + ["unclassified"]:                                # the schema never lets `unclassified` allow
+        d = copy.deepcopy(base); e = d["effects"][0]
+        e["class"], e["decision"] = cls, "allow"; del e["reason_code"]; d["decision"] = "allow"; d["reason_codes"] = []
+        assert bool(schema_problems(ref, d)) == (cls == "unclassified"), cls
+    # the degraded outcome by mode, for every (mode, harness): only the table's outcome is accepted
+    for mode, harness, outcome in (("interactive", "claude-code", "ask"), ("interactive", "codex", "deny"),
+                                   ("unattended", "claude-code", "deny"), ("unattended", "codex", "deny")):
+        assert degraded_outcome({"session_mode": mode, "harness": harness}) == outcome
+        for decision in ("ask", "deny"):
+            d = copy.deepcopy(base); d["effects"][0]["decision"] = d["decision"] = decision
+            r = copy.deepcopy(req); r["context"].update(session_mode=mode, harness=harness)
+            got = [x for x in semantic_rules(ref, d, r) if x == "degraded-outcome-by-mode"]
+            assert bool(got) == (decision != outcome), (mode, harness, decision)
+    # the same outcome table governs an unreadable input and a policy failure (no request: the mode travels beside)
+    for name in ("decision-input-unreadable", "decision-policy-integrity", "decision-policy-schema", "decision-policy-unreadable"):
+        inst, _, mode = _decision_example(name)
+        assert semantic_rules(ref, inst, mode=mode) == [], name
+        for m, h in (("interactive", "claude-code"), ("interactive", "codex"), ("unattended", "claude-code")):
+            for decision in ("ask", "deny"):
+                d = copy.deepcopy(inst); d["effects"][0]["decision"] = d["decision"] = decision
+                fired = "degraded-outcome-by-mode" in semantic_rules(ref, d, mode={"session_mode": m, "harness": h})
+                assert fired == (decision != degraded_outcome({"session_mode": m, "harness": h})), (name, m, h, decision)
+    # an empty effect set is refused for the tools that always carry an effect, and only for them
+    empty = _decision_example("decision-allow-empty")[0]
+    for tool, refused in (("Glob", False), ("Read", False), ("WebFetch", True), ("WebSearch", True), ("Agent", True),
+                          ("Task", True), ("mcp__x__y", True), ("mcp__", True), ("mcpx", False)):
+        r = copy.deepcopy(req); r["call"]["tool"] = tool
+        assert ("effectful-tool-needs-effects" in semantic_rules(ref, empty, r)) is refused, tool
+    # an unverified policy: never allow, only unclassified effects with a policy code, and the code needs the state
+    pol, _, mode = _decision_example("decision-policy-integrity")
+    assert semantic_rules(ref, pol, mode=mode) == []
+    d = copy.deepcopy(pol); d["decision"] = "allow"; d["effects"] = []; d["reason_codes"] = []
+    assert semantic_rules(ref, d, mode=mode) == ["policy-failure-representation"]
+    d = copy.deepcopy(pol); d["effects"][0]["class"] = "remote-write"
+    assert semantic_rules(ref, d, mode=mode) == ["policy-failure-representation"]
+    d = copy.deepcopy(pol); d["effects"][0].update(reason_code="TB-UNCLASSIFIED"); d["reason_codes"] = ["TB-UNCLASSIFIED"]
+    assert semantic_rules(ref, d, mode=mode) == ["policy-failure-representation"]
+    d = copy.deepcopy(pol); d["policy_ref"] = copy.deepcopy(POLICY_REF)
+    assert semantic_rules(ref, d, mode=mode) == ["policy-failure-representation"]
+    # the policy reference shapes
+    for shape, ok in ((dict(POLICY_REF), True), (dict(POLICY_REF, state="verified"), True), ({"state": "unverified"}, True),
+                      (dict(POLICY_REF, state="unverified"), False), ({"state": "verified"}, False),
+                      ({"id": "wellforge-default", "version": "1.0.0"}, False), ({}, False), ({"state": "maybe"}, False)):
+        d = copy.deepcopy(pol); d["policy_ref"] = shape
+        assert (not [p for p in schema_problems(ref, d) if "policy_ref" in p]) is ok, shape
+    # a decision is never trusted
+    for klass in VOCAB["trust_classes"]:
+        d = copy.deepcopy(base); d["trust_class"] = klass
+        assert bool(schema_problems(ref, d)) == (klass == "trusted"), klass
 
 
 @case
