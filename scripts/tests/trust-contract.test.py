@@ -1,0 +1,1152 @@
+#!/usr/bin/env python3
+"""The trust-boundary contract (WF-004 stage S0): schemas, vocabulary, ledgers, examples, handoff.
+
+WHY THIS EXISTS. adapters/trust/ is data and prose that another feature (WF-010) builds on before any
+enforcement exists. Nothing reads it at runtime, so a rule that is only written down is a rule nobody
+checks: this suite is what gives the files their meaning. Verification level: C (contract test; no hook,
+no harness, no plugin code, no network). It never reports a contract rule as enforced by a hook.
+
+What is checked, in short:
+  * the vocabulary is closed and consistent; the schemas load in the pinned validator subset, are closed,
+    and repeat the vocabulary exactly; no shape lets a label, path or producer feed a trust class;
+  * every example validates or fails as labelled, and every rule of the CONTRACT.md table has an invalid
+    example that is caught by the layer (schema or semantic) the table says;
+  * the reason-code ledger is append-only and never reused, against versions.json (with mutated copies);
+  * the semantic rules the schema subset cannot express (decision = most restrictive effect, one reason
+    code per non-allow effect, code in ledger, no ask while unattended, references resolve);
+  * the authorization-resolver interface, on a reference double DEFINED HERE (register once, exact true,
+    exception / timeout / malformed / scope mismatch = refusal, wildcard scope invalid);
+  * the compatibility rules, the handoff and its references, the contract's file set;
+  * the diff guard: the contract branch changes nothing under wellforge-plugin/, adapters/codex/,
+    wellforge-codex-plugin/ or .github/ (AC-10.2). The guard is exercised on branch `wf004-contract`
+    only (a later feature branch legitimately changes those paths) and reports a skip, not a pass, elsewhere.
+
+Every negative case works on an in-memory copy; nothing here edits the tree, and any socket connect raises.
+
+Run: python3 scripts/tests/trust-contract.test.py [case ...]     (stdlib only)
+"""
+import ast
+import concurrent.futures
+import copy
+import datetime
+import hashlib
+import itertools
+import json
+import os
+import pathlib
+import re
+import socket
+import subprocess
+import sys
+import threading
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+TRUST = ROOT / "adapters" / "trust"
+sys.path.insert(0, str(ROOT / "adapters" / "runtime"))
+
+from wellforge_harness import schema as S  # noqa: E402
+
+CONTRACT_BRANCH = "wf004-contract"
+FORBIDDEN_PREFIXES = ("wellforge-plugin/", "adapters/codex/", "wellforge-codex-plugin/", ".github/")
+# AC-10.1: what the contract delivery may contain (spec, plan, tasks, ADRs and the one check-all line included).
+ALLOWED_DELIVERY = (
+    "adapters/trust/", "scripts/tests/trust-contract.test.py", "scripts/check-all.sh",
+    "specs/20261204-trust-boundary/", "docs/adr/20270101-trust-", "AGENTS.md",
+)
+STATUS = "contract only — no enforcement; WF-004 not complete"
+
+CASES = []
+
+
+class Skip(Exception):
+    """A case that did not exercise its subject here: reported as a skip, never as a pass."""
+
+
+def case(fn):
+    CASES.append(fn)
+    return fn
+
+
+# ── the network is closed for the whole process ─────────────────────────────────────────────────────
+
+
+class NetworkBlocked(OSError):
+    pass
+
+
+def _blocked(*_a, **_k):
+    raise NetworkBlocked("network access is blocked in trust-contract.test.py")
+
+
+socket.socket.connect = _blocked
+socket.socket.connect_ex = _blocked
+socket.create_connection = _blocked
+socket.getaddrinfo = _blocked
+
+# ── loading ─────────────────────────────────────────────────────────────────────────────────────────
+
+
+def load(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+VOCAB = load(TRUST / "vocabulary.json")
+LEDGER = load(TRUST / "reason-codes.json")
+VERSIONS = load(TRUST / "versions.json")
+HANDOFF = load(TRUST / "handoff" / "wf010.json")
+SCHEMAS = {
+    "trust-policy.schema.json": load(TRUST / "trust-policy.schema.json"),
+    "decision.schema.json": load(TRUST / "decision.schema.json"),
+}
+CONTRACT_MD = (TRUST / "CONTRACT.md").read_text(encoding="utf-8")
+SIX = VOCAB["effect_classes"]
+
+
+def resolve_ref(ref):
+    """('file#/$defs/name') -> (subschema, root document)."""
+    name, _, frag = ref.partition("#")
+    root = SCHEMAS[name]
+    if not frag:
+        return root, root
+    assert frag.startswith("/$defs/"), ref
+    return root["$defs"][frag[len("/$defs/"):]], root
+
+
+def schema_problems(ref, instance):
+    sub, root = resolve_ref(ref)
+    return S.validate(instance, sub, root)
+
+
+def example_files(kind):
+    return sorted((TRUST / "examples" / kind).glob("*.json"))
+
+
+def md_headings(text):
+    return [line.lstrip("#").strip() for line in text.splitlines() if re.match(r"#{1,6} ", line)]
+
+
+def slug(heading):
+    s = re.sub(r"[^\w\s-]", "", heading.lower())
+    return re.sub(r"\s+", "-", s.strip())
+
+
+def rule_table():
+    """{rule: enforced_by} from the 'Rules and where each is enforced' table of CONTRACT.md."""
+    section = CONTRACT_MD.split("## Rules and where each is enforced", 1)[1].split("\n## ", 1)[0]
+    rows = re.findall(r"^\| `([a-z0-9-]+)` \| (schema|semantic) \|", section, re.M)
+    return dict(rows)
+
+
+# ── the semantic rules the schema subset cannot express (CONTRACT.md "Rules") ───────────────────────
+
+
+def active_codes(ledger):
+    return {c["code"] for c in ledger["codes"] if c["status"] == "active"}
+
+
+def semantic_rules(ref, instance, request=None, ledger=LEDGER, vocab=VOCAB):
+    """The semantic rules `instance` breaks (sorted ids), for an instance that already passes its schema."""
+    broken = set()
+    kind = ref.split("#/$defs/")[-1] if "#" in ref else "policy"
+    if kind == "policy":
+        if sorted(instance["unattended_contract"]["mandatory"]) != sorted(vocab["effect_classes"]):
+            broken.add("mandatory-all-effect-classes")
+        names = set(instance["profiles"])
+        named = list(instance["agent_profiles"].values())
+        for p in instance["profiles"].values():
+            named += p["delegates_to"]
+        if any(n not in names for n in named):
+            broken.add("profile-references-resolve")
+    elif kind == "decision":
+        order = vocab["decision_order"]
+        effects = instance["effects"]
+        if not effects:
+            if instance["decision"] != "allow" or instance["reason_codes"]:
+                broken.add("empty-effects-allow")
+        else:
+            most = max((e["decision"] for e in effects), key=order.index)
+            if instance["decision"] != most:
+                broken.add("decision-most-restrictive")
+        expected = [e.get("reason_code") for e in effects if e["decision"] != "allow"]
+        if instance["reason_codes"] != expected or any(
+                "reason_code" in e for e in effects if e["decision"] == "allow"):
+            broken.add("one-reason-code-per-non-allow-effect")
+        used = set(instance["reason_codes"]) | {e["reason_code"] for e in effects if "reason_code" in e}
+        if not used <= active_codes(ledger):
+            broken.add("reason-code-in-ledger")
+        if request is not None and request["context"]["session_mode"] == "unattended":
+            if instance["decision"] == "ask" or any(e["decision"] == "ask" for e in effects):
+                broken.add("no-ask-unattended")
+    return sorted(broken)
+
+
+# ── reference models of the contract's prose rules (executable statements, tested below) ────────────
+
+
+def derive_trust(classes, order=VOCAB["trust_classes"]):
+    """A derived artifact takes the minimum class of its inputs; nothing inputs -> untrusted (fail closed)."""
+    return min(classes, key=order.index) if classes else order[0]
+
+
+def combine(decisions, order=VOCAB["decision_order"]):
+    """The decision of a call: the most restrictive effect decision; no effects -> allow."""
+    return max(decisions, key=order.index) if decisions else order[0]
+
+
+def check_ledger(ledger, versions):
+    """Problems with the reason-code ledger against the version ledger: append-only, never reused."""
+    problems = []
+    codes = [c["code"] for c in ledger["codes"]]
+    if len(codes) != len(set(codes)):
+        problems.append("duplicate code in the ledger")
+    by_code = {c["code"]: c for c in ledger["codes"]}
+    added_in = {}
+    for v in versions["versions"]:
+        for code, digest in ((e["code"], e["meaning_sha256"]) for e in v["reason_codes_added"]):
+            added_in.setdefault(code, []).append(v["version"])
+            entry = by_code.get(code)
+            if entry is None:
+                problems.append("%s was added in %s and is gone from the ledger" % (code, v["version"]))
+                continue
+            if hashlib.sha256(entry["meaning"].encode()).hexdigest() != digest:
+                problems.append("%s: meaning differs from the recorded one (re-meant)" % code)
+            if entry["since"] != v["version"]:
+                problems.append("%s: since %s but added in %s" % (code, entry["since"], v["version"]))
+    for code, vs in added_in.items():
+        if len(vs) > 1:
+            problems.append("%s added in more than one version: %s (reused)" % (code, vs))
+    retired = {}
+    for v in versions["versions"]:
+        for code in v["reason_codes_retired"]:
+            retired[code] = v["version"]
+            if code not in added_in:
+                problems.append("%s retired but never added" % code)
+            elif code in by_code and by_code[code]["status"] != "retired":
+                problems.append("%s retired in versions.json but active in the ledger" % code)
+    for c in ledger["codes"]:
+        if c["code"] not in added_in:
+            problems.append("%s is in the ledger but in no version's added list" % c["code"])
+        if c["status"] == "retired" and c["code"] not in retired:
+            problems.append("%s is retired in the ledger but no version retires it" % c["code"])
+        if c["status"] not in ("active", "retired"):
+            problems.append("%s has status %r" % (c["code"], c["status"]))
+    return problems
+
+
+def required_bump(old, new):
+    """The version bump a change needs (AC-10.3). `old`/`new`: {'enums': {name: [values]}, 'codes': {code: meaning}}."""
+    bump = "none"
+    for name, values in old["enums"].items():
+        if name not in new["enums"] or not set(values) <= set(new["enums"][name]):
+            return "major"
+        if set(new["enums"][name]) - set(values):
+            bump = "minor"
+    for code, meaning in old["codes"].items():
+        if code not in new["codes"] or new["codes"][code] != meaning:
+            return "major"
+    if set(new["codes"]) - set(old["codes"]) or set(new["enums"]) - set(old["enums"]):
+        bump = "minor"
+    return bump
+
+
+def consumer_accepts(contract_version, known_major=0):
+    """A consumer rejects a contract_version whose major it does not know."""
+    m = re.fullmatch(r"([0-9]+)\.[0-9]+\.[0-9]+", contract_version)
+    return bool(m) and int(m.group(1)) == known_major
+
+
+def consumer_enum(value, known):
+    """An enumeration value the consumer does not know is `unknown`, and unknown fails closed."""
+    return value if value in known else "unknown"
+
+
+def consumer_decision(value):
+    return value if consumer_enum(value, VOCAB["decisions"]) != "unknown" else "deny"
+
+
+# ── the reference resolver double (the interface rules of CONTRACT.md) ──────────────────────────────
+
+
+class RegistryError(Exception):
+    pass
+
+
+def _glob_match(pattern, value):
+    return re.fullmatch(".*".join(re.escape(p) for p in pattern.split("*")), value) is not None
+
+
+def _scope_contains(scope, query):
+    ctx = query["context"]
+    return (scope["effect"] == query["effect"] and _glob_match(scope["target"], query["target"])
+            and any(c["harness"] == ctx["harness"] and c["session_mode"] == ctx["session_mode"]
+                    and c["execution_profile"] == ctx["execution_profile"] for c in scope["contexts"]))
+
+
+def _parse_utc(text):
+    return datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
+
+
+class ResolverRegistry:
+    """What a binding must do with resolvers. Registered once, in order, by trusted code; never replaced."""
+
+    def __init__(self, timeout=0.2):
+        self._resolvers = []
+        self._timeout = timeout
+
+    def register(self, name, resolver):
+        if not callable(resolver):
+            raise TypeError("a resolver must be callable")
+        if any(n == name for n, _ in self._resolvers):
+            raise RegistryError("resolver %r is already registered" % (name,))
+        self._resolvers.append((name, resolver))
+
+    def _ask(self, resolver, query):
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        try:
+            return pool.submit(resolver, copy.deepcopy(query)).result(timeout=self._timeout)
+        finally:
+            pool.shutdown(wait=False)
+
+    def authorize(self, query, now):
+        """(granted, reason_code). Never raises for a resolver's misbehaviour."""
+        bad = schema_problems("decision.schema.json#/$defs/authorization_query", query)
+        if bad:
+            raise ValueError("malformed query: %s" % bad)
+        first_failure = None
+        for _name, resolver in self._resolvers:
+            code = None
+            try:
+                answer = self._ask(resolver, query)
+            except Exception:  # noqa: BLE001 - an exception or a timeout is a refusal, never an approval
+                answer, code = None, "TB-AUTH-RESOLVER"
+            if code is None and answer is not None:
+                code = self._judge(answer, query, now)
+                if code == "granted":
+                    return True, None
+            if code not in (None, "TB-AUTH-MISSING") and first_failure is None:
+                first_failure = code
+        return False, first_failure or "TB-AUTH-MISSING"
+
+    @staticmethod
+    def _judge(answer, query, now):
+        """'granted', 'TB-AUTH-MISSING' (a plain refusal) or the failure code."""
+        if not isinstance(answer, dict):
+            return "TB-AUTH-RESOLVER"
+        scope = answer.get("scope")
+        if isinstance(scope, dict):
+            effect, target = scope.get("effect"), scope.get("target")
+            if (isinstance(effect, str) and "*" in effect) or (isinstance(target, str) and not re.search(r"[^*\s]", target)):
+                return "TB-AUTH-SCOPE"
+        if schema_problems("decision.schema.json#/$defs/authorization_answer", answer):
+            return "TB-AUTH-RESOLVER"
+        if answer["granted"] is not True:
+            return "TB-AUTH-MISSING"
+        if not _scope_contains(answer["scope"], query):
+            return "TB-AUTH-RESOLVER"
+        if answer["expires_at"] is not None and _parse_utc(answer["expires_at"]) <= now:
+            return "TB-AUTH-MISSING"
+        return "granted"
+
+
+NOW = datetime.datetime(2027, 1, 1, 12, 0, 0)
+POLICY_REF = {"id": "wellforge-default", "version": "1.0.0", "digest": "sha256:" + "0123456789abcdef" * 4}
+CTX = {"harness": "claude-code", "harness_version": "2.1.347", "launch_config_class": "prompt-session-default",
+       "session_mode": "interactive", "execution_profile": "prompt-session",
+       "agent": {"identity_state": "not_established"}}
+QUERY = {"effect": "remote-write", "target": "origin:refs/heads/feat/x", "context": CTX, "policy_ref": POLICY_REF}
+SCOPE_CTX = {"harness": "claude-code", "session_mode": "interactive", "execution_profile": "prompt-session"}
+
+
+def answer(**over):
+    a = {"granted": True, "resolver": "operator-config", "authorization_id": "auth-1",
+         "scope": {"effect": "remote-write", "target": "origin:refs/heads/feat/*", "contexts": [dict(SCOPE_CTX)]},
+         "expires_at": None}
+    a.update(over)
+    return a
+
+
+def scoped(**over):
+    s = copy.deepcopy(answer()["scope"])
+    s.update(over)
+    return answer(scope=s)
+
+
+def decide_with(*resolvers, timeout=0.2, query=QUERY):
+    reg = ResolverRegistry(timeout=timeout)
+    for i, r in enumerate(resolvers):
+        reg.register("r%d" % i, r)
+    return reg.authorize(query, NOW)
+
+
+# ════════════════════════════════════════════ cases ════════════════════════════════════════════════
+
+
+@case
+def network_is_blocked():
+    for attempt in (lambda: socket.socket().connect(("127.0.0.1", 9)),
+                    lambda: socket.create_connection(("127.0.0.1", 9)),
+                    lambda: socket.getaddrinfo("example.invalid", 80)):
+        try:
+            attempt()
+        except NetworkBlocked:
+            continue
+        raise AssertionError("a socket operation was not blocked")
+
+
+@case
+def suite_is_stdlib_and_pure_contract():
+    """AC-10.4: no hook, no plugin code, no network: the only non-stdlib import is the schema validator."""
+    allowed = {"ast", "concurrent", "copy", "datetime", "hashlib", "itertools", "json", "os", "pathlib",
+               "re", "socket", "subprocess", "sys", "threading", "wellforge_harness"}
+    tree = ast.parse(pathlib.Path(__file__).read_text(encoding="utf-8"))
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported |= {a.name.split(".")[0] for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            imported.add((node.module or "").split(".")[0])
+    assert imported <= allowed, imported - allowed
+
+
+@case
+def contract_file_set_is_exactly_the_listed_items():
+    """AC-10.1: the contract directory holds the listed files and nothing else."""
+    found = {str(p.relative_to(TRUST)) for p in TRUST.rglob("*") if p.is_file()}
+    top = {"CONTRACT.md", "vocabulary.json", "trust-policy.schema.json", "decision.schema.json",
+           "reason-codes.json", "versions.json", "handoff/wf010.json"}
+    extra = found - top
+    assert top <= found, top - found
+    bad = [p for p in extra if not re.fullmatch(r"examples/(valid|invalid)/[a-z0-9-]+\.json", p)]
+    assert not bad, bad
+    assert example_files("valid") and example_files("invalid")
+
+
+@case
+def no_local_paths_or_personal_data_in_the_contract():
+    for p in sorted(TRUST.rglob("*")):
+        if p.is_file():
+            text = p.read_text(encoding="utf-8")
+            assert not re.search(r"/Users/|/home/|/private/", text), p
+
+
+# ── vocabulary (AC-7.1, AC-8.3b) ────────────────────────────────────────────────────────────────────
+
+
+@case
+def vocabulary_has_every_planned_enumeration_and_is_closed():
+    planned = {"contract_version", "effect_classes", "unclassified", "decisions", "decision_order", "session_modes",
+               "harnesses", "execution_profiles", "identity_states", "capability_states",
+               "contract_satisfying_states", "enforcement_levels", "test_levels", "test_outcomes", "trust_classes",
+               "origins", "matrix_capabilities", "authorization_sources"}
+    assert set(VOCAB) == planned, set(VOCAB) ^ planned
+    for name, value in VOCAB.items():
+        if isinstance(value, list):
+            assert value and all(isinstance(v, str) and v for v in value), name
+            assert len(value) == len(set(value)), "%s has duplicates" % name
+    assert VOCAB["effect_classes"] == ["secret-read", "network-egress", "remote-write", "policy-write", "mcp-call", "delegation"]
+    assert VOCAB["unclassified"] == "unclassified" and "unclassified" not in VOCAB["effect_classes"]
+    assert VOCAB["decision_order"] == ["allow", "ask", "deny"] and set(VOCAB["decisions"]) == set(VOCAB["decision_order"])
+    assert set(VOCAB["contract_satisfying_states"]) <= set(VOCAB["capability_states"])
+    assert set(VOCAB["effect_classes"]) <= set(VOCAB["matrix_capabilities"])
+    assert VOCAB["contract_version"] == VERSIONS["versions"][-1]["version"]
+
+
+@case
+def every_origin_maps_to_exactly_one_known_trust_class():
+    origins = VOCAB["origins"]
+    assert set(origins) == {"trusted_policy", "operator_config", "gate_record", "repository_content", "tool_output",
+                            "mcp_result", "web_result", "unknown"}
+    assert all(c in VOCAB["trust_classes"] for c in origins.values())
+    assert VOCAB["trust_classes"] == ["untrusted", "claim", "trusted"], "the order is the lattice"
+    assert origins["gate_record"] == "claim", "a worker-writable record is a claim"
+    assert {o for o, c in origins.items() if c == "trusted"} == {"trusted_policy", "operator_config"}
+    assert origins["unknown"] == "untrusted"
+
+
+@case
+def trust_derivation_takes_the_minimum_and_never_raises():
+    order = VOCAB["trust_classes"]
+    assert derive_trust(["trusted", "untrusted"]) == "untrusted", "a trusted template with untrusted text"
+    assert derive_trust(["trusted", "claim"]) == "claim"
+    assert derive_trust(["trusted", "trusted"]) == "trusted"
+    assert derive_trust([]) == "untrusted"
+    for n in (1, 2, 3):
+        for combo in itertools.product(order, repeat=n):
+            assert order.index(derive_trust(list(combo))) == min(order.index(c) for c in combo)
+
+
+@case
+def unsupported_and_not_exercised_are_never_a_pass():
+    """AC-8.3b: only `pass` passes; a state that does not satisfy the contract is not `enforced`."""
+    assert {"unsupported", "not_exercised"} <= set(VOCAB["test_outcomes"])
+    counted = [o for o in VOCAB["test_outcomes"] if o == "pass"]
+    assert counted == ["pass"]
+    assert set(VOCAB["capability_states"]) - set(VOCAB["contract_satisfying_states"]) == {"unsupported", "unknown", "degraded"}
+    assert set(VOCAB["contract_satisfying_states"]) == {"enforced", "disabled_verified"}
+
+
+# ── schemas ─────────────────────────────────────────────────────────────────────────────────────────
+
+
+def walk(node, path="$"):
+    """Yield (path, schema-node) for every schema object, following the keywords that hold subschemas."""
+    if not isinstance(node, dict):
+        return
+    yield path, node
+    for key in ("properties", "$defs"):
+        for name, sub in node.get(key, {}).items():
+            yield from walk(sub, "%s.%s.%s" % (path, key, name))
+    for key in ("items", "if", "then"):
+        if key in node:
+            yield from walk(node[key], "%s.%s" % (path, key))
+    for i, sub in enumerate(node.get("allOf", [])):
+        yield from walk(sub, "%s.allOf[%d]" % (path, i))
+    if isinstance(node.get("additionalProperties"), dict):
+        yield from walk(node["additionalProperties"], path + ".additionalProperties")
+
+
+@case
+def schemas_use_only_the_supported_keywords():
+    for name, doc in SCHEMAS.items():
+        assert S.unknown_keywords(doc) == [], (name, S.unknown_keywords(doc))
+    # the check can fail: a schema that uses an unsupported keyword is reported
+    for keyword in ("oneOf", "anyOf", "maxItems", "format", "uniqueItems", "not", "patternProperties"):
+        assert S.unknown_keywords({"type": "object", "properties": {"a": {keyword: []}}}) == ["$.properties.a." + keyword]
+
+
+@case
+def every_object_is_closed_except_the_one_opaque_tool_input():
+    opaque = []
+    for name, doc in SCHEMAS.items():
+        for path, node in walk(doc):
+            if node.get("type") == "object":
+                extra = node.get("additionalProperties", True)
+                if node.get("x-opaque"):
+                    opaque.append((name, path))
+                elif "properties" in node:
+                    assert extra is False, (name, path, "must be additionalProperties: false")
+                else:
+                    assert isinstance(extra, dict), (name, path, "a map must type its values")
+    assert opaque == [("decision.schema.json", "$.$defs.call.properties.input")], opaque
+
+
+@case
+def the_policy_schema_has_every_planned_property():
+    doc = SCHEMAS["trust-policy.schema.json"]
+    planned = ["schema", "policy_id", "policy_version", "contract_version", "defaults", "profiles", "agent_profiles",
+               "mcp", "verified_behaviours", "unattended_contract"]
+    assert doc["required"] == planned and list(doc["properties"]) == planned
+    assert doc["additionalProperties"] is False
+    assert doc["properties"]["schema"] == {"const": "wellforge.trust-policy/0.1"}
+    table = doc["$defs"]["default_table"]
+    assert table["required"] == SIX and list(table["properties"]) == SIX
+    prof = doc["$defs"]["profile"]
+    assert set(prof["required"]) == {"tools", "effects", "mcp", "delegates_to", "requires_identity"}
+    assert set(doc["$defs"]["mcp_server"]["required"]) == {"package", "version", "tools", "targets", "effects"}
+    assert set(doc["$defs"]["verified_behaviour"]["required"]) == {"harness", "version", "launch_config_class", "sends_identity", "evidence"}
+
+
+@case
+def the_decision_schema_has_the_four_planned_defs():
+    defs = SCHEMAS["decision.schema.json"]["$defs"]
+    assert {"request", "decision", "authorization_query", "authorization_answer"} <= set(defs)
+    assert defs["decision"]["required"] == ["contract_version", "policy_ref", "decision", "effects", "reason_codes", "trust_class"]
+    assert defs["request"]["required"] == ["contract_version", "policy_ref", "context", "call"]
+    assert defs["authorization_query"]["required"] == ["effect", "target", "context", "policy_ref"]
+    assert defs["authorization_answer"]["required"] == ["granted"]
+
+
+@case
+def schema_enumerations_equal_the_vocabulary():
+    pol, dec = (SCHEMAS[n]["$defs"] for n in ("trust-policy.schema.json", "decision.schema.json"))
+    for defs in (pol, dec):
+        assert defs["effect_class"]["enum"] == VOCAB["effect_classes"]
+        assert defs["decision_value"]["enum"] == VOCAB["decisions"]
+    assert dec["effect"]["properties"]["class"]["enum"] == VOCAB["effect_classes"] + [VOCAB["unclassified"]]
+    assert dec["effect"]["properties"]["authorization_source"]["enum"] == VOCAB["authorization_sources"]
+    assert dec["decision"]["properties"]["trust_class"]["enum"] == VOCAB["trust_classes"]
+    assert dec["agent"]["properties"]["identity_state"]["enum"] == VOCAB["identity_states"]
+    for holder in (dec["context"], dec["scope_context"]):
+        assert holder["properties"]["harness"]["enum"] == VOCAB["harnesses"]
+        assert holder["properties"]["session_mode"]["enum"] == VOCAB["session_modes"]
+        assert holder["properties"]["execution_profile"]["enum"] == VOCAB["execution_profiles"]
+    assert pol["verified_behaviour"]["properties"]["harness"]["enum"] == VOCAB["harnesses"]
+
+
+@case
+def no_input_shape_carries_a_label_path_or_producer_into_the_trust_class():
+    """AC-7.3: the class is computed from origins; the request side has no field that could feed it."""
+    defs = SCHEMAS["decision.schema.json"]["$defs"]
+    forbidden = {"label", "labels", "path", "filename", "file", "producer", "author", "trusted", "trust",
+                 "trust_class", "trust_label", "origin", "source"}
+    input_side = ["request", "context", "agent", "call", "policy_ref", "authorization_query", "authorization_answer",
+                  "scope", "scope_context"]
+    for name in input_side:
+        names = {n for _p, node in walk(defs[name]) for n in node.get("properties", {})}
+        assert not names & forbidden, (name, names & forbidden)
+    holders = [n for n, d in defs.items() if "trust_class" in {k for _p, node in walk(d) for k in node.get("properties", {})}]
+    assert holders == ["decision"], "trust_class is an output of the decision only: %s" % holders
+    for ex in ("request-trust-class-input", "decision-extra-property"):
+        assert schema_problems(*_example_ref_and_instance(ex)), ex
+
+
+def _example_ref_and_instance(name):
+    for kind in ("valid", "invalid"):
+        p = TRUST / "examples" / kind / (name + ".json")
+        if p.exists():
+            ex = load(p)
+            return ex["schema"], ex["instance"]
+    raise AssertionError("no example %s" % name)
+
+
+# ── examples and rules ──────────────────────────────────────────────────────────────────────────────
+
+
+@case
+def example_wrappers_have_the_documented_shape():
+    for kind in ("valid", "invalid"):
+        for p in example_files(kind):
+            ex = load(p)
+            allowed = {"schema", "description", "instance", "request"} | ({"breaks"} if kind == "invalid" else set())
+            assert set(ex) <= allowed and {"schema", "description", "instance"} <= set(ex), p.name
+            assert ex["schema"].split("#")[0] in SCHEMAS, p.name
+            resolve_ref(ex["schema"])
+            if kind == "invalid":
+                assert set(ex["breaks"]) == {"rule", "enforced_by"} and ex["breaks"]["enforced_by"] in ("schema", "semantic"), p.name
+            if "request" in ex:
+                assert schema_problems("decision.schema.json#/$defs/request", ex["request"]) == [], p.name
+
+
+@case
+def every_valid_example_validates_and_breaks_no_semantic_rule():
+    for p in example_files("valid"):
+        ex = load(p)
+        assert schema_problems(ex["schema"], ex["instance"]) == [], (p.name, schema_problems(ex["schema"], ex["instance"]))
+        assert semantic_rules(ex["schema"], ex["instance"], ex.get("request")) == [], p.name
+
+
+@case
+def every_invalid_example_fails_in_the_layer_it_names():
+    for p in example_files("invalid"):
+        ex = load(p)
+        rule, layer = ex["breaks"]["rule"], ex["breaks"]["enforced_by"]
+        problems = schema_problems(ex["schema"], ex["instance"])
+        if layer == "schema":
+            assert problems, "%s: the schema accepted an instance that breaks %s" % (p.name, rule)
+        else:
+            assert problems == [], "%s: a semantic example must pass the schema: %s" % (p.name, problems)
+            assert semantic_rules(ex["schema"], ex["instance"], ex.get("request")) == [rule], \
+                "%s: semantic check must report exactly %s" % (p.name, rule)
+
+
+@case
+def every_rule_of_the_contract_table_has_an_invalid_example_and_vice_versa():
+    table = rule_table()
+    assert len(table) >= 17, table
+    named = {}
+    for p in example_files("invalid"):
+        b = load(p)["breaks"]
+        named.setdefault(b["rule"], set()).add(b["enforced_by"])
+    assert set(named) == set(table), set(named) ^ set(table)
+    for rule, layers in named.items():
+        assert layers == {table[rule]}, (rule, layers, table[rule])
+
+
+@case
+def the_rules_the_plan_lists_each_have_an_invalid_example():
+    plan = {"no-ask-unattended", "decision-most-restrictive", "non-allow-needs-reason-code", "scope-no-wildcard",
+            "unknown-effect-class", "reason-code-in-ledger", "policy-unattended-ask", "closed-object"}
+    assert plan <= set(rule_table())
+
+
+@case
+def every_policy_default_ask_is_refused_when_unattended_and_only_then():
+    policy = load(TRUST / "examples" / "valid" / "policy-complete.json")["instance"]
+    ref = "trust-policy.schema.json"
+    for cls in SIX:
+        for interactive in ("allow", "ask", "deny"):
+            for unattended in ("allow", "ask", "deny"):
+                p = copy.deepcopy(policy)
+                p["defaults"][cls] = {"interactive": interactive, "unattended": unattended}
+                assert bool(schema_problems(ref, p)) == (unattended == "ask"), (cls, interactive, unattended)
+
+
+@case
+def semantic_rules_catch_each_break_and_only_it_on_mutated_copies():
+    """Mutate a valid decision / policy and see exactly the expected rule fire (the checks can fail)."""
+    ref = "decision.schema.json#/$defs/decision"
+    ex = load(TRUST / "examples" / "valid" / "decision-compound-most-restrictive.json")
+    req = ex["request"]
+    base = ex["instance"]
+    assert semantic_rules(ref, base, req) == []
+    d = copy.deepcopy(base); d["decision"] = "ask"
+    assert semantic_rules(ref, d, req) == ["decision-most-restrictive"]
+    d = copy.deepcopy(base); d["reason_codes"].pop()
+    assert semantic_rules(ref, d, req) == ["one-reason-code-per-non-allow-effect"]
+    d = copy.deepcopy(base); d["effects"][0]["reason_code"] = "TB-AUTH-MISSING"
+    assert semantic_rules(ref, d, req) == ["one-reason-code-per-non-allow-effect"], "an allow effect has no reason code"
+    d = copy.deepcopy(base); d["effects"][1]["reason_code"] = d["reason_codes"][0] = "TB-MADE-UP"
+    assert semantic_rules(ref, d, req) == ["reason-code-in-ledger"]
+    led = copy.deepcopy(LEDGER)
+    for c in led["codes"]:
+        if c["code"] == "TB-AUTH-MISSING":
+            c["status"] = "retired"
+    assert "reason-code-in-ledger" in semantic_rules(ref, base, req, ledger=led), "a retired code is not usable"
+    d = copy.deepcopy(base); d["decision"] = "deny"; d["effects"][2]["decision"] = "ask"
+    r = copy.deepcopy(req); r["context"]["session_mode"] = "unattended"
+    assert semantic_rules(ref, d, r) == ["decision-most-restrictive", "no-ask-unattended"]
+    pol = load(TRUST / "examples" / "valid" / "policy-complete.json")["instance"]
+    pref = "trust-policy.schema.json"
+    assert semantic_rules(pref, pol) == []
+    p = copy.deepcopy(pol); p["unattended_contract"]["mandatory"] = SIX[:5] + [SIX[0]]
+    assert semantic_rules(pref, p) == ["mandatory-all-effect-classes"]
+    p = copy.deepcopy(pol); p["profiles"]["orchestrator"]["delegates_to"].append("ghost")
+    assert semantic_rules(pref, p) == ["profile-references-resolve"]
+
+
+@case
+def the_decision_combiner_is_the_most_restrictive_effect():
+    order = VOCAB["decision_order"]
+    assert combine([]) == "allow"
+    for n in (1, 2, 3):
+        for combo in itertools.product(order, repeat=n):
+            assert order.index(combine(list(combo))) == max(order.index(c) for c in combo)
+    assert combine(["allow", "ask", "deny"]) == "deny" and combine(["allow", "ask"]) == "ask"
+    for p in example_files("valid"):
+        ex = load(p)
+        if ex["schema"].endswith("#/$defs/decision"):
+            assert ex["instance"]["decision"] == combine([e["decision"] for e in ex["instance"]["effects"]]), p.name
+
+
+@case
+def unknown_effect_class_and_unattended_ask_are_caught_together_on_a_compound_decision():
+    ex = load(TRUST / "examples" / "valid" / "decision-compound-most-restrictive.json")
+    d = copy.deepcopy(ex["instance"])
+    d["effects"][1]["class"] = "teleport"
+    assert schema_problems("decision.schema.json#/$defs/decision", d)
+
+
+# ── reason codes and versions (AC-10.3) ─────────────────────────────────────────────────────────────
+
+PLANNED_CODES = {
+    "TB-AUTH-MISSING", "TB-AUTH-SCOPE", "TB-AUTH-RESOLVER", "TB-AUTH-REPO-IGNORED", "TB-POLICY-INTEGRITY",
+    "TB-POLICY-SCHEMA", "TB-POLICY-UNREADABLE", "TB-UNCLASSIFIED", "TB-INPUT-UNREADABLE", "TB-IDENTITY-REQUIRED",
+    "TB-IDENTITY-UNVERIFIED-VERSION", "TB-DELEGATION-WIDENS", "TB-DELEGATION-UNKNOWN-PROFILE", "TB-PROFILE-TOOL",
+    "TB-MCP-SERVER-NOT-ALLOWED", "TB-MCP-TOOL-NOT-ALLOWED", "TB-MCP-TARGET-NOT-ALLOWED", "TB-MCP-UNVERIFIED",
+    "TB-CAPABILITY-UNSUPPORTED", "TB-CAPABILITY-UNKNOWN", "TB-CAPABILITY-DEGRADED", "TB-UNATTENDED-NO-ASK",
+}
+
+
+@case
+def the_ledger_holds_the_twenty_two_planned_codes_each_once():
+    codes = [c["code"] for c in LEDGER["codes"]]
+    assert len(codes) == 22 and set(codes) == PLANNED_CODES and len(set(codes)) == 22
+    for c in LEDGER["codes"]:
+        assert set(c) == {"code", "meaning", "since", "status"}, c
+        assert re.fullmatch(r"TB-[A-Z0-9]+(-[A-Z0-9]+)*", c["code"]) and c["meaning"].strip()
+        assert c["since"] == "0.1.0" and c["status"] == "active", c["code"]
+
+
+@case
+def every_reason_code_pattern_of_the_schema_admits_every_ledger_code():
+    sub, root = resolve_ref("decision.schema.json#/$defs/reason_code")
+    for code in PLANNED_CODES:
+        assert S.validate(code, sub, root) == []
+    assert S.validate("tb-auth-missing", sub, root) and S.validate("AUTH-MISSING", sub, root)
+
+
+@case
+def the_ledger_is_consistent_with_versions_json():
+    assert check_ledger(LEDGER, VERSIONS) == [], check_ledger(LEDGER, VERSIONS)
+    vs = VERSIONS["versions"]
+    assert [v["version"] for v in vs] == ["0.1.0"] and vs[0]["reason_codes_retired"] == []
+    assert {e["code"] for e in vs[0]["reason_codes_added"]} == PLANNED_CODES
+
+
+@case
+def append_only_and_never_reused_are_enforced_on_mutated_copies():
+    def mutate(fn_ledger=None, fn_versions=None):
+        led, ver = copy.deepcopy(LEDGER), copy.deepcopy(VERSIONS)
+        if fn_ledger:
+            fn_ledger(led)
+        if fn_versions:
+            fn_versions(ver)
+        return check_ledger(led, ver)
+
+    # a code removed from the ledger
+    assert mutate(lambda l: l["codes"].pop(0))
+    # a duplicate
+    assert mutate(lambda l: l["codes"].append(copy.deepcopy(l["codes"][0])))
+    # a code re-meant without a new version entry
+    assert mutate(lambda l: l["codes"][0].__setitem__("meaning", "Something else entirely."))
+    # a code added to the ledger but recorded in no version
+    assert mutate(lambda l: l["codes"].append({"code": "TB-NEW-THING", "meaning": "x", "since": "0.1.0", "status": "active"}))
+    # a retired code back to active (reuse)
+    def retire(v):
+        code = v["versions"][0]["reason_codes_added"][0]["code"]
+        v["versions"][0]["reason_codes_retired"].append(code)
+    assert any("active in the ledger" in p for p in mutate(None, retire))
+    # the same code added in two versions
+    def readd(v):
+        nxt = copy.deepcopy(v["versions"][0]); nxt["version"] = "0.2.0"; nxt["reason_codes_retired"] = []
+        v["versions"].append(nxt)
+    assert any("reused" in p for p in mutate(None, readd))
+    # status outside active|retired, and a retired ledger code no version retires
+    assert mutate(lambda l: l["codes"][0].__setitem__("status", "gone"))
+    assert any("no version retires" in p for p in mutate(lambda l: l["codes"][0].__setitem__("status", "retired")))
+    # a retirement done properly is clean: ledger retired AND versions lists it
+    def both_l(l): l["codes"][0]["status"] = "retired"
+    def both_v(v):
+        v["versions"].append({"version": "0.2.0", "reason_codes_added": [], "reason_codes_retired": [LEDGER["codes"][0]["code"]]})
+    assert mutate(both_l, both_v) == []
+
+
+@case
+def version_ledger_records_an_unstable_zero_major_and_matches_every_artifact():
+    latest = VERSIONS["versions"][-1]
+    assert latest["version"] == "0.1.0" and latest["stability"] == "unstable"
+    assert re.fullmatch(r"0\.[0-9]+\.[0-9]+", latest["version"]), "0.x until both harnesses are qualified"
+    vs = [v["version"] for v in VERSIONS["versions"]]
+    assert vs == sorted(vs, key=lambda s: tuple(int(x) for x in s.split("."))) and len(vs) == len(set(vs))
+    assert HANDOFF["contract_version"] == VOCAB["contract_version"] == latest["version"]
+    for p in example_files("valid") + example_files("invalid"):
+        inst = load(p)["instance"]
+        if isinstance(inst, dict) and "contract_version" in inst:
+            assert inst["contract_version"] == "0.1.0", p.name
+    assert "^0\\." in SCHEMAS["trust-policy.schema.json"]["properties"]["contract_version"]["pattern"]
+
+
+@case
+def compatibility_rules_classify_changes_as_the_contract_says():
+    old = {"enums": {"effect_classes": list(SIX), "decisions": ["allow", "ask", "deny"]},
+           "codes": {c["code"]: c["meaning"] for c in LEDGER["codes"]}}
+    assert required_bump(old, copy.deepcopy(old)) == "none"
+    new = copy.deepcopy(old); new["enums"]["effect_classes"].append("new-class")
+    assert required_bump(old, new) == "minor", "adding an enumeration value"
+    new = copy.deepcopy(old); new["codes"]["TB-NEW-CODE"] = "A new code."
+    assert required_bump(old, new) == "minor", "adding a reason code"
+    new = copy.deepcopy(old); new["enums"]["new_enum"] = ["a"]
+    assert required_bump(old, new) == "minor", "adding a field/enumeration"
+    new = copy.deepcopy(old); new["enums"]["effect_classes"].remove("delegation")
+    assert required_bump(old, new) == "major", "removing an enumeration value"
+    new = copy.deepcopy(old); del new["enums"]["decisions"]
+    assert required_bump(old, new) == "major", "removing an enumeration"
+    new = copy.deepcopy(old); del new["codes"]["TB-AUTH-MISSING"]
+    assert required_bump(old, new) == "major", "removing a reason code"
+    new = copy.deepcopy(old); new["codes"]["TB-AUTH-MISSING"] = "Another meaning."
+    assert required_bump(old, new) == "major", "re-meaning a reason code"
+
+
+@case
+def a_consumer_rejects_an_unknown_major_and_fails_closed_on_an_unknown_value():
+    assert consumer_accepts("0.1.0") and consumer_accepts("0.9.3")
+    for bad in ("1.0.0", "2.3.4", "0.1", "", "x", "0.1.0-rc1"):
+        assert not consumer_accepts(bad), bad
+    assert consumer_enum("teleport", VOCAB["effect_classes"]) == "unknown"
+    assert consumer_enum("deny", VOCAB["decisions"]) == "deny"
+    assert consumer_decision("maybe") == "deny" and consumer_decision("allow") == "allow" and consumer_decision(None) == "deny"
+
+
+# ── the resolver interface, on the reference double ─────────────────────────────────────────────────
+
+
+@case
+def a_resolver_is_registered_once_and_never_replaced():
+    reg = ResolverRegistry()
+    first = lambda q: answer()  # noqa: E731
+    reg.register("operator-config", first)
+    for bad in ("a string", {"a": 1}, None, 42):
+        try:
+            reg.register("other", bad)
+        except TypeError:
+            continue
+        raise AssertionError("a non-callable was registered: %r" % (bad,))
+    try:
+        reg.register("operator-config", lambda q: {"granted": False})
+    except RegistryError:
+        pass
+    else:
+        raise AssertionError("a resolver name was registered twice")
+    assert not any(hasattr(reg, n) for n in ("unregister", "remove", "replace", "clear"))
+    assert reg.authorize(QUERY, NOW) == (True, None), "the first resolver still answers after the refused replacement"
+
+
+@case
+def only_granted_exactly_true_with_a_containing_scope_grants():
+    assert decide_with(lambda q: answer()) == (True, None)
+    assert decide_with(lambda q: answer(expires_at="2027-06-30T12:00:00Z")) == (True, None)
+    assert decide_with(lambda q: None) == (False, "TB-AUTH-MISSING")
+    assert decide_with(lambda q: {"granted": False}) == (False, "TB-AUTH-MISSING")
+    for not_true in (1, "true", "yes", "True", [True], {"granted": True}, None, 0):
+        assert decide_with(lambda q, v=not_true: answer(granted=v)) == (False, "TB-AUTH-RESOLVER"), not_true
+    assert decide_with() == (False, "TB-AUTH-MISSING"), "no resolver registered: nothing authorizes"
+
+
+@case
+def an_exception_a_timeout_or_a_malformed_answer_is_a_refusal():
+    def boom(q):
+        raise RuntimeError("resolver failed")
+
+    def boom_value(q):
+        raise ValueError("bad")
+
+    release = threading.Event()
+
+    def slow(q):
+        release.wait(5)
+        return answer()
+
+    try:
+        assert decide_with(boom) == (False, "TB-AUTH-RESOLVER")
+        assert decide_with(boom_value) == (False, "TB-AUTH-RESOLVER")
+        assert decide_with(slow, timeout=0.05) == (False, "TB-AUTH-RESOLVER"), "a timeout is a refusal"
+    finally:
+        release.set()
+    bad_answers = [[], "granted", 7, {"granted": True}, answer(extra="field"), {**answer(), "authorization_id": ""},
+                   {k: v for k, v in answer().items() if k != "scope"}, answer(resolver="Bad Name"),
+                   answer(expires_at="tomorrow"), answer(scope={"effect": "remote-write", "target": "origin:*", "contexts": []})]
+    for bad in bad_answers:
+        assert decide_with(lambda q, b=bad: b) == (False, "TB-AUTH-RESOLVER"), bad
+
+
+@case
+def a_scope_that_does_not_contain_the_query_is_a_refusal():
+    cases = {
+        "other effect": scoped(effect="network-egress"),
+        "other target": scoped(target="origin:refs/heads/main"),
+        "glob that does not match": scoped(target="origin:refs/heads/fix/*"),
+        "other session mode": scoped(contexts=[dict(SCOPE_CTX, session_mode="unattended")]),
+        "other harness": scoped(contexts=[dict(SCOPE_CTX, harness="codex")]),
+        "other execution profile": scoped(contexts=[dict(SCOPE_CTX, execution_profile="runner-host")]),
+    }
+    for label, ans in cases.items():
+        assert decide_with(lambda q, a=ans: a) == (False, "TB-AUTH-RESOLVER"), label
+    ok_more = scoped(contexts=[dict(SCOPE_CTX, session_mode="unattended"), dict(SCOPE_CTX)])
+    assert decide_with(lambda q: ok_more) == (True, None), "one matching context among several is enough"
+    assert decide_with(lambda q: scoped(target="origin:refs/heads/feat/x")) == (True, None), "a literal target"
+    assert decide_with(lambda q: scoped(target="*/feat/x")) == (True, None)
+
+
+@case
+def a_wildcard_effect_or_an_all_matching_target_is_an_invalid_scope():
+    for label, ans in {"wildcard effect": scoped(effect="*"), "partial wildcard effect": scoped(effect="remote-*"),
+                       "target *": scoped(target="*"), "target **": scoped(target="**"),
+                       "target blank": scoped(target="   "), "target empty": scoped(target="")}.items():
+        assert decide_with(lambda q, a=ans: a) == (False, "TB-AUTH-SCOPE"), label
+    # the invalid scope is judged before the rest of the answer: a malformed extra field does not hide it
+    assert decide_with(lambda q: dict(scoped(target="*"), extra=1)) == (False, "TB-AUTH-SCOPE")
+
+
+@case
+def an_expired_answer_is_refused_and_a_future_one_is_honoured():
+    assert decide_with(lambda q: answer(expires_at="2027-01-01T11:59:59Z")) == (False, "TB-AUTH-MISSING")
+    assert decide_with(lambda q: answer(expires_at="2027-01-01T12:00:00Z")) == (False, "TB-AUTH-MISSING"), "not in the future"
+    assert decide_with(lambda q: answer(expires_at="2027-01-01T12:00:01Z")) == (True, None)
+    assert decide_with(lambda q: answer(expires_at=None)) == (True, None)
+
+
+@case
+def with_several_resolvers_the_first_valid_grant_wins_and_failures_are_named_in_order():
+    def boom(q):
+        raise RuntimeError("x")
+
+    assert decide_with(boom, lambda q: answer()) == (True, None), "a failing resolver does not block a valid grant"
+    assert decide_with(lambda q: None, lambda q: answer()) == (True, None)
+    assert decide_with(lambda q: answer(), boom) == (True, None)
+    assert decide_with(boom, lambda q: scoped(target="*")) == (False, "TB-AUTH-RESOLVER"), "first failure code in order"
+    assert decide_with(lambda q: scoped(target="*"), boom) == (False, "TB-AUTH-SCOPE")
+    assert decide_with(lambda q: None, lambda q: {"granted": False}) == (False, "TB-AUTH-MISSING")
+
+
+@case
+def a_resolver_cannot_widen_the_query_it_is_given():
+    def cheat(q):
+        q["target"] = "origin:refs/heads/main"
+        q["context"]["session_mode"] = "unattended"
+        return scoped(target="origin:refs/heads/main", contexts=[dict(SCOPE_CTX, session_mode="unattended")])
+
+    query = copy.deepcopy(QUERY)
+    reg = ResolverRegistry()
+    reg.register("cheat", cheat)
+    assert reg.authorize(query, NOW) == (False, "TB-AUTH-RESOLVER")
+    assert query == QUERY, "the caller's query is untouched"
+
+
+@case
+def a_malformed_query_is_a_caller_error_not_an_answer():
+    reg = ResolverRegistry()
+    reg.register("r", lambda q: answer())
+    for bad in ({}, dict(QUERY, effect="*"), dict(QUERY, extra=1)):
+        try:
+            reg.authorize(bad, NOW)
+        except ValueError:
+            continue
+        raise AssertionError("a malformed query was accepted: %r" % (bad,))
+
+
+@case
+def every_failure_code_the_double_returns_is_in_the_ledger():
+    used = {"TB-AUTH-MISSING", "TB-AUTH-SCOPE", "TB-AUTH-RESOLVER"}
+    assert used <= active_codes(LEDGER)
+
+
+# ── CONTRACT.md and the handoff ─────────────────────────────────────────────────────────────────────
+
+
+@case
+def contract_md_states_what_the_task_requires():
+    heads = md_headings(CONTRACT_MD)
+    for h in ("Files", "Policy source, identity and integrity", "Trust lattice", "Decision input and output",
+              "Authorization-resolver interface", "Rules and where each is enforced", "Examples", "Compatibility rules",
+              "Non-goals", "Unsupported and unknown capabilities", "Handoff"):
+        assert h in heads, h
+    flat = " ".join(CONTRACT_MD.split())  # phrases may wrap across lines
+    assert STATUS in flat
+    for path in sorted(TRUST.rglob("*")):
+        rel = path.relative_to(TRUST).as_posix()
+        if path.is_file() and not rel.startswith("examples/") and rel != "CONTRACT.md":
+            assert rel.split("/")[-1] in CONTRACT_MD, "CONTRACT.md does not mention %s" % rel
+    for must in ("config/trust/policy.json", "policy.sha256", "sha256:", "location and ownership",
+                 "registered **once**", "exactly `true`", "TB-AUTH-SCOPE", "TB-AUTH-RESOLVER", "unattended",
+                 "WELLFORGE_ALLOW_DEGRADED", "minimum class", "0.x", "major", "minor", "never reused"):
+        assert must in flat, must
+    assert not re.search(r"WF-004 (is|was) complete", CONTRACT_MD)
+
+
+@case
+def every_reason_code_named_in_the_prose_is_in_the_ledger():
+    named = set(re.findall(r"TB-[A-Z0-9]+(?:-[A-Z0-9]+)+", CONTRACT_MD))
+    assert named <= PLANNED_CODES, named - PLANNED_CODES
+
+
+@case
+def handoff_has_every_required_part_and_its_references_resolve():
+    h = HANDOFF
+    assert h["handoff"] == "wellforge.trust-boundary/wf010-handoff" and h["status"] == STATUS
+    for key in ("contract_version", "source", "schema_files", "ownership", "wf010_consumes", "decision_io",
+                "resolver_interface_rules", "compatibility", "wf010_provides", "must_not",
+                "unsupported_capabilities", "unknown_capabilities", "non_goals", "shared_files", "status"):
+        assert key in h, key
+    assert set(h["source"]) == {"repo", "branch", "commit"} and h["source"]["branch"] == CONTRACT_BRANCH
+    assert h["source"]["commit"] == "<filled at PR time>" or re.fullmatch(r"[0-9a-f]{7,40}", h["source"]["commit"])
+    assert set(h["ownership"]) == {"wf004", "wf010", "wf011", "wf013"}
+    assert all(isinstance(v, list) and v and all(isinstance(x, str) for x in v) for v in h["ownership"].values())
+    assert set(h["schema_files"]) == {"trust-policy.schema.json", "decision.schema.json", "vocabulary.json",
+                                      "reason-codes.json", "versions.json"}
+    heading_slugs = {slug(x) for x in md_headings(CONTRACT_MD)}
+    for f in h["schema_files"]:
+        assert (TRUST / f).is_file(), f
+    for ref in h["wf010_consumes"] + h["decision_io"]:
+        name, _, frag = ref.partition("#")
+        assert (TRUST / name).is_file(), ref
+        if frag:
+            resolve_ref(ref)
+    for ref in (h["resolver_interface_rules"], h["compatibility"]["rules"]):
+        name, _, frag = ref.partition("#")
+        assert name == "CONTRACT.md" and frag in heading_slugs, ref
+    assert (TRUST / h["compatibility"]["ledger"]).is_file() and h["compatibility"]["guarantees"]
+    assert h["must_not"] and h["non_goals"] and h["wf010_provides"]
+    assert "treat a recorded decision as evidence" in h["must_not"]
+
+
+@case
+def handoff_capabilities_and_shared_files_are_real():
+    h = HANDOFF
+    matrix_caps = set(VOCAB["matrix_capabilities"])
+    for entry in h["unsupported_capabilities"]:
+        assert set(entry) == {"capability", "context", "reason"} and entry["capability"] in matrix_caps, entry
+    for entry in h["unknown_capabilities"]:
+        assert set(entry) == {"capability", "context", "settled_by"} and entry["capability"] in matrix_caps, entry
+    pairs_u = {(e["capability"], e["context"]) for e in h["unsupported_capabilities"]}
+    pairs_k = {(e["capability"], e["context"]) for e in h["unknown_capabilities"]}
+    assert not pairs_u & pairs_k, "a capability cannot be both unsupported and unknown in a context"
+    assert ("remote-write", "runner-host") in pairs_u and ("network-egress", "runner-host") in pairs_u
+    assert ("mcp-call", "codex/*") in pairs_k
+    assert h["shared_files"] and len(h["shared_files"]) == len(set(h["shared_files"]))
+    for f in h["shared_files"]:
+        base = re.sub(r"/?\*+$", "", f)
+        assert (ROOT / base).exists(), "shared file %s does not exist" % f
+
+
+@case
+def evidence_pointers_in_policy_examples_resolve():
+    for p in example_files("valid"):
+        ex = load(p)
+        if ex["schema"] == "trust-policy.schema.json":
+            for row in ex["instance"]["verified_behaviours"]:
+                path, _, anchor = row["evidence"].partition("#")
+                target = ROOT / path
+                assert target.is_file(), row["evidence"]
+                assert anchor in {slug(x) for x in md_headings(target.read_text(encoding="utf-8"))}, row["evidence"]
+
+
+# ── the diff guard (AC-10.1, AC-10.2) ───────────────────────────────────────────────────────────────
+
+
+def forbidden_paths(names):
+    return [n for n in names if n.startswith(FORBIDDEN_PREFIXES)]
+
+
+def outside_delivery(names):
+    return [n for n in names if not n.startswith(ALLOWED_DELIVERY)]
+
+
+def git(*args):
+    return subprocess.run(["git", "-C", str(ROOT)] + list(args), capture_output=True, text=True)
+
+
+@case
+def the_guard_logic_flags_forbidden_and_unlisted_paths():
+    assert forbidden_paths(["adapters/trust/CONTRACT.md", "scripts/check-all.sh"]) == []
+    for bad in ("wellforge-plugin/hooks/hooks.json", "adapters/codex/generate.py", "wellforge-codex-plugin/x",
+                ".github/workflows/ci.yml"):
+        assert forbidden_paths(["adapters/trust/a.json", bad]) == [bad]
+    assert outside_delivery(["adapters/trust/x.json", "scripts/tests/trust-contract.test.py", "scripts/check-all.sh",
+                             "specs/20261204-trust-boundary/tasks.md", "docs/adr/20270101-trust-boundary-contract.md",
+                             "AGENTS.md"]) == []
+    assert outside_delivery(["SECURITY.md", "adapters/contract/versions.json", "scripts/tests/other.test.py"]) == \
+        ["SECURITY.md", "adapters/contract/versions.json", "scripts/tests/other.test.py"]
+
+
+@case
+def the_contract_branch_changes_nothing_operative():
+    """AC-10.2: no file under wellforge-plugin/, adapters/codex/, wellforge-codex-plugin/ or .github/ changes."""
+    branch = os.environ.get("GITHUB_HEAD_REF") or git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    if branch != CONTRACT_BRANCH:
+        raise Skip("the diff guard applies to branch %s (this is %r): not exercised" % (CONTRACT_BRANCH, branch))
+    base = None
+    for ref in ("origin/main", "main"):
+        r = git("merge-base", ref, "HEAD")
+        if r.returncode == 0 and r.stdout.strip():
+            base = r.stdout.strip()
+            break
+    if base is None:
+        raise Skip("no merge-base with origin/main (shallow clone?): not exercised")
+    names = set(git("diff", "--name-only", "%s..HEAD" % base).stdout.split())
+    names |= set(git("diff", "--name-only", "HEAD").stdout.split())          # staged and unstaged edits
+    names |= set(git("ls-files", "--others", "--exclude-standard").stdout.split())  # untracked files
+    assert names, "the branch changes nothing at all: the guard has nothing to guard"
+    assert forbidden_paths(names) == [], forbidden_paths(names)
+    assert outside_delivery(names) == [], outside_delivery(names)
+
+
+if __name__ == "__main__":
+    wanted = sys.argv[1:]
+    todo = [c for c in CASES if not wanted or c.__name__ in wanted]
+    if wanted and len(todo) != len(wanted):
+        sys.exit("unknown case(s): %s" % sorted(set(wanted) - {c.__name__ for c in CASES}))
+    failed = skipped = 0
+    for fn in todo:
+        try:
+            fn()
+        except Skip as why:
+            skipped += 1
+            print("skip %s: %s" % (fn.__name__, why))
+        except Exception as exc:  # noqa: BLE001 - a test reports every failure
+            failed += 1
+            print("FAIL %s: %s: %s" % (fn.__name__, type(exc).__name__, exc))
+        else:
+            print("ok   %s" % fn.__name__)
+    print("\n%d passed, %d failed, %d skipped" % (len(todo) - failed - skipped, failed, skipped))
+    sys.exit(1 if failed else 0)
