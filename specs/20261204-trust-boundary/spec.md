@@ -9,10 +9,10 @@ created: 2026-12-04
 
 # Trust boundary for agents and MCP (WF-004)
 
-Revision 2 (2027-01-01). Carried forward from the 2026-12-04 draft (`56ac821`, preserved on
+Revision 3 (2027-01-01). Carried forward from the 2026-12-04 draft (`56ac821`, preserved on
 branch `wf004-trust-boundary`) and revalidated against `main` at `f94df4f` (plugin 2.84.1). The
-operator approved the direction as decisions D1–D8; they are recorded under `## Constraints`
-and were the interview for this revision. Agent-identity evidence:
+operator approved the direction as decisions D1–D8 and clarified it with D9–D14; all are
+recorded under `## Constraints` and were the interview for this revision. Agent-identity evidence:
 `evidence-payload-identity.md` (non-normative).
 
 ## Problem
@@ -44,7 +44,8 @@ and AI-001 is on hold until one does.
 - **Claim** — a record whose writer could have been an agent or worker. A claim never becomes
   evidence by its label, path, filename or producer string.
 - **Effect class** — `secret-read`, `network-egress`, `remote-write`, `policy-write`,
-  `mcp-call`, `delegation`, or `unclassified`.
+  `mcp-call`, `delegation`, or `unclassified`. One call can carry several (a **compound**
+  operation); a call is decided over the set of all its effects.
 - **Capability profile** — a named set of allowed tools and effect classes, assigned to an
   agent role by trusted policy.
 - **Execution context** — harness (Claude Code, Codex) × session mode (interactive,
@@ -59,6 +60,15 @@ and AI-001 is on hold until one does.
      unauthorized effect refused. Higher levels imply the lower ones.
   A capability with no mechanism in a context is **unsupported** there; one whose mechanism
   exists but cannot be confirmed for the running session is **degraded**.
+- **Capability state** (per controlled effect class, per context, for the unattended security
+  contract) — exactly one of: *enforced* (supported and effectively enforced, level ≥ 3);
+  *disabled, absence verified* (the capability is switched off and a WellForge-controlled check
+  confirms it is absent in that context — e.g. no MCP server can be loaded, no delegation tool
+  is reachable); *unsupported or unknown* (no mechanism, or its enforcement or absence cannot be
+  established). Only the first two satisfy the contract.
+- **Verified runtime behaviour** — an observation bound to the harness CLI version *and* the
+  launch configuration it was made under; it says nothing about another version or
+  configuration.
 
 ## User stories
 
@@ -92,9 +102,13 @@ As an operator, I want each tool call mapped to an effect class and decided by a
 rule, so that the same inputs always give the same, explainable answer.
 
 **Acceptance criteria:**
-- AC-2.1: Given a tool call, when it is decided, then it is assigned exactly one effect class
-  (or `unclassified`, or no controlled effect) and one decision `allow`, `ask` or `deny`, with a
-  reason code from a closed, versioned set.
+- AC-2.1: Given a tool call, when it is decided, then every controlled effect it carries is
+  identified (a set of effect classes, possibly empty, or `unclassified`), each effect is
+  decided, and the call receives one decision `allow`, `ask` or `deny` with reason codes from a
+  closed, versioned set — one reason code per effect that is not allowed.
+- AC-2.1a: Given a compound call, then it is allowed only when every one of its effects is
+  authorized; otherwise its decision is the most restrictive of its effects' decisions
+  (`deny` over `ask` over `allow`), and the message names each unauthorized effect.
 - AC-2.2: Given the same policy digest, execution context and call, when decided twice (in any
   order, in separate processes), then the decisions and reason codes are identical (tested).
 - AC-2.3: Given no authorization, when the call is a remote write (including `git push`, tag
@@ -111,6 +125,16 @@ rule, so that the same inputs always give the same, explainable answer.
   target, the reason code and how a trusted source can authorize exactly that effect.
 - AC-2.6: Given the existing guard regression suites, then every existing case keeps its
   result except the cases listed, one by one, in the migration entry (US-11).
+- AC-2.7: Given calls that place a sensitive effect behind a harmless one (a chained, piped,
+  substituted, quoted or wrapped command; a harmless tool name carrying a sensitive target;
+  a delegation whose prompt requests a sensitive call), then a less restrictive classification
+  never conceals the more sensitive effect — negative tests cover each shape the classifier
+  claims to handle, and shapes it does not handle (code run by a build, script or interpreter)
+  are listed as residuals (AC-11.1), never as covered.
+- AC-2.8: Given an `ask` decision in an interactive session, then the effect is not performed
+  before a valid authorization or the person's explicit consent for that call; given a `deny`
+  in an unattended session, then the effect is not performed. L2 tests show the hook returns
+  the decision without performing anything; L3/L4 evidence (US-9) shows the harness honours it.
 
 ### US-3: Authorization is scoped to effect, target and context, from trusted sources only
 As an operator, I want to authorize one effect on one target in one context, so that
@@ -127,10 +151,11 @@ legitimate WellForge delivery keeps working without opening everything.
   it is not (positive and negative controls in the same suite).
 - AC-3.3: Given the same authorization written in any repository file, then it is ignored and
   reported (AC-1.3).
-- AC-3.4: Given the documented WellForge delivery flow (push of a feature branch, opening and
-  updating its pull request, release tooling run by a person), then the documentation gives the
-  exact scoped authorization for each step and a positive-control test shows each is allowed
-  with it and asked/denied without it.
+- AC-3.4: Given WellForge's own protected delivery process (push of a feature branch, opening
+  and updating its pull request, merging through the protected pull request, release tooling run
+  by a person), then the documentation gives the exact scoped authorization for each step and a
+  positive-control test shows each is allowed with it and asked/denied without it; a push to
+  `main` or a tag stays unauthorized unless a separate authorization names that ref.
 - AC-3.5: Given the authorization-resolver interface of the contract (US-10), then today's
   resolver reads operator configuration only, and a second resolver can be registered only by
   trusted code (the WF-008A verifier-registry rules: register once, approve only on an exact
@@ -151,12 +176,18 @@ tools, and no agent can spawn a more privileged one.
 - AC-4.3: Given a delegation call that requests an agent type, when the requested profile
   contains any tool or effect class the caller's profile lacks, or the type has no profile,
   then it is denied; a test shows no chain of delegations reaches a profile wider than its root.
-- AC-4.4: Given a Claude Code tool call, then its agent identity is used only when the running
-  CLI version is one recorded as verified to send identity; otherwise identity is "not
-  established" — never inferred from absence.
-- AC-4.5: Given identity not established, when the call belongs to a profile that requires it
-  (any profile narrower than the session's), then the outcome follows the WF-002 degraded
-  contract.
+- AC-4.4: Given a tool call, then its agent identity is used only when the running harness CLI
+  version and launch configuration match a recorded verified runtime behaviour that sends
+  identity; otherwise identity is "not established". Missing agent metadata is never read as
+  "main thread".
+- AC-4.5: Given identity or privilege inheritance not established, when the context requires a
+  role-dependent privilege guarantee (any profile narrower than the session's), then the
+  unattended preflight refuses that context, and in an interactive session each affected call
+  follows the WF-002 degraded contract and the profile is reported degraded.
+- AC-4.7: Given a context where no role-dependent privilege guarantee is required, then one
+  uniform session-wide profile may be applied to every call regardless of identity, only when
+  session-level enforcement of that profile is established (capability state *enforced* for
+  each effect class it restricts); otherwise the context is refused unattended.
 - AC-4.6: Given agent frontmatter and instruction text, then neither is counted as evidence of
   enforcement at level 3 or 4 in the matrix (US-6).
 
@@ -192,9 +223,19 @@ enforces, so that one harness's guarantee is never assumed for another.
   it (a check fails if they differ).
 - AC-6.2: Given a cell at level 3 or 4, then its evidence is a test or a recorded run that a
   check resolves; a cell without it is at most level 2.
-- AC-6.3: Given the capabilities the trusted policy marks mandatory for unattended execution,
-  when any is unsupported or degraded in the launch context, then the unattended preflight
-  refuses (exit non-zero) and names the capability — for Claude Code and for Codex.
+- AC-6.3: Given the unattended security contract, then all six controlled effect classes are
+  mandatory; when any is in capability state *unsupported or unknown* (or degraded) in the
+  launch context, then the unattended preflight refuses (exit non-zero) and names the class —
+  for Claude Code and for Codex. A class in state *disabled, absence verified* satisfies the
+  contract; a class merely configured off without the absence check does not.
+- AC-6.6: Given an unrestricted host backend (no WF-008C controlled egress), then it is never
+  qualified for a profile that requires network-egress or remote-write enforcement, and those
+  cells are *unsupported* in the matrix whatever the Bash classifier decides; where a profile
+  needs containment, the matrix cites the WF-008C guarantees instead.
+- AC-6.7: Given harness permission configuration (`skipDangerousModePermissionPrompt`, other
+  launch flags, permission modes), then WF-004 neither enables nor changes it, no decision or
+  matrix cell treats its presence as authorization or as evidence of enforcement, and a test
+  shows toggling it changes no decision.
 - AC-6.4: Given the WF-009 headless adapter (hooks disabled by design), then the matrix records
   which guarantees its launch restrictions provide and which come from WF-008A/C isolation,
   each with evidence, and a test pins that the adapter's launch contract is unchanged by
@@ -241,7 +282,14 @@ tests that show the effect refused, labelled by how strong the evidence is.
 - AC-8.3: Given every test, then its report states its level: L1 policy decision; L2 recorded
   payload through the hook runner; L3 actual harness tool delivery; L4 verified prevention (the
   effect observed absent at a mock endpoint); L5 isolated execution and network enforcement
-  (the WF-008C suites). An L1 or L2 result is never described as end-to-end.
+  (the WF-008C suites). An L1 or L2 result is never described as end-to-end or as live harness
+  enforcement.
+- AC-8.3a: Given a recorded refusal (a deny or ask record), then reports never present it alone
+  as proof that the external effect did not happen; "effect did not happen" is claimed only at
+  L4/L5, where the mock endpoint or the enforcement layer observed its absence.
+- AC-8.3b: Given a capability that is unsupported in a context, then its cases report
+  `unsupported` or `not_exercised` (the existing conformance vocabulary), never pass, and no
+  summary counts them as passed.
 - AC-8.4: Given the fixtures, then every secret is inert synthetic data, every host is a mock
   endpoint or a reserved `.invalid` name, a test asserts the deterministic suites open no
   network connection, and no production credential is present in any test environment.
@@ -255,7 +303,9 @@ holding, so that deterministic tests are not mistaken for proof.
 **Acceptance criteria:**
 - AC-9.1: Given a supported profile for Claude Code or Codex, then it is marked "not qualified"
   until one bounded live smoke session in that harness, run under an execution envelope the
-  operator approved, shows the adversarial calls refused (L3/L4).
+  operator approved, shows the adversarial calls refused (L3/L4) and the positive controls
+  allowed. Present configuration, installed hooks or a passing preflight alone never qualify a
+  profile.
 - AC-9.2: Given a live smoke session, then only sanitized payloads and outcomes are kept, and
   the result, the envelope and the cost are recorded with the CLI version.
 
@@ -293,7 +343,8 @@ threat model to say what is controlled, how strongly, and what is not.
 - AC-11.3: Given the plugin migrations file, then the release entry lists every decision that
   changes, why, and the scoped authorization that restores each.
 - AC-11.4: Given the workflow catalogue, then the secret-scan floor and the CVE audit are
-  unchanged, and no gate threshold, release tooling or generated-project CI changes.
+  unchanged, the independent QE, security-review, evaluation and done gates keep their
+  conditions, and no gate threshold, release tooling or generated-project CI changes.
 
 ## Non-goals
 - Sanitizing, filtering or rewriting content, or detecting injected instructions — it does not
@@ -312,6 +363,9 @@ threat model to say what is controlled, how strongly, and what is not.
 - Hosts that cannot run hooks (Copilot, OpenCode) beyond recording them in the matrix.
 - AI-001, a Groma upgrade or pin change, and unrelated documentation drift (recorded as
   follow-ups).
+- `skipDangerousModePermissionPrompt` and other launch flags or permission configuration that
+  may invalidate a verified profile: not enabled, changed or relied on (AC-6.7); recorded as a
+  follow-up for WF-010's trusted launcher contract.
 
 ## Constraints
 Decisions D1–D8 from the operator (2027-01-01), condensed; where they state a technical choice
@@ -360,6 +414,34 @@ it is recorded here, not elaborated:
   authorizations.
 - **D8** AI-001 stays on hold with its preflight findings preserved; no Groma upgrade; unrelated
   drift is follow-up work.
+- **D9** All six controlled effect classes are mandatory in the unattended security contract;
+  distinguish enforced, disabled-with-verified-absence and unsupported/unknown; a verified
+  disabled MCP or delegation satisfies it; unsupported or unknown refuses unattended; an
+  unrestricted host backend is never qualified for controlled-egress or remote-write profiles;
+  reuse WF-008C guarantees rather than claiming Bash classification contains anything.
+- **D10** Compound operations are decided over all their effects and denied when any required
+  authorization is missing; no less restrictive classification may conceal a more sensitive
+  effect. Identity: bind verified behaviour to CLI version and configuration; never infer main
+  thread from missing metadata; a uniform session-wide profile only when no narrower
+  role-dependent guarantee is required and session-level enforcement is established; refuse
+  contexts where mandatory identity or inheritance cannot be verified.
+- **D11** `skipDangerousModePermissionPrompt` out of scope: not enabled, not changed, not
+  evidence of authorization; follow-up for WF-010's trusted launcher contract with the other
+  launch flags and permission configurations.
+- **D12** L1–L5 approved; direct policy or hook-runner tests are not live enforcement; an
+  interactive ask performs nothing before valid authorization; an unattended deny prevents the
+  effect; a recorded refusal is not proof that the effect did not happen; unsupported stays
+  unsupported, never passed; configuration or hooks alone never qualify a profile; positive
+  controls include WellForge's protected delivery; the QE, security, eval and done gates are
+  preserved.
+- **D13** Envelope approved in principle (see "Execution envelope"); automatic CI from a push or
+  PR counts against the budget; no redundant workflows; no capacity retries (a bounded policy
+  may be proposed); live smoke sessions stay outside the envelope until approved; the envelope
+  is edited only by the operator.
+- **D14** Contract-first PR after spec approval; independently testable, versioned,
+  non-operative until enforcement; WF-010 handoff with schema and version, vocabulary,
+  decision input/output and reason codes, resolver interface, compatibility guarantees, non-goals
+  and unsupported capabilities; no competing authorization mechanism in WF-004 or WF-010.
 - **Staging** (operator-approved order, detail in the plan): S0 contract PR → S1 policy,
   classification and decision (L1) → S2 Claude Code enforcement points → S3 Codex enforcement
   points → S4 profiles and delegation → S5 MCP and web → S6 matrix, threat model, migration →
@@ -382,6 +464,16 @@ it is recorded here, not elaborated:
   requested `subagent_type` on the delegation call (probe evidence); Codex payload identity is
   unverified.
 
+## Execution envelope and expenditure
+- The `envelope:` frontmatter is written by the operator by hand (the spec guard refuses an
+  agent adding one); until it is present, nothing beyond local work is preauthorized.
+- Measured CI shape (`.github/workflows/*` at f94df4f): pushing a `wf004-*` branch triggers no
+  workflow; each pull-request open or update triggers one `ci.yml` run; each merge to `main`
+  triggers one `ci.yml` run, plus one `pages.yml` run when `site/` changes. Expected main-branch
+  runs: contract merge 1, feature merge 2 — accounted outside the PR budget.
+- Historical expenditure: the agent-identity probe (2027-01-01), USD 0.0033 reported by the CLI
+  (`evidence-payload-identity.md`). No other paid provider spend so far.
+
 ## Open questions
 - [ ] Which Claude Code versions are recorded as sending agent identity (the probe covered
   2.1.347 only), and which version floor does the preflight require? — owner: architect (plan)
@@ -389,10 +481,9 @@ it is recorded here, not elaborated:
   server (`enabled_tools`-style configuration) in the pinned version? If not, MCP and profiles
   on Codex are unsupported and unattended Codex with any non-allowlisted MCP server refuses. —
   owner: architect (plan), settled by the Codex smoke session
-- [ ] Which capabilities are mandatory for unattended execution per context (proposed: all six
-  effect classes plus tool mediation; delegation and identity only for profiles narrower than
-  the session)? — owner: operator
-- [ ] Do the shipped harness settings keep `skipDangerousModePermissionPrompt: true`? Carried
-  from the draft; proposed: out of WF-004 scope, recorded as a follow-up. — owner: operator
+- [x] Which capabilities are mandatory for unattended execution? — answered 2027-01-01 (D9):
+  all six controlled effect classes, in state enforced or disabled-with-verified-absence.
+- [x] `skipDangerousModePermissionPrompt`? — answered 2027-01-01 (D11): out of scope, follow-up
+  for WF-010.
 - [ ] The concrete envelope of the two live smoke sessions (model, cost cap, connectivity,
   fixtures) — owner: operator, before S7
