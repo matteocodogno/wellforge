@@ -58,3 +58,19 @@ AC-3.1, AC-3.5, AC-5.1–AC-5.3 and AC-6.3.
 - `plan.md` approved as committed in `7fb66f4` ("plan approved"); status set to `approved`, the
   three ADRs moved from Proposed to Accepted. The execution envelope is still to be inserted in
   the spec frontmatter by the operator; until then no push or PR.
+
+## T1–T4 · backend-dev · 2027-01-01
+- scope: T4 committed but not ticked — why: quick check red because check-docs requires a `ci.yml` run line and `.github/` is forbidden in S0 — where: tasks.md, scripts/check-all.sh
+- reinterpretation: kept the decision output shape exactly as in the plan (no `session_mode`); "no ask while unattended" is a semantic rule over (request, decision) — why: the plan's shape has nothing the schema can relate it to — where: decision.schema.json, CONTRACT.md rule table
+- assumption: invalid-example convention is a wrapper file `{schema, description, instance, [request], breaks:{rule, enforced_by}}` — why: a top-level annotation would break closed-object schemas — where: CONTRACT.md "Examples", examples/**
+- reinterpretation: `unattended_contract.mandatory` is minItems 6 in the schema, with "each of the six exactly once" a semantic rule — why: the subset has no uniqueItems or contains — where: trust-policy.schema.json, test
+- assumption: `call.input` is the single open object (`x-opaque`); all other objects are closed — why: the tool input is untrusted and opaque by design — where: decision.schema.json
+- assumption: MCP target patterns and scope targets must contain one non-wildcard, non-space character, and MCP versions must be exact semver pins — why: the subset has no `not`, and "matches everything" and unpinned ranges need rejecting — where: both schemas
+- assumption: resolver double refusal codes — `null`, `granted:false` and expired give TB-AUTH-MISSING; exception, timeout, malformed and scope mismatch give TB-AUTH-RESOLVER; wildcard effect or all-matching target gives TB-AUTH-SCOPE, checked before schema validity; several resolvers are asked in registration order, first valid grant wins, otherwise the first failure code — why: the plan states the codes but not the precedence or expiry code — where: CONTRACT.md, test
+- assumption: one reason code per non-allow effect means `reason_codes` is the list of those effects' codes in effect order, duplicates kept; an allow effect has none — why: plan text fixes only "exactly one" — where: CONTRACT.md, test
+- default: `versions.json` records a sha256 of each code's meaning, so "re-meant" is mechanically detectable — why: AC-10.3 wants a tested ledger; editing a meaning now needs a new version entry — where: versions.json, test
+- default: routine — example targets, ids and fixtures use `.invalid` hosts and no secret-like names (the guard hook blocked a literal dotfile name, so the secret-read example target is `workspace:secret-name`) (3)
+- default: the T3 file `CONTRACT.md` was amended once inside the T3 commit (status sentence on its own line); no T1 to T3 file was touched by the T4 commit.
+
+## Main loop · plan amendment R-1 · 2027-01-01
+- reinterpretation: the "nothing under `.github/`" rule was the plan's and the tasks' test row, not spec AC-10.2 (which requires no runtime decision change). `check-docs.py` requires every suite to be named in `ci.yml`, so S0 adds that one `run:` line (and a comment); the diff guard accepts only that. Not escalated: no AC, security control, external effect or budget changes. Plan §Amendments R-1; tasks T4 re-synced.

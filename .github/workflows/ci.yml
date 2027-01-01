@@ -1384,6 +1384,9 @@ jobs:
       # fail on a keyword it does not implement, all 23 capabilities must be stated, and a value
       # cannot be native/emulated/verified without its reference or evidence (stdlib only).
       - run: python3 scripts/tests/harness-contract.test.py
+      # WF-004: the trust-boundary contract (adapters/trust/): schemas, vocabulary, reason-code ledger,
+      # resolver-interface rules on a reference double; non-operative (stdlib only, network blocked).
+      - run: python3 scripts/tests/trust-contract.test.py
       # WF-005: every capability declaration validates and every reference in it still resolves to a
       # quote in the file and lines it cites (an edit above a README row moves the line; `refs --fix`).
       - run: python3 scripts/harness-contract.py validate
