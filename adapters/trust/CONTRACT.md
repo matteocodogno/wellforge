@@ -159,6 +159,11 @@ checks them. A consumer must enforce **both** kinds.
 | `scope-no-wildcard` | schema | A wildcard effect, or a target or MCP pattern that matches everything, is invalid. |
 | `granted-exactly-true` | schema | `granted` is a boolean. |
 | `grant-needs-scope` | schema | A grant carries `resolver`, `authorization_id`, `scope` and `expires_at`. |
+| `scope-needs-effect` | schema | A scope names an effect class (AC-3.1). |
+| `scope-needs-target` | schema | A scope names a target (AC-3.1). |
+| `scope-needs-contexts` | schema | A scope names its `contexts` (AC-3.1). |
+| `scope-contexts-non-empty` | schema | `contexts` holds at least one context: an empty list applies to nothing and is invalid, not a grant of nothing. |
+| `grant-needs-expires-at` | schema | A grant carries `expires_at` (an instant or `null` for no expiry); it is never left out. |
 | `verified-identity-complete` | schema | `identity_state: verified` carries `agent_type` and `profile`. |
 | `no-trust-input` | schema | A request, query or context has no field that carries a trust class. |
 | `no-ask-unattended` | semantic | A decision for an unattended request is never `ask` (nor has an `ask` effect). |
