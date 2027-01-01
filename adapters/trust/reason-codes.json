@@ -1,0 +1,137 @@
+{
+  "contract_version": "0.1.0",
+  "codes": [
+    {
+      "code": "TB-AUTH-MISSING",
+      "meaning": "No trusted authorization covers the requested effect, target and context (the default refusal of an effect that needs one).",
+      "since": "0.1.0",
+      "status": "active"
+    },
+    {
+      "code": "TB-AUTH-SCOPE",
+      "meaning": "An authorization scope is invalid: its effect is a wildcard or its target matches every value; it authorizes nothing.",
+      "since": "0.1.0",
+      "status": "active"
+    },
+    {
+      "code": "TB-AUTH-RESOLVER",
+      "meaning": "A resolver raised, timed out, returned a malformed answer, or returned a scope that does not contain the query's effect, target and context; treated as a refusal.",
+      "since": "0.1.0",
+      "status": "active"
+    },
+    {
+      "code": "TB-AUTH-REPO-IGNORED",
+      "meaning": "A policy, authorization, profile or override found in the repository under work was reported and ignored; it changes no decision.",
+      "since": "0.1.0",
+      "status": "active"
+    },
+    {
+      "code": "TB-POLICY-INTEGRITY",
+      "meaning": "The policy file's digest does not match its recorded manifest.",
+      "since": "0.1.0",
+      "status": "active"
+    },
+    {
+      "code": "TB-POLICY-SCHEMA",
+      "meaning": "The policy file fails validation against the trust-policy schema.",
+      "since": "0.1.0",
+      "status": "active"
+    },
+    {
+      "code": "TB-POLICY-UNREADABLE",
+      "meaning": "The policy file or its manifest is absent or cannot be read.",
+      "since": "0.1.0",
+      "status": "active"
+    },
+    {
+      "code": "TB-UNCLASSIFIED",
+      "meaning": "The call could not be classified into effect classes (unknown tool or shape); decided by the degraded contract of the mode.",
+      "since": "0.1.0",
+      "status": "active"
+    },
+    {
+      "code": "TB-INPUT-UNREADABLE",
+      "meaning": "The hook or request input could not be parsed; decided by the degraded contract of the mode.",
+      "since": "0.1.0",
+      "status": "active"
+    },
+    {
+      "code": "TB-IDENTITY-REQUIRED",
+      "meaning": "The call depends on a role-dependent guarantee and the agent identity is not established; refused in every mode, never asked.",
+      "since": "0.1.0",
+      "status": "active"
+    },
+    {
+      "code": "TB-IDENTITY-UNVERIFIED-VERSION",
+      "meaning": "The harness, version and launch configuration class match no verified_behaviours row, so agent identity is not established.",
+      "since": "0.1.0",
+      "status": "active"
+    },
+    {
+      "code": "TB-DELEGATION-WIDENS",
+      "meaning": "A delegated profile is not a subset of the caller's profile.",
+      "since": "0.1.0",
+      "status": "active"
+    },
+    {
+      "code": "TB-DELEGATION-UNKNOWN-PROFILE",
+      "meaning": "A delegation names a profile or agent type the policy does not define.",
+      "since": "0.1.0",
+      "status": "active"
+    },
+    {
+      "code": "TB-PROFILE-TOOL",
+      "meaning": "The tool is not permitted by the agent's profile.",
+      "since": "0.1.0",
+      "status": "active"
+    },
+    {
+      "code": "TB-MCP-SERVER-NOT-ALLOWED",
+      "meaning": "The MCP server is not in the policy allowlist.",
+      "since": "0.1.0",
+      "status": "active"
+    },
+    {
+      "code": "TB-MCP-TOOL-NOT-ALLOWED",
+      "meaning": "The MCP tool is not allowed for that server in the policy.",
+      "since": "0.1.0",
+      "status": "active"
+    },
+    {
+      "code": "TB-MCP-TARGET-NOT-ALLOWED",
+      "meaning": "The MCP call's host, loopback or file target is not allowed for that server in the policy.",
+      "since": "0.1.0",
+      "status": "active"
+    },
+    {
+      "code": "TB-MCP-UNVERIFIED",
+      "meaning": "The configured MCP capabilities cannot be verified against the trusted allowlist.",
+      "since": "0.1.0",
+      "status": "active"
+    },
+    {
+      "code": "TB-CAPABILITY-UNSUPPORTED",
+      "meaning": "A mandatory capability is unsupported in this execution context; an unattended profile refuses.",
+      "since": "0.1.0",
+      "status": "active"
+    },
+    {
+      "code": "TB-CAPABILITY-UNKNOWN",
+      "meaning": "A mandatory capability's state is unknown in this execution context; an unattended profile refuses.",
+      "since": "0.1.0",
+      "status": "active"
+    },
+    {
+      "code": "TB-CAPABILITY-DEGRADED",
+      "meaning": "A mandatory capability is degraded in this execution context; an unattended profile refuses.",
+      "since": "0.1.0",
+      "status": "active"
+    },
+    {
+      "code": "TB-UNATTENDED-NO-ASK",
+      "meaning": "An ask cannot be answered in an unattended session; the outcome is deny.",
+      "since": "0.1.0",
+      "status": "active"
+    }
+  ]
+}

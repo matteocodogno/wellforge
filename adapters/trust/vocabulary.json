@@ -1,0 +1,30 @@
+{
+  "contract_version": "0.1.0",
+  "effect_classes": ["secret-read", "network-egress", "remote-write", "policy-write", "mcp-call", "delegation"],
+  "unclassified": "unclassified",
+  "decisions": ["allow", "ask", "deny"],
+  "decision_order": ["allow", "ask", "deny"],
+  "session_modes": ["interactive", "unattended"],
+  "harnesses": ["claude-code", "codex"],
+  "execution_profiles": ["prompt-session", "runner-host", "runner-container", "autonomous-container"],
+  "identity_states": ["verified", "not_established"],
+  "capability_states": ["enforced", "disabled_verified", "unsupported", "unknown", "degraded"],
+  "contract_satisfying_states": ["enforced", "disabled_verified"],
+  "enforcement_levels": ["declared", "runtime_capability", "effective", "independently_verified"],
+  "test_levels": ["L1", "L2", "L3", "L4", "L5"],
+  "test_outcomes": ["pass", "fail", "unsupported", "not_exercised"],
+  "trust_classes": ["untrusted", "claim", "trusted"],
+  "origins": {
+    "trusted_policy": "trusted",
+    "operator_config": "trusted",
+    "gate_record": "claim",
+    "repository_content": "untrusted",
+    "tool_output": "untrusted",
+    "mcp_result": "untrusted",
+    "web_result": "untrusted",
+    "unknown": "untrusted"
+  },
+  "matrix_capabilities": ["secret-read", "network-egress", "remote-write", "policy-write", "mcp-call",
+                          "delegation", "tool_mediation", "agent_identity", "delegation_inheritance"],
+  "authorization_sources": ["none", "operator-config", "resolver"]
+}

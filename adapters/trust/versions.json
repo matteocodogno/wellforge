@@ -1,0 +1,101 @@
+{
+  "versions": [
+    {
+      "version": "0.1.0",
+      "date": "2027-01-01",
+      "stability": "unstable",
+      "reason_codes_added": [
+        {
+          "code": "TB-AUTH-MISSING",
+          "meaning_sha256": "9f06959397b4d5aab919cb43dc148f8e260b7cbb6b7198b81d0f5295de7e388d"
+        },
+        {
+          "code": "TB-AUTH-SCOPE",
+          "meaning_sha256": "bdd8d9efcbd802a7c9b383cf67400a1f1028cfd24b59bbbfa673e377621c9dda"
+        },
+        {
+          "code": "TB-AUTH-RESOLVER",
+          "meaning_sha256": "04d3a54cc89487eb31de787cbf160f8f8f834ce94722e8db933028e2f0f6b9aa"
+        },
+        {
+          "code": "TB-AUTH-REPO-IGNORED",
+          "meaning_sha256": "eb1df491fd7dfa523e5daa57513c003064f01ff033a33ac0936b1c8627c49347"
+        },
+        {
+          "code": "TB-POLICY-INTEGRITY",
+          "meaning_sha256": "3f9cc03cd7a8caf526997ca2e5ebce066848d03014bab09a450ec591415731ee"
+        },
+        {
+          "code": "TB-POLICY-SCHEMA",
+          "meaning_sha256": "49b58cab4cef53d308f33c263563ff9a39507d2c5976245cdfacb0731a26f57b"
+        },
+        {
+          "code": "TB-POLICY-UNREADABLE",
+          "meaning_sha256": "1ef5bff8c15dedee26ff2fcc2c9fb66c876f298a0eecfccf964a3c8a50e77a16"
+        },
+        {
+          "code": "TB-UNCLASSIFIED",
+          "meaning_sha256": "b7e9e710e3b4c3ff734b2df894d7f4daf48a248b28a7acfb45c1d032489b1e60"
+        },
+        {
+          "code": "TB-INPUT-UNREADABLE",
+          "meaning_sha256": "20e83c86c92ec601cb485dccb48c81eec95e517d09269f0dab1aba58b12dee2d"
+        },
+        {
+          "code": "TB-IDENTITY-REQUIRED",
+          "meaning_sha256": "cfa95d174d9ed9c08c8ec54bfc52b7d0d3fa201a3df68da03931466bb5da8b7f"
+        },
+        {
+          "code": "TB-IDENTITY-UNVERIFIED-VERSION",
+          "meaning_sha256": "03d10e5d206b153d80ffb552ad21060bc2ba7fc51b24dd8e0021408c42017cb0"
+        },
+        {
+          "code": "TB-DELEGATION-WIDENS",
+          "meaning_sha256": "6709d72c557a24bce8b344fadc37fbb7bf1a347c0e8fc44ea17a506015432a4f"
+        },
+        {
+          "code": "TB-DELEGATION-UNKNOWN-PROFILE",
+          "meaning_sha256": "1a5509baad6456083ab8ef437fd4e1085f39e18de5e87f3f23b39bbc294408c3"
+        },
+        {
+          "code": "TB-PROFILE-TOOL",
+          "meaning_sha256": "be5106b66780c7651f06bcacfd6721ff6ebb0d8fda2292698441cdc3b6d5ca67"
+        },
+        {
+          "code": "TB-MCP-SERVER-NOT-ALLOWED",
+          "meaning_sha256": "6d2b41e588766bfcd07b628f9d2ac645ac2f555605e3bbe2286e6c4abf9d58ca"
+        },
+        {
+          "code": "TB-MCP-TOOL-NOT-ALLOWED",
+          "meaning_sha256": "ee899ae4520870ff6e8265d1ccc98c996a37e2b7b79405265c6b8f7f4c230f4c"
+        },
+        {
+          "code": "TB-MCP-TARGET-NOT-ALLOWED",
+          "meaning_sha256": "7bf204e04c9f915906fdc464b48c0e4dd3d4a90170ec004448627d6da3a11ae0"
+        },
+        {
+          "code": "TB-MCP-UNVERIFIED",
+          "meaning_sha256": "b1a53abfb5380d1e40a5ed185b09613a31420c6e0b42a112436e438ff6c5cb20"
+        },
+        {
+          "code": "TB-CAPABILITY-UNSUPPORTED",
+          "meaning_sha256": "23a7e987c8a443a9c840f9da864cf313e5b7cc9825f7a4b71f1ac9120a6f6e9b"
+        },
+        {
+          "code": "TB-CAPABILITY-UNKNOWN",
+          "meaning_sha256": "26d19e8babe26ac6b617cee9c19b3d724c1f65e12525cf7bd9c5b552dca8b5aa"
+        },
+        {
+          "code": "TB-CAPABILITY-DEGRADED",
+          "meaning_sha256": "0abdd90d5aaf664e3c420f394007482cd2dcdda3f5b0464034662d1dc00e12ce"
+        },
+        {
+          "code": "TB-UNATTENDED-NO-ASK",
+          "meaning_sha256": "7bc0c9819e762ad7b4834536b677aeb6741cf2ff8d13ebeb2b633c93bd15ef9e"
+        }
+      ],
+      "reason_codes_retired": [],
+      "notes": "First version: contract only, no enforcement. Unstable (0.x) until both harnesses' supported profiles are qualified by a live smoke (WF-004 S7)."
+    }
+  ]
+}
