@@ -1348,7 +1348,8 @@ MCP_TARGETS = {  # kind -> (patterns the dialect admits, patterns it refuses): C
              ["?", "*?", "*.*", "[*]", "*", "", "*.com", "a.*", "docs.*", "*.*.example.com", "a*.b*", "a**.example.com",
               "example.com\n", "Example.com", "example.com:443", "a/b", "a b", "a..b", ".a.com", "a.com.", "-.-", "a_b.com",
               "*.co", "a.*b", "a.b*", "a?.example.com", "[a].example.com", "\u00e9.example.com", "*:*", "/*"]),
-    "loopback": (["127.0.0.1:8765", "localhost:80", "localhost:65535", "127.0.0.1:1"],
+    "loopback": (["127.0.0.1:8765", "localhost:80", "localhost:65535", "127.0.0.1:1", "localhost:10000", "localhost:50000",
+                  "127.0.0.1:59999", "localhost:60000", "localhost:64999", "localhost:65000", "localhost:65535"],
                  ["*:*", "localhost:*", "127.0.0.1", "localhost:0", "localhost:65536", "localhost:080", "0.0.0.0:80", "*:80",
                   "localhost:80\n", "[::1]:80", "localhost:8?", "*", "?", "localhost:", "localhost:123456"]),
     "file": (["docs/*.md", "src/*/index.js", ".github/*", "*.json", "a*", "x%2e%2e", "docs/guide.md", "a/*/c"],
@@ -1379,6 +1380,13 @@ def a_decision_is_only_judgeable_with_its_request_or_mode_and_a_profile_tool_is_
                 expected = [] if outcome == "deny" else sorted({"profile-tool-is-denied"} | (
                     {"no-ask-unattended"} if mode_name == "unattended" else set()))
                 assert got == expected, (mode_name, harness, outcome, got)
+    # an `allow` that still names the profile-tool code is also refused (the rule is "deny, and nothing else", not "not ask")
+    for mode_name in ("interactive", "unattended"):
+        r = copy.deepcopy(req); r["context"]["session_mode"] = mode_name
+        d = copy.deepcopy(inst); d["effects"][0]["decision"] = d["decision"] = "allow"
+        assert "profile-tool-is-denied" in semantic_rules(ref, d, r), mode_name
+    # `_instant` never raises: a value that is not a string is not an instant
+    assert _instant(None) is None and _instant(20270101) is None and _instant("2027-01-01T00:00:00Z") is not None
     # the code carries its rule on every class it may be the reason of, not only on `unclassified`
     for cls in applies_to(LEDGER)["TB-PROFILE-TOOL"]:
         d = copy.deepcopy(inst); d["effects"][0].update(**{"class": cls}, decision="ask"); d["decision"] = "ask"
@@ -1397,6 +1405,9 @@ def mcp_target_patterns_follow_the_per_kind_dialect():
         for pattern in bad:
             assert S.validate({"kind": kind, "pattern": pattern}, sub, root), "the %s dialect admitted %r" % (kind, pattern)
     assert S.validate({"kind": "other", "pattern": "docs.example.invalid"}, sub, root), "an unknown kind"
+    for kind in MCP_TARGETS:  # both fields are required: a target without a pattern is not a target
+        assert S.validate({"kind": kind}, sub, root), "a %s target without a pattern was admitted" % kind
+    assert S.validate({"pattern": "docs.example.invalid"}, sub, root), "a target without a kind was admitted"
     # the file dialect is the scope-glob dialect with a stricter literal (not `.` either), so `*.*` is refused
     scope = SCHEMAS["decision.schema.json"]["$defs"]["scope_target"]["pattern"]
     file_rule = [r for r in sub["allOf"] if r["if"]["properties"]["kind"]["const"] == "file"][0]
@@ -1420,7 +1431,7 @@ def an_expires_at_that_is_not_a_real_utc_instant_is_a_refusal_never_a_raise_or_a
                 "2027-00-10T00:00:00Z", "2027-01-00T00:00:00Z", "2027-01-32T00:00:00Z", "2027-01-01T24:00:00Z",
                 "2027-01-01T12:60:00Z", "0000-01-01T00:00:00Z", "2027-01-01T12:00:00z", "2027-01-01t12:00:00Z",
                 "2027-01-01 12:00:00Z", "2027-01-01T12:00:00+00:00", " 2027-01-01T12:00:00Z", "2027-01-01T12:00:00Z ",
-                "2027-1-1T1:0:0Z", "tomorrow", ""):
+                "2027-1-1T1:0:0Z", "2027-01-01T12:00:00", "tomorrow", ""):
         assert S.validate(answer(expires_at=bad), sub, root), "the schema admitted expires_at %r" % bad
         assert decide_with(lambda q, b=bad: answer(expires_at=b)) == (False, "TB-AUTH-RESOLVER"), bad
     for ok in ("2027-06-30T12:00:00Z", "2028-02-29T23:59:59Z", "2027-12-31T00:00:00Z", None):
