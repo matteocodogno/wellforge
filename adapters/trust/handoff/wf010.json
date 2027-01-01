@@ -1,0 +1,76 @@
+{
+  "handoff": "wellforge.trust-boundary/wf010-handoff",
+  "contract_version": "0.1.0",
+  "source": {"repo": "matteocodogno/wellforge", "branch": "wf004-contract", "commit": "<filled at PR time>"},
+  "schema_files": ["trust-policy.schema.json", "decision.schema.json", "vocabulary.json", "reason-codes.json", "versions.json"],
+  "ownership": {
+    "wf004": ["trust classification", "capability restrictions", "effect classification", "enforcement boundaries", "deterministic policy decisions"],
+    "wf010": ["trusted launcher", "authorization envelopes", "approval lifecycle", "budgets", "governed recovery"],
+    "wf011": ["independent verification", "evidence assurance"],
+    "wf013": ["aggregation", "observability", "operational metrics"]
+  },
+  "wf010_consumes": [
+    "decision.schema.json#/$defs/authorization_query",
+    "decision.schema.json#/$defs/authorization_answer",
+    "vocabulary.json",
+    "reason-codes.json"
+  ],
+  "decision_io": [
+    "decision.schema.json#/$defs/request",
+    "decision.schema.json#/$defs/decision"
+  ],
+  "resolver_interface_rules": "CONTRACT.md#authorization-resolver-interface",
+  "compatibility": {
+    "rules": "CONTRACT.md#compatibility-rules",
+    "ledger": "versions.json",
+    "guarantees": [
+      "0.x until both harnesses are qualified by a live smoke",
+      "additive change is a minor version; removal or re-meaning is a major version",
+      "a reason code is never reused for another meaning",
+      "a consumer rejects an unknown major and fails closed on an unknown enumeration value"
+    ]
+  },
+  "wf010_provides": [
+    "a resolver registered through the authorization-resolver interface",
+    "launch configuration classes for verified_behaviours"
+  ],
+  "must_not": [
+    "define a second policy schema",
+    "add effect classes or reason codes outside this contract",
+    "treat a recorded decision as evidence"
+  ],
+  "unsupported_capabilities": [
+    {"capability": "tool_mediation", "context": "codex/*", "reason": "tool_scope() is prose (adapters/codex/generate.py)"},
+    {"capability": "network-egress", "context": "runner-host", "reason": "no WF-008C relay on a host backend"},
+    {"capability": "remote-write", "context": "runner-host", "reason": "no independent write mediation (EC-1)"}
+  ],
+  "unknown_capabilities": [
+    {"capability": "mcp-call", "context": "codex/*", "settled_by": "S7 Codex smoke"},
+    {"capability": "agent_identity", "context": "codex/*", "settled_by": "S7 Codex smoke"}
+  ],
+  "non_goals": [
+    "launcher flags incl. skipDangerousModePermissionPrompt (WF-010)",
+    "attestation (WF-011)",
+    "metrics (WF-013)"
+  ],
+  "shared_files": [
+    "wellforge-plugin/scripts/guard-preflight.sh",
+    "adapters/codex/generate.py",
+    "adapters/codex/README.md",
+    "wellforge-plugin/hooks/scripts/lib/guard-input.sh",
+    "wellforge-plugin/hooks/hooks.json",
+    "adapters/contract/declarations/*",
+    "wellforge-plugin/scripts/forgesched/request.py",
+    "wellforge-plugin/scripts/workflow.py",
+    "scripts/check-all.sh",
+    "SECURITY.md",
+    "AGENTS.md",
+    "docs/plans/PLAN.md",
+    "docs/FEATURES.md",
+    "README.md",
+    "site/index.html",
+    "wellforge-plugin/PLUGIN-MIGRATIONS.md",
+    "wellforge-codex-plugin/**"
+  ],
+  "status": "contract only — no enforcement; WF-004 not complete"
+}
