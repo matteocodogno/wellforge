@@ -1,0 +1,25 @@
+{
+  "schema": "decision.schema.json#/$defs/authorization_answer",
+  "description": "A leap-second `expires_at`: second 60 is not a second of the contract clock.",
+  "instance": {
+    "granted": true,
+    "resolver": "operator-config",
+    "authorization_id": "auth-0001",
+    "scope": {
+      "effect": "remote-write",
+      "target": "origin:refs/heads/feat/*",
+      "contexts": [
+        {
+          "harness": "claude-code",
+          "session_mode": "interactive",
+          "execution_profile": "prompt-session"
+        }
+      ]
+    },
+    "expires_at": "2027-06-30T23:59:60Z"
+  },
+  "breaks": {
+    "rule": "expires-at-shape",
+    "enforced_by": "schema"
+  }
+}

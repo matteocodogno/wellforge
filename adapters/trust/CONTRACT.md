@@ -256,7 +256,12 @@ test runs them against a reference resolver double defined in the test:
    code and never taken from an answer, a request or a file. When it elapses the caller stops
    waiting and refuses; an answer that arrives late is discarded and never reused for this or any
    later query. A resolver is called once per query and receives a copy of it.
-6. When `expires_at` is present and not in the future, the answer is a refusal
+6. An `expires_at` that is not a real UTC instant is a refusal (`TB-AUTH-RESOLVER`): a value
+   outside the shape of `authorization_answer` (`expires-at-shape`: valid month, day, hour,
+   minute and second, no leap second, nothing after the `Z`), or one that has the shape but names
+   no calendar date (`2027-02-30T00:00:00Z`, `expires-at-real-instant`), whatever `granted` says. It
+   is never compared as a string, never read as "no expiry", and never raises: a binding that cannot
+   parse it refuses. When `expires_at` is present and not in the future, the answer is a refusal
    (`TB-AUTH-MISSING`). Expiry, revocation and the approval lifecycle are the resolver owner's
    (WF-010); the contract only requires that a present `expires_at` is honoured. **Clock.** "Now"
    is the enforcement point's own wall clock in UTC, read when the decision is made, compared at
@@ -292,6 +297,8 @@ checks them. A consumer must enforce **both** kinds.
 | `scope-needs-target` | schema | A scope names a target (AC-3.1). |
 | `scope-needs-contexts` | schema | A scope names its `contexts` (AC-3.1). |
 | `scope-contexts-non-empty` | schema | `contexts` holds at least one context: an empty list applies to nothing and is invalid, not a grant of nothing. |
+| `expires-at-shape` | schema | `expires_at` is `null` or `YYYY-MM-DDThh:mm:ssZ` with month 01-12, day 01-31, hour 00-23, minute and second 00-59, and nothing after the `Z` (a trailing newline is invalid). Every pattern of both schemas ends with an anchor that refuses a trailing newline. |
+| `expires-at-real-instant` | semantic | An `expires_at` that has the shape but names no calendar date (`2027-02-30T00:00:00Z`) is refused with `TB-AUTH-RESOLVER`, never compared as a string and never raised on. |
 | `grant-needs-expires-at` | schema | A grant carries `expires_at` (an instant or `null` for no expiry); it is never left out. |
 | `verified-identity-complete` | schema | `identity_state: verified` carries `agent_type` and `profile`. |
 | `policy-ref-state-shape` | schema | A decision's `policy_ref` is `{state: unverified}` alone, or id, version and digest. |
