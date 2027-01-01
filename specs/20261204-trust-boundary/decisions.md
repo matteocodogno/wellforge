@@ -39,3 +39,16 @@ Normative check against revision 3: AC-4.5 (interactive ask for calls that need 
 guarantee) and AC-6.6 (WF-008C cited for profiles needing containment, readable as covering
 remote write) contradict OD-1 and EC-1 and need an amendment; OD-2 is already supported by
 AC-3.1, AC-3.5, AC-5.1–AC-5.3 and AC-6.3.
+
+## Operator · approval of spec revision 3a · 2027-01-01
+
+- Approved: replacement of AC-4.5, replacement of AC-6.6, new AC-6.6a, exactly as proposed;
+  `status: approved`, `approved: 2027-01-01`.
+- Approved revision 3a: commit `4cd0e25b9a0ad427196b571032e7b2e8bd5b1f38`, `spec.md` sha256
+  `c207063141e5cc28f7699bcec4dbf5f2823ce0c88d3e6995257fa55fed228e68`.
+- Revision history: draft `56ac821` (2026-12-04, carried as `8292f4e`); revision 2 `10241d3`;
+  revision 3 `947205f` (sha256 `e6694fd3…9be7`); revision 3a `4cd0e25` (approved).
+- Approved next: `/wellforge:plan`, contract design with executable contract tests, the
+  contract-first PR, its independent verification, the machine-readable WF-010 handoff. The
+  contract PR is not merged without the operator's approval; no release, version bump or image
+  publication. Only material architecture, scope, security or budget exceptions are escalated.
