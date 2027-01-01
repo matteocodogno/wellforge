@@ -1,8 +1,8 @@
 {
   "schema": "trust-policy.schema.json",
-  "description": "An MCP target pattern that matches every host.",
+  "description": "A host pattern `*`: matches every host.",
   "breaks": {
-    "rule": "scope-no-wildcard",
+    "rule": "mcp-target-dialect",
     "enforced_by": "schema"
   },
   "instance": {

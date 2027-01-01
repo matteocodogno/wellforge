@@ -202,8 +202,32 @@ consumer; a binding that matches more (or less) than this is defective.
   least one character that is neither `*` nor `/`: a pattern of only stars and slashes matches
   everything of its shape and is invalid.
 - **Where it applies.** A scope's `target`, the effect `target` in a decision, a query's `target`.
-  MCP target patterns in a policy keep their own rule (`mcp-target-matches-everything` in the
-  policy schema) and are not scope globs.
+  MCP target patterns in a policy are in the dialects of the next section (`mcp-target-dialect`).
+
+## MCP target patterns
+
+A `targets` entry of an allowlisted MCP server is `{kind, pattern}` (`mcp_target` in
+`trust-policy.schema.json`). It uses the same metacharacter rules as a scope glob: `*` is the
+only metacharacter, it stays inside **one** label or segment, it is never doubled, and `?`, `[`
+and `]` are invalid, not literals. The pattern also has a literal that keeps it from matching
+(nearly) every host or file. The dialect depends on `kind`, and a `kind` outside `host`,
+`loopback` and `file` is invalid.
+
+- **`host`.** Lowercase labels of `a-z`, `0-9` and `-` joined by `.`, with no port, path, scheme,
+  whitespace or case. `*` may stand inside a label. Every label holds a letter or digit, so a
+  bare `*` label is invalid, except one leading `*.` that stands for any subdomain. The **last**
+  label has no `*`. A leading `*.` needs at least two labels after it (`*.example.invalid` is valid;
+  `*.com`, `*.*` and `*` are not). The enforcement point lowercases a host before it matches.
+- **`loopback`.** `localhost` or `127.0.0.1`, a `:`, and one concrete port from 1 to 65535 (no
+  leading zero, no wildcard). `*:*`, `localhost:*` and a bare host are invalid.
+- **`file`.** The scope-glob grammar of "Targets and globs" (segments joined by `/`, no leading or
+  trailing `/`, no empty, `.` or `..` segment), with a stricter literal: at least one character that
+  is not `*`, `/` or `.`. `*/*`, `/*`, `*.*` and `?` are invalid.
+
+Patterns match only by the rules above, with no percent-decoding and no case folding beyond the
+host lowercasing. A pattern that is valid can still match many hosts or files (`*.example.invalid`,
+`docs/*.md`): that is what it says, and it is the operator's to write narrowly. The contract
+rules out only the patterns that say "everything".
 
 ## Authorization-resolver interface
 
@@ -258,7 +282,8 @@ checks them. A consumer must enforce **both** kinds.
 | `policy-unattended-ask` | schema | A policy's unattended default is `allow` or `deny`, never `ask`. |
 | `mcp-version-pinned` | schema | An MCP server version is an exact `major.minor.patch`, not a range. |
 | `non-allow-needs-reason-code` | schema | An `ask` or `deny` effect has a `reason_code`. |
-| `scope-no-wildcard` | schema | A wildcard effect, or a scope target or MCP pattern that matches everything, is invalid. |
+| `scope-no-wildcard` | schema | A wildcard effect class in a scope is invalid. |
+| `mcp-target-dialect` | schema | An MCP target pattern is in the dialect of its `kind` ("MCP target patterns"): only `*`, inside one label or segment, no `?`, `[`, `]` or `**`, a literal character, and not a pattern that matches every host or file. |
 | `scope-glob-dialect` | schema | A scope target is in the glob dialect of "Targets and globs": only `*`, never crossing `/`, no `**`, `?` or `[`, no empty, `.` or `..` segment, at least one literal character. |
 | `target-normalised` | schema | An effect target or a query target is a normalised concrete target: no wildcard, no empty, `.` or `..` segment. |
 | `granted-exactly-true` | schema | `granted` is a boolean. |
