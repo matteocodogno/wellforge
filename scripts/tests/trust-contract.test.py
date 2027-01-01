@@ -200,6 +200,9 @@ def semantic_rules(ref, instance, request=None, ledger=LEDGER, vocab=VOCAB, mode
             for n in caller["delegates_to"]:
                 if n in names and not profile_is_subset(caller, instance["profiles"][n]):
                     broken.add("delegation-edges-are-subsets")
+    elif kind == "authorization_answer":
+        if instance.get("expires_at") is not None and _instant(instance["expires_at"]) is None:
+            broken.add("expires-at-real-instant")
     elif kind == "decision":
         order = vocab["decision_order"]
         effects = instance["effects"]
@@ -366,8 +369,13 @@ def _scope_contains(scope, query):
                     and c["execution_profile"] == ctx["execution_profile"] for c in scope["contexts"]))
 
 
-def _parse_utc(text):
-    return datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
+def _instant(text):
+    """`text` as a UTC instant, or None when it is not one (a date that does not exist, a value of the wrong shape). It never
+    raises and never falls back to comparing strings (CONTRACT.md resolver rule 6)."""
+    try:
+        return datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ") if isinstance(text, str) else None
+    except ValueError:
+        return None
 
 
 class ResolverRegistry:
@@ -428,11 +436,14 @@ class ResolverRegistry:
                 return "TB-AUTH-SCOPE"
         if schema_problems("decision.schema.json#/$defs/authorization_answer", answer):
             return "TB-AUTH-RESOLVER"
+        expires = answer.get("expires_at")
+        if expires is not None and _instant(expires) is None:  # rule 6: not a real UTC instant is a refusal, never a raise
+            return "TB-AUTH-RESOLVER"
         if answer["granted"] is not True:
             return "TB-AUTH-MISSING"
         if not _scope_contains(answer["scope"], query):
             return "TB-AUTH-RESOLVER"
-        if answer["expires_at"] is not None and _parse_utc(answer["expires_at"]) <= now:
+        if expires is not None and _instant(expires) <= now:
             return "TB-AUTH-MISSING"
         return "granted"
 
@@ -1367,6 +1378,61 @@ def an_expired_answer_is_refused_and_a_future_one_is_honoured():
     assert decide_with(lambda q: answer(expires_at="2027-01-01T12:00:00Z")) == (False, "TB-AUTH-MISSING"), "not in the future"
     assert decide_with(lambda q: answer(expires_at="2027-01-01T12:00:01Z")) == (True, None)
     assert decide_with(lambda q: answer(expires_at=None)) == (True, None)
+
+
+@case
+def an_expires_at_that_is_not_a_real_utc_instant_is_a_refusal_never_a_raise_or_a_string_comparison():
+    """M2: the shape has valid ranges and an end anchor; a shape-valid value that is not a calendar date (Feb 30) is refused with
+    TB-AUTH-RESOLVER; the double never raises for it, and never compares the strings (`9999-99-99...` is not `never expires`)."""
+    sub, root = resolve_ref("decision.schema.json#/$defs/authorization_answer")
+    for bad in ("9999-99-99T99:99:99Z", "2027-06-30T23:59:60Z", "2027-06-30T12:00:00Z\n", "2027-13-01T00:00:00Z",
+                "2027-00-10T00:00:00Z", "2027-01-00T00:00:00Z", "2027-01-32T00:00:00Z", "2027-01-01T24:00:00Z",
+                "2027-01-01T12:60:00Z", "0000-01-01T00:00:00Z", "2027-01-01T12:00:00z", "2027-01-01t12:00:00Z",
+                "2027-01-01 12:00:00Z", "2027-01-01T12:00:00+00:00", " 2027-01-01T12:00:00Z", "2027-01-01T12:00:00Z ",
+                "2027-1-1T1:0:0Z", "tomorrow", ""):
+        assert S.validate(answer(expires_at=bad), sub, root), "the schema admitted expires_at %r" % bad
+        assert decide_with(lambda q, b=bad: answer(expires_at=b)) == (False, "TB-AUTH-RESOLVER"), bad
+    for ok in ("2027-06-30T12:00:00Z", "2028-02-29T23:59:59Z", "2027-12-31T00:00:00Z", None):
+        assert S.validate(answer(expires_at=ok), sub, root) == [], ok
+    # shape-valid, not a date: the schema cannot tell, the contract (semantic rule, and the double) can
+    for fake in ("2027-02-30T00:00:00Z", "2027-02-29T00:00:00Z", "2027-04-31T12:00:00Z", "2027-06-31T12:00:00Z"):
+        a = answer(expires_at=fake)
+        assert S.validate(a, sub, root) == [], fake
+        assert semantic_rules("decision.schema.json#/$defs/authorization_answer", a) == ["expires-at-real-instant"], fake
+        assert decide_with(lambda q, a=a: a) == (False, "TB-AUTH-RESOLVER"), fake
+    assert semantic_rules("decision.schema.json#/$defs/authorization_answer", answer(expires_at="2028-02-29T00:00:00Z")) == []
+    # a refusal with an unparseable `expires_at` is still the failure, not a plain refusal: the value is never trusted
+    assert decide_with(lambda q: answer(granted=False, expires_at="2027-02-30T00:00:00Z")) == (False, "TB-AUTH-RESOLVER")
+    # a later resolver that grants is not hidden by an earlier unparseable one (first valid grant wins, CONTRACT.md rule 7)
+    assert decide_with(lambda q: answer(expires_at="2027-02-30T00:00:00Z"), lambda q: answer()) == (True, None)
+
+
+@case
+def every_schema_pattern_is_anchored_against_a_trailing_newline():
+    """L7: `$` matches before a trailing newline; every pattern of both schemas ends with `(?![\\s\\S])` instead."""
+    found = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            if isinstance(node.get("pattern"), str):
+                found.append(node["pattern"])
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+    for schema in SCHEMAS.values():
+        walk(schema)
+    assert len(found) > 20, len(found)
+    assert [p for p in found if not p.endswith("(?![\\s\\S])")] == []
+    assert [p for p in found if p.endswith("$")] == []
+    sub, root = resolve_ref("decision.schema.json#/$defs/semver")
+    assert S.validate("1.2.3", sub, root) == [] and S.validate("1.2.3\n", sub, root)
+    ref = "decision.schema.json#/$defs/policy_ref"
+    good = dict(id="wellforge-default", version="1.0.0", digest="sha256:" + "0" * 64)
+    assert schema_problems(ref, good) == []
+    for field, value in (("id", "wellforge-default\n"), ("digest", good["digest"] + "\n")):
+        assert schema_problems(ref, dict(good, **{field: value})), field
 
 
 @case
