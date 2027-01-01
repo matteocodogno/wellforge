@@ -1,0 +1,28 @@
+{
+  "schema": "decision.schema.json#/$defs/decision",
+  "description": "A policy_ref whose state is neither verified nor unverified.",
+  "breaks": {
+    "rule": "policy-ref-state-shape",
+    "enforced_by": "schema"
+  },
+  "instance": {
+    "contract_version": "0.1.0",
+    "policy_ref": {
+      "state": "trusted"
+    },
+    "decision": "deny",
+    "effects": [
+      {
+        "class": "remote-write",
+        "target": "origin:refs/heads/feat/x",
+        "decision": "deny",
+        "reason_code": "TB-AUTH-MISSING",
+        "authorization_source": "none"
+      }
+    ],
+    "reason_codes": [
+      "TB-AUTH-MISSING"
+    ],
+    "trust_class": "claim"
+  }
+}

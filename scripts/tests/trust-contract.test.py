@@ -718,6 +718,29 @@ def every_valid_example_validates_and_breaks_no_semantic_rule():
 
 
 @case
+def every_effect_and_decision_field_the_contract_requires_is_pinned_by_a_failing_instance():
+    """AC-2.1 (each effect is decided, one decision per call) and AC-2.1a: dropping any required field of an effect or of a
+    decision from a valid example makes the schema fail. Closes the survivors of the mutation pass on `required` lists."""
+    seen = 0
+    for p in example_files("valid"):
+        ex = load(p)
+        if ex["schema"] != "decision.schema.json#/$defs/decision":
+            continue
+        for key in ("contract_version", "policy_ref", "decision", "effects", "reason_codes", "trust_class"):
+            bad = copy.deepcopy(ex["instance"])
+            del bad[key]
+            assert schema_problems(ex["schema"], bad), (p.name, "decision without", key)
+            seen += 1
+        for i in range(len(ex["instance"]["effects"])):
+            for key in ("class", "target", "decision", "authorization_source"):
+                bad = copy.deepcopy(ex["instance"])
+                del bad["effects"][i][key]
+                assert schema_problems(ex["schema"], bad), (p.name, "effect", i, "without", key)
+                seen += 1
+    assert seen > 100, seen
+
+
+@case
 def every_invalid_example_fails_in_the_layer_it_names():
     for p in example_files("invalid"):
         ex = load(p)
