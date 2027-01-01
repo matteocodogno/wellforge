@@ -1,7 +1,7 @@
 ---
 id: 20261204
 slug: trust-boundary
-status: approved
+status: in-progress
 rigor: production
 risk: critical
 created: 2026-12-04
