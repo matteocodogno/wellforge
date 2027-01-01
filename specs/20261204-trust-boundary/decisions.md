@@ -52,3 +52,9 @@ AC-3.1, AC-3.5, AC-5.1–AC-5.3 and AC-6.3.
   contract-first PR, its independent verification, the machine-readable WF-010 handoff. The
   contract PR is not merged without the operator's approval; no release, version bump or image
   publication. Only material architecture, scope, security or budget exceptions are escalated.
+
+## Operator · plan approval · 2027-01-01
+
+- `plan.md` approved as committed in `7fb66f4` ("plan approved"); status set to `approved`, the
+  three ADRs moved from Proposed to Accepted. The execution envelope is still to be inserted in
+  the spec frontmatter by the operator; until then no push or PR.

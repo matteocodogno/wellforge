@@ -1,7 +1,7 @@
 # 20270101 — The Trust-Boundary Contract Is Language-Neutral Data Under `adapters/trust/`, Separate From Its Binding and From the Harness Contract
 
 **Date:** 2027-01-01  
-**Status:** Proposed (WF-004 plan not yet approved; spec revision 3a approved 2027-01-01, commit `4cd0e25`)  
+**Status:** Accepted (WF-004 plan approved by the operator on 2027-01-01, plan commit `7fb66f4`; spec revision 3a, commit `4cd0e25`)  
 **Deciders:** WellForge maintainers (WF-004 owner; the operator approves the plan and the contract PR)  
 **Project:** wellforge (`adapters/trust/` in S0; `wellforge-plugin/scripts/trustpolicy/` binding in S1)
 

@@ -1,6 +1,6 @@
 ---
 spec: 20261204
-status: draft
+status: approved
 ---
 
 # Plan: Trust boundary for agents and MCP (WF-004)
@@ -58,7 +58,7 @@ Why this shape:
 
 ADRs: `docs/adr/20270101-trust-boundary-contract.md`,
 `docs/adr/20270101-trust-policy-source-and-integrity.md`,
-`docs/adr/20270101-trust-lattice-no-promotion.md` (Proposed until this plan is approved).
+`docs/adr/20270101-trust-lattice-no-promotion.md`.
 
 ### Trust lattice and propagation (AC-7.x)
 
