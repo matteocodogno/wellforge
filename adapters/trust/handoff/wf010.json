@@ -1,7 +1,7 @@
 {
   "handoff": "wellforge.trust-boundary/wf010-handoff",
   "contract_version": "0.1.0",
-  "source": {"repo": "matteocodogno/wellforge", "branch": "wf004-contract", "commit": "c90e09df5d844bc761ecc232056941ac1ec6490a"},
+  "source": {"repo": "matteocodogno/wellforge", "branch": "wf004-contract", "commit": "9e4b8c3eecd539f167c9a8eff0e31b615af8d8d8"},
   "schema_files": ["trust-policy.schema.json", "decision.schema.json", "vocabulary.json", "reason-codes.json", "versions.json"],
   "ownership": {
     "wf004": ["trust classification", "capability restrictions", "effect classification", "enforcement boundaries", "deterministic policy decisions"],
