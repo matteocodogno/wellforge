@@ -1,4 +1,29 @@
-## QE verdict: BLOCKED (scope: full, measured at b954354f6628b36aab23a88da32496f55130ea7d, production tier)
+## QE verdict: PASS (scope: targeted, measured at ec08898bc2cfaa20bf0008b84734c3e48cc0a684)
+
+Scope: the `versions.json` representation change only (`reason_codes_added` from a map to a list of `{"code","meaning_sha256"}`). The secret-scan row is PENDING (the main loop runs it) and does not count toward this verdict; until it is filled the done gate stays open. HEAD equalled REV, tree clean at start. Comparison baseline: local branch `archive/wf004-contract-d2377c4`.
+
+| Check | Expected | Actual | Result |
+|---|---|---|---|
+| Representation only: codes, order, meanings, digests vs archive | identical | 22 codes, same order, each `(code, digest)` pair equal to the archive map entry; `version`, `date`, `stability`, `reason_codes_retired` and every other key equal; every new entry has exactly `{code, meaning_sha256}` | pass |
+| Other contract files vs archive | untouched | `reason-codes.json`, both schemas, `vocabulary.json`, `examples/` byte-identical; diff is CONTRACT.md (+3/-2, wording), `handoff/wf010.json` (source.commit only), `versions.json`, the test (+16/-6), decisions.md | pass |
+| `trust-contract.test.py` (AC T1-T4 serve) | all green | 59 passed, 0 failed, 0 skipped | pass |
+| Ledger mutants on the new shape (copy of REV in the scratchpad, real tree never mutated) | each caught | killed: digest flipped, code dropped from versions, code added twice, ledger meaning edited, ledger code removed, ledger code renamed, code retired in versions only (ledger still active) | pass |
+| New shape check | catches map, extra key, renamed key, non-hex digest | all four killed, plus three I added: upper-case hex, 2-char digest, a bare string entry (7/7, message "must be a list of {code, meaning_sha256}") | pass |
+| Mutant that survives | none behavior-relevant | reversing the order of `reason_codes_added` survives: order is not asserted, and it was not asserted on the archive's map either (dict equality). Not a regression; accepted, noted for S1 if order is meant to be contractual | accepted |
+| `harness-contract.test.py` | green | 51 passed, 0 failed | pass |
+| `check-docs.py` | consistent | "docs consistent" (23 commands, 27 skills, 2 MCP servers, version 2.84.1 in sync) | pass |
+| `scripts/check-all.sh --quick` | exit 0 | second run: exit 0, "all run checks passed, 5 skipped", 364 ok lines, `trust-contract.test.py ok`. The first run failed once on `forgeworker-egress` (E12 "relay and forwarder exit at their ttl", a wall-clock test) while I was running other suites in parallel; in isolation it passed 385/0 three times and the full re-run on an idle machine was green. Timing flake under load in code this change does not touch (`git diff` of wellforge-plugin vs archive is empty); recorded, not a defect | pass |
+| Skips in `--quick` (skips, not passes) | - | forgeworker-docker (WF_DOCKER_SOCKET unset); forgesched-live (WF009_LIVE unset); root-render/subdir-render/subdir-update/upgrade (--quick); prompt evals (paid, off); generated-gates (--quick) | skipped |
+| Secret scan (betterleaks, security floor) | zero findings introduced by the PR | main loop, 2027-01-02: betterleaks 1.9.0 darwin_arm64 (archive sha256 = GitHub release-asset digest; signed `checksums.txt` verified with Sigstore against the betterleaks release workflow at v1.9.0), repo config `gates/configs/betterleaks.toml`. `--log-opts=origin/main..<candidate>` (35 commits): exit 0, no leaks found. Full history: exit 1, 5 findings, all in the independently triaged pre-WF-004 baseline (fixtures and public values, decisions.md "Remediation round 3"); the original full-history failure of 9 findings (2027-01-02) stays on record. Re-run on the final pushed head; see decisions.md | PASS (PR-scoped, operator condition) |
+
+Conclusion: a representation change only. Codes, order, meanings and digests are identical to d2377c4; the append-only / never-reused / re-meant checks still fail on their mutants in the new shape; policy semantics and authorization behavior files are untouched.
+
+Defects: none. Environment faults: none (the egress flake above is a load-timing flake, passed isolated and on re-run).
+Tests added this pass: none (no gap found; the mutant scripts live only in the scratchpad). No owasp-reviewer pass needed for this change.
+
+## Previous pass (full, BLOCKED at b954354, now rewritten to 4267e37; identities rewritten, see decisions.md "Remediation round 3")
+
+### QE verdict: BLOCKED (scope: full, measured at b954354f6628b36aab23a88da32496f55130ea7d, production tier; rewritten commit 4267e37)
 
 Every row other than the secret scan passes. The only non-pass row is the secret scan (betterleaks, security floor): BLOCKED, not failed. `gh run list --commit b954354f...` returns no run and `git branch -r --contains HEAD` is empty (the branch `wf004-contract` is not on the remote); nothing was installed. It unblocks with a push and the CI run on this commit read by QE (`gh run list --commit <sha> --workflow ci.yml`, then `gh run view`), or a local betterleaks at the version pinned in `ci.yml`. HEAD equalled REV at the start; the tree was clean then. `check-all --quick` and the gate numbers below were measured on the clean REV tree; the one uncommitted QE edit (test file only, listed at the end) was made after, and `trust-contract` was re-run on it (59/0/0).
 
@@ -54,3 +79,6 @@ Secret scan: needs a push of `wf004-contract` and the ci.yml run for the candida
 ## History
 - QE verdict: BLOCKED (scope: full, measured at 0da931283810d8d1df19b29df3be72b6afe5adfb). Only the secret scan could not run (no binary, no CI run). Six mutation survivors were killed by new tests (commit be54944b); 7 accepted.
 - QE verdict: FAIL (scope: full, measured at 27293d1f0b02ca760246eafa52aebc22353440a1). Reason: D-1, AC-3.1 not pinned by a test: deleting `effect`, `target` or `contexts` from the scope `required` list, setting `contexts.minItems` to 0, or dropping `expires_at` from the grant's required list left all 47 cases green (5 surviving mutants). The secret scan was BLOCKED then too. Fix round 1 (commits a88fdc9, 4edbb47, d5c6aea, 9cc6a3c, decisions.md "T1-T4 remediation round 1") added invalid examples for each; this pass re-ran the five and killed them.
+- QE verdict: BLOCKED (scope: full, measured at b954354, now 4267e37 after the history rewrite). Only the secret scan could not run; four extra assertions added (commit 3470e4d4 before the rewrite). See decisions.md "Remediation round 3".
+- The FAIL at 27293d1 is now ec68934, and the BLOCKED at 0da9312 is now f4aa4d2 (identities rewritten in round 3).
+- QE verdict: PASS (scope: targeted, measured at ec08898). Representation change of versions.json only; secret scan PENDING (main loop).
