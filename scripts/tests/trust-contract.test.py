@@ -280,7 +280,13 @@ def check_ledger(ledger, versions):
     by_code = {c["code"]: c for c in ledger["codes"]}
     added_in = {}
     for v in versions["versions"]:
-        for code, digest in ((e["code"], e["meaning_sha256"]) for e in v["reason_codes_added"]):
+        added = v["reason_codes_added"]
+        if not isinstance(added, list) or any(
+                not isinstance(e, dict) or set(e) != {"code", "meaning_sha256"}
+                or not re.fullmatch(r"[0-9a-f]{64}", str(e["meaning_sha256"])) for e in added):
+            problems.append("%s: reason_codes_added must be a list of {code, meaning_sha256}" % v.get("version"))
+            continue
+        for code, digest in ((e["code"], e["meaning_sha256"]) for e in added):
             added_in.setdefault(code, []).append(v["version"])
             entry = by_code.get(code)
             if entry is None:
@@ -1147,6 +1153,14 @@ def append_only_and_never_reused_are_enforced_on_mutated_copies():
     def both_v(v):
         v["versions"].append({"version": "0.2.0", "reason_codes_added": [], "reason_codes_retired": [LEDGER["codes"][0]["code"]]})
     assert mutate(both_l, both_v) == []
+    # the representation is fixed: a list of {code, meaning_sha256}, nothing else
+    def as_map(v): v["versions"][0]["reason_codes_added"] = {e["code"]: e["meaning_sha256"] for e in v["versions"][0]["reason_codes_added"]}
+    def extra_key(v): v["versions"][0]["reason_codes_added"][0]["note"] = "x"
+    def old_key(v):
+        e = v["versions"][0]["reason_codes_added"][0]; e["sha256"] = e.pop("meaning_sha256")
+    def not_hex(v): v["versions"][0]["reason_codes_added"][0]["meaning_sha256"] = "Z" * 64
+    for fn in (as_map, extra_key, old_key, not_hex):
+        assert any("must be a list" in p for p in mutate(None, fn)), fn.__name__
 
 
 @case

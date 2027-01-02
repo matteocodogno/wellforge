@@ -384,8 +384,9 @@ semantic rule.
 - Adding an enumeration value, an optional field or a reason code is a **minor** change. Removing
   or re-meaning a field, an enumeration value or a reason code is a **major** change.
 - A retired code stays in `reason-codes.json` with `status: retired` and is never reused for
-  another meaning. `versions.json` records, for each version, the codes it added with the
-  SHA-256 of the meaning text, and the codes it retired; editing a meaning without a new version
+  another meaning. `versions.json` records, for each version, the codes it added as a list of
+  `{"code": ..., "meaning_sha256": ...}` entries (the SHA-256 of the meaning text), and the codes
+  it retired; editing a meaning without a new version
   entry fails the test.
 - A consumer rejects a `contract_version` whose major it does not know, and treats an enumeration
   value it does not know as `unknown` and fails closed (refuses).
